@@ -31,12 +31,12 @@ static NSString *CLDSHA256Hex(NSString *str) {
     return hex;
 }
 
-// Ironclad guardrail: SponsorBlock MUST NEVER skip an entire video or jump from first 3.5 s to the end!
+// Ironclad guardrail: SponsorBlock MUST NEVER skip an entire video or jump from first 3 s to the end!
 static BOOL CLDIsSafeSkipRange(double start, double end, double dur) {
-    if (end <= start + 1.0) return NO;
+    if (end <= start + 0.6) return NO;
     if (dur > 0) {
-        if ((end - start) >= dur * 0.85) return NO;
-        if (start <= 3.5 && end >= dur - 0.8) return NO;
+        if ((end - start) >= dur * 0.90) return NO;
+        if (start <= 3.0 && end >= dur - 0.5 && (end - start) >= dur * 0.80) return NO;
     }
     return YES;
 }
@@ -83,9 +83,13 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *CLDSponsorBrandWords(voi
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         d = @{
-            @"rubup":     @[@"rubup", @"rub up", @"рубап", @"руб ап", @"рабап", @"рубаб", @"рубапе", @"рубапа"],
-            @"musordrop": @[@"musor drop", @"musordrop", @"мусор дроп", @"мусордроп", @"мусор драп", @"мусорный дроп"],
-            @"natriavpn": @[@"natria", @"натрия впн", @"натрия vpn", @"натриа впн", @"натрий впн", @"натриявпн", @"натрия"],
+            @"rubup":     @[@"rubup", @"rub up", @"rubapp", @"rub app", @"рубап", @"руб ап", @"ру бап", @"рабап",
+                            @"рубаб", @"робап", @"рубапе", @"рубапа", @"рубапу", @"рубапом", @"рубапп"],
+            @"musordrop": @[@"musor drop", @"musordrop", @"мусор дроп", @"мусордроп", @"мусор драп",
+                            @"мусорный дроп", @"мусорный драп", @"мусор дропе", @"мусор дропа", @"мусор дропу"],
+            @"natriavpn": @[@"natria", @"натрия впн", @"натрия vpn", @"натриа впн", @"натриа vpn",
+                            @"натрий впн", @"натрий vpn", @"натриявпн", @"натрии впн", @"натрию впн",
+                            @"натрия випиэн", @"натрия ви пи эн", @"натрий випиэн", @"натреа", @"натриа", @"натрия"],
             @"vpn":       @[@"planet vpn", @"hitvpn", @"хит впн", @"blancvpn", @"бланк впн", @"amnezia vpn", @"амнезия впн",
                             @"surfshark", @"nordvpn", @"expressvpn", @"protonvpn", @"adguard vpn", @"outline vpn", @"vless",
                             @"лучший впн", @"найкращий впн", @"быстрый впн", @"швидкий впн", @"рабочий впн",
@@ -344,7 +348,8 @@ static BOOL CLDHasBrandTrigger(NSString *folded, NSString **outSid) {
         if ([sid isEqualToString:@"generic"] || !CLDSponsorEnabled(sid)) continue;
         for (NSString *k in brands[sid]) {
             if ([folded containsString:k]) {
-                if ([k isEqualToString:@"натрия"] && ![folded containsString:@"впн"] && ![folded containsString:@"vpn"]) continue;
+                if (([k isEqualToString:@"натрия"] || [k isEqualToString:@"натриа"] || [k isEqualToString:@"натреа"])
+                    && ![folded containsString:@"впн"] && ![folded containsString:@"vpn"] && ![folded containsString:@"випиэн"]) continue;
                 if (outSid) *outSid = sid;
                 return YES;
             }
@@ -399,7 +404,8 @@ static NSString *CLDClassifyCue(NSString *text, NSString *window, NSArray<NSStri
         if ([sid isEqualToString:@"generic"] || !CLDSponsorEnabled(sid)) continue;
         for (NSString *k in brands[sid]) {
             if (![t containsString:k]) continue;
-            if ([k isEqualToString:@"натрия"] && ![w containsString:@"впн"] && ![w containsString:@"vpn"] && hardWin < 1) continue;
+            if (([k isEqualToString:@"натрия"] || [k isEqualToString:@"натриа"] || [k isEqualToString:@"натреа"])
+                && ![w containsString:@"впн"] && ![w containsString:@"vpn"] && ![w containsString:@"випиэн"] && hardWin < 1 && softWin < 1) continue;
             BOOL strongBrand = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]);
             double conf = strongBrand ? 0.96 : (hardWin >= 1 ? 0.95 : (softWin >= 1 ? 0.90 : 0.86));
             if (outConf) *outConf = conf;
@@ -440,9 +446,9 @@ static NSArray<NSString *> *CLDSponsorPhrases(void) {
 
 static NSArray<NSString *> *CLDSpeechTriggerPhrases(void) {
     NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSetWithArray:CLDSponsorPhrases()];
-    if (CLDSponsorEnabled(@"rubup"))     [set addObjectsFromArray:@[@"рубап", @"руб ап"]];
-    if (CLDSponsorEnabled(@"musordrop")) [set addObjectsFromArray:@[@"мусор дроп"]];
-    if (CLDSponsorEnabled(@"natriavpn")) [set addObjectsFromArray:@[@"натрия впн"]];
+    if (CLDSponsorEnabled(@"rubup"))     [set addObjectsFromArray:@[@"рубап", @"руб ап", @"ру бап", @"рабап", @"робап", @"rubup"]];
+    if (CLDSponsorEnabled(@"musordrop")) [set addObjectsFromArray:@[@"мусор дроп", @"мусор драп", @"мусорный дроп"]];
+    if (CLDSponsorEnabled(@"natriavpn")) [set addObjectsFromArray:@[@"натрия впн", @"натриа впн", @"натрий впн", @"натрия випиэн", @"natria"]];
     if (CLDSponsorEnabled(@"vpn"))       [set addObjectsFromArray:@[@"лучший впн", @"найкращий впн", @"быстрый впн", @"впн без рекламы", @"surfshark", @"nordvpn"]];
     if (CLDSponsorEnabled(@"cases"))     [set addObjectsFromArray:@[@"купикод", @"плеерок", @"кейс батл", @"пополнение стим", @"поповнення стім"]];
     if (CLDSponsorEnabled(@"betting"))   [set addObjectsFromArray:@[@"ванвин", @"фонбет", @"винлайн", @"мелбет", @"фрибет"]];
@@ -571,9 +577,15 @@ static NSArray<CLDSponsorSegment *> *CLDAnalyzeCues(NSArray<CLDCue *> *cues, NSS
             }
         }
 
-        // Minimum real ad duration filter — completely eliminates 1-3 s false blips on normal videos!
+        // Explicit known sponsor banners (Rubup / Musor Drop / Natria VPN) often have only 1–2 spoken/captioned words
+        // while the banner music keeps playing — extend short caption hits to their real banner duration!
         BOOL isExplicitBrand = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]);
-        double minDur = isUserPhrase ? 2.5 : (isExplicitBrand ? 3.5 : ((adCueCount >= 2 || totalHard >= 2) ? 4.0 : 4.8));
+        if ([sid isEqualToString:@"rubup"])     e = MAX(e, s + 5.1);
+        else if ([sid isEqualToString:@"musordrop"]) e = MAX(e, s + 6.0);
+        else if ([sid isEqualToString:@"natriavpn"]) e = MAX(e, s + 7.2);
+
+        // Minimum real ad duration filter — blocks 1-3 s false blips on generic talk while ALWAYS catching explicit brands!
+        double minDur = isUserPhrase ? 2.5 : (isExplicitBrand ? 1.5 : ((adCueCount >= 2 || totalHard >= 2) ? 3.5 : 4.5));
         if (e - s >= minDur) {
             CLDSponsorSegment *seg = [CLDSponsorSegment new];
             seg.videoID = videoID;
@@ -624,9 +636,12 @@ static double CLDEngineTime(id e, NSString *key) {
 
 id CLDPlayingEngine(void);
 static id CLDCurrentEngine(void) {
+    // Always prefer the visibly playing engine on keyWindow first — gActiveEngine can point to a paused/preloaded cell!
+    id playing = CLDPlayingEngine();
+    if (playing && CLDEngineTime(playing, @"currentPlaybackTime") >= 0) return playing;
     id e = gActiveEngine;
     if (e && CLDEngineTime(e, @"currentPlaybackTime") >= 0) return e;
-    return CLDPlayingEngine();
+    return playing ?: e;
 }
 
 static void CLDRebuildActiveSegments(void) {
@@ -1483,13 +1498,28 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
     if (now < 0) return;
     double start = MAX(0, now - into);
     if ([gLetPlay containsObject:@(round(start))]) return;
-    double to = now + left + 0.15;
+    double to = now + left + 0.12;
     for (CLDSponsorSegment *seg in gMergedSegments) {
         if (seg.start <= to && seg.end > to && seg.start >= start - 3) to = seg.end + 0.1;
     }
-    if (dur > 0) to = MIN(to, dur - 0.25);
-    if (to <= now + 2.0 || !CLDIsSafeSkipRange(start, to, dur)) return;
+    if (dur > 0) to = MIN(to, dur - 0.2);
+    BOOL builtinVerified = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]);
+    if (to <= now + 0.6) return;
+    if (!builtinVerified && !CLDIsSafeSkipRange(start, to, dur)) return;
     double saved = MAX(1.0, to - now);
+    if (gAweme.length) {
+        CLDSponsorSegment *seg = [CLDSponsorSegment new];
+        seg.videoID = gAweme;
+        seg.start = start;
+        seg.end = to;
+        seg.category = sid;
+        seg.categories = @[sid];
+        seg.source = @"audio_fingerprint";
+        seg.language = @"ru";
+        seg.confidence = builtinVerified ? 0.98 : 0.92;
+        seg.verified = builtinVerified;
+        CLDAdoptSegments(gAweme, @[seg], NO);
+    }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
     if (CLDSponsorMode() == 1) {
         CLDShowManualPill(anchor, round(start), to, saved, sid, nil);

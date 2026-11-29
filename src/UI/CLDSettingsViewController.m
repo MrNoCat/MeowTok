@@ -1460,6 +1460,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         return d ? [UIFont fontWithDescriptor:d size:sz] : [UIFont systemFontOfSize:sz weight:w];
     };
     UIView *box = [UIView new];
+    box.clipsToBounds = YES;
     box.backgroundColor = [t.accentBright colorWithAlphaComponent:0.08];
     box.layer.cornerRadius = 16;
     box.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1467,34 +1468,40 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     box.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.20].CGColor;
 
     UILabel *tag = [UILabel new];
+    tag.translatesAutoresizingMaskIntoConstraints = NO;
     tag.text = [NSString stringWithFormat:@"  %@  ", famName];
     tag.font = [t bodyFontOfSize:11 weight:UIFontWeightBold];
     tag.textColor = t.accentBright;
     tag.backgroundColor = [t.accentBright colorWithAlphaComponent:0.16];
-    tag.layer.cornerRadius = 9;
+    tag.layer.cornerRadius = 9.5;
     tag.layer.masksToBounds = YES;
-    [tag sizeToFit];
-    tag.frame = CGRectMake(14, 12, MAX(62, tag.bounds.size.width + 6), 19);
 
     UILabel *big = [UILabel new];
+    big.translatesAutoresizingMaskIntoConstraints = NO;
     big.text = @"MeowTok";
     big.font = face(26, UIFontWeightBold);
     big.textColor = t.textPrimary;
-    big.frame = CGRectMake(14, 34, 268, 32);
-    big.autoresizingMask = UIViewAutoresizingFlexibleWidth;
 
     UILabel *line = [UILabel new];
+    line.translatesAutoresizingMaskIntoConstraints = NO;
     line.text = CLDL(@"Съешь же ещё этих мягких французских булок · 12:34");
     line.font = face(13.5, UIFontWeightRegular);
     line.textColor = t.textMuted;
     line.numberOfLines = 2;
-    line.frame = CGRectMake(14, 68, 268, 36);
-    line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
 
-    [box addSubview:tag];
-    [box addSubview:big];
-    [box addSubview:line];
-    return [self previewRow:box height:112];
+    for (UIView *v in @[tag, big, line]) [box addSubview:v];
+    [NSLayoutConstraint activateConstraints:@[
+        [tag.topAnchor constraintEqualToAnchor:box.topAnchor constant:12],
+        [tag.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [tag.heightAnchor constraintEqualToConstant:19],
+        [big.topAnchor constraintEqualToAnchor:tag.bottomAnchor constant:4],
+        [big.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [big.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [line.topAnchor constraintEqualToAnchor:big.bottomAnchor constant:2],
+        [line.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [line.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+    ]];
+    return [self previewRow:box height:114];
 }
 // 2.1.30: the owner's cat stands in for the pictures of the previews (an author on the phone, the avatar); one cat for
 // each opening of the menu.
@@ -1560,11 +1567,12 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     r.onTap = ^{ [ws showCat]; };
     return r;
 }
-// Live Accent UI Showcase Card: Follow button, tonal chip, liked heart, and mini seek progress preview.
+// Live Accent UI Showcase Card: Follow button, tonal chip, liked heart, and mini seek progress preview (pure Auto Layout).
 - (CLDRowView *)accentPreviewRow {
     CLDTheme *t = CLDTheme.shared;
     UIColor *acc = t.accentBright;
     UIView *box = [UIView new];
+    box.clipsToBounds = YES;
     box.backgroundColor = [acc colorWithAlphaComponent:0.08];
     box.layer.cornerRadius = 16;
     box.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1572,7 +1580,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     box.layer.borderColor = [acc colorWithAlphaComponent:0.22].CGColor;
 
     UILabel *btn = [UILabel new];
-    btn.text = CLDL(@"Подписаться");
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.text = CLDL(@"  Подписаться  ");
     btn.font = [t bodyFontOfSize:13.5 weight:UIFontWeightSemibold];
     btn.textAlignment = NSTextAlignmentCenter;
     CGFloat r = 0, g = 0, b = 0, a = 1;
@@ -1581,52 +1590,75 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     btn.backgroundColor = acc;
     btn.layer.cornerRadius = 17;
     btn.layer.masksToBounds = YES;
-    btn.frame = CGRectMake(12, 12, 124, 34);
 
     UILabel *chip = [UILabel new];
-    chip.text = CLDL(@"Для вас");
+    chip.translatesAutoresizingMaskIntoConstraints = NO;
+    chip.text = CLDL(@"  Для вас  ");
     chip.font = [t bodyFontOfSize:12.5 weight:UIFontWeightSemibold];
     chip.textAlignment = NSTextAlignmentCenter;
     chip.textColor = t.textPrimary;
     chip.backgroundColor = [acc colorWithAlphaComponent:0.22];
     chip.layer.cornerRadius = 10;
     chip.layer.masksToBounds = YES;
-    chip.frame = CGRectMake(144, 15, 76, 28);
 
     UIImageView *heart = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"heart.fill" withConfiguration:
-                          [UIImageSymbolConfiguration configurationWithPointSize:23 weight:UIImageSymbolWeightRegular]]];
+                          [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]]];
+    heart.translatesAutoresizingMaskIntoConstraints = NO;
     heart.tintColor = acc;
     heart.contentMode = UIViewContentModeCenter;
-    heart.frame = CGRectMake(228, 11, 36, 36);
 
-    // Bottom mini progress track tinted with accent
-    UIView *trackBg = [[UIView alloc] initWithFrame:CGRectMake(12, 60, 260, 6)];
-    trackBg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UIView *trackBg = [UIView new];
+    trackBg.translatesAutoresizingMaskIntoConstraints = NO;
+    trackBg.clipsToBounds = YES;
     trackBg.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.12];
     trackBg.layer.cornerRadius = 3;
-    UIView *trackFill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 165, 6)];
+    UIView *trackFill = [UIView new];
+    trackFill.translatesAutoresizingMaskIntoConstraints = NO;
     trackFill.backgroundColor = acc;
     trackFill.layer.cornerRadius = 3;
     [trackBg addSubview:trackFill];
 
     for (UIView *v in @[btn, chip, heart, trackBg]) [box addSubview:v];
+    [NSLayoutConstraint activateConstraints:@[
+        [btn.topAnchor constraintEqualToAnchor:box.topAnchor constant:12],
+        [btn.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [btn.heightAnchor constraintEqualToConstant:34],
+        [btn.widthAnchor constraintGreaterThanOrEqualToConstant:118],
+        [chip.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+        [chip.leadingAnchor constraintEqualToAnchor:btn.trailingAnchor constant:8],
+        [chip.heightAnchor constraintEqualToConstant:28],
+        [chip.widthAnchor constraintGreaterThanOrEqualToConstant:72],
+        [heart.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+        [heart.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [heart.widthAnchor constraintEqualToConstant:30],
+        [heart.heightAnchor constraintEqualToConstant:30],
+        [trackBg.topAnchor constraintEqualToAnchor:btn.bottomAnchor constant:14],
+        [trackBg.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [trackBg.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [trackBg.heightAnchor constraintEqualToConstant:6],
+        [trackFill.topAnchor constraintEqualToAnchor:trackBg.topAnchor],
+        [trackFill.bottomAnchor constraintEqualToAnchor:trackBg.bottomAnchor],
+        [trackFill.leadingAnchor constraintEqualToAnchor:trackBg.leadingAnchor],
+        [trackFill.widthAnchor constraintEqualToAnchor:trackBg.widthAnchor multiplier:0.62],
+    ]];
     return [self previewRow:box height:80];
 }
 
-// Live YouTube-style SponsorBlock preview card: colored seek bar segments + floating skip pill with 👍/👎.
+// Live YouTube-style SponsorBlock preview card: pure Auto Layout — never overflows on any iPhone width!
 - (CLDRowView *)sponsorPreviewRow {
     CLDTheme *t = CLDTheme.shared;
     UIColor *acc = t.accentBright;
     UIView *box = [UIView new];
+    box.clipsToBounds = YES;
     box.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.92];
     box.layer.cornerRadius = 16;
     box.layer.cornerCurve = kCACornerCurveContinuous;
     box.layer.borderWidth = 1.0;
     box.layer.borderColor = [acc colorWithAlphaComponent:0.26].CGColor;
 
-    // Mini floating skip pill preview (centered cleanly on any iPhone width!)
-    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake((300 - 248) / 2.0, 14, 248, 34)];
-    pill.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    // Centered floating skip pill built with Auto Layout UIStackView
+    UIView *pill = [UIView new];
+    pill.translatesAutoresizingMaskIntoConstraints = NO;
     pill.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.96];
     pill.layer.cornerRadius = 17;
     pill.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1636,78 +1668,156 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"forward.end.fill"
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]];
     ic.tintColor = acc;
-    ic.frame = CGRectMake(12, 10, 14, 14);
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(31, 0, 102, 34)];
+    ic.contentMode = UIViewContentModeScaleAspectFit;
+    [ic.widthAnchor constraintEqualToConstant:13].active = YES;
+    [ic.heightAnchor constraintEqualToConstant:13].active = YES;
+
+    UILabel *lbl = [UILabel new];
     lbl.text = CLDL(@"Пропущено 15 с");
     lbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     lbl.textColor = UIColor.whiteColor;
-    UILabel *act = [[UILabel alloc] initWithFrame:CGRectMake(133, 0, 64, 34)];
+    [lbl setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisHorizontal];
+
+    UILabel *act = [UILabel new];
     act.text = CLDL(@"Вернуться");
     act.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
     act.textColor = acc;
-    UIImageSymbolConfiguration *vc = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightSemibold];
+    [act setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIImageSymbolConfiguration *vc = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold];
     UIImageView *up = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"hand.thumbsup.fill" withConfiguration:vc]];
-    up.tintColor = [UIColor colorWithWhite:0.80 alpha:1.0];
-    up.frame = CGRectMake(202, 10, 14, 14);
+    up.tintColor = [UIColor colorWithWhite:0.82 alpha:1.0];
+    up.contentMode = UIViewContentModeScaleAspectFit;
+    [up.widthAnchor constraintEqualToConstant:14].active = YES;
+    [up.heightAnchor constraintEqualToConstant:14].active = YES;
+
     UIImageView *dn = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"hand.thumbsdown.fill" withConfiguration:vc]];
-    dn.tintColor = [UIColor colorWithWhite:0.80 alpha:1.0];
-    dn.frame = CGRectMake(222, 10, 14, 14);
-    for (UIView *v in @[ic, lbl, act, up, dn]) [pill addSubview:v];
+    dn.tintColor = [UIColor colorWithWhite:0.82 alpha:1.0];
+    dn.contentMode = UIViewContentModeScaleAspectFit;
+    [dn.widthAnchor constraintEqualToConstant:14].active = YES;
+    [dn.heightAnchor constraintEqualToConstant:14].active = YES;
+
+    UIStackView *pRow = [[UIStackView alloc] initWithArrangedSubviews:@[ic, lbl, act, up, dn]];
+    pRow.translatesAutoresizingMaskIntoConstraints = NO;
+    pRow.axis = UILayoutConstraintAxisHorizontal;
+    pRow.alignment = UIStackViewAlignmentCenter;
+    pRow.spacing = 7;
+    [pRow setCustomSpacing:10 afterView:lbl];
+    [pRow setCustomSpacing:5 afterView:up];
+    [pill addSubview:pRow];
     [box addSubview:pill];
 
-    // Mini timeline with official YouTube SponsorBlock color segments (sponsor green, VPN cyan, selfpromo yellow)
-    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(14, 62, 260, 6)];
-    bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    // Full-width timeline bar with proportional YouTube SponsorBlock color segments (pure Auto Layout!)
+    UIView *bar = [UIView new];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    bar.clipsToBounds = YES;
     bar.backgroundColor = [UIColor colorWithWhite:1 alpha:0.20];
-    bar.layer.cornerRadius = 3;
-    UIView *seg1 = [[UIView alloc] initWithFrame:CGRectMake(42, 0, 58, 6)];
-    seg1.backgroundColor = [UIColor colorWithRed:0.0 green:0.83 blue:0.0 alpha:0.95];
-    seg1.layer.cornerRadius = 3;
-    UIView *seg2 = [[UIView alloc] initWithFrame:CGRectMake(132, 0, 40, 6)];
-    seg2.backgroundColor = [UIColor colorWithRed:0.0 green:0.90 blue:1.0 alpha:0.95];
-    seg2.layer.cornerRadius = 3;
-    UIView *seg3 = [[UIView alloc] initWithFrame:CGRectMake(210, 0, 34, 6)];
-    seg3.backgroundColor = [UIColor colorWithRed:1.0 green:0.94 blue:0.0 alpha:0.95];
-    seg3.layer.cornerRadius = 3;
-    for (UIView *s in @[seg1, seg2, seg3]) [bar addSubview:s];
+    bar.layer.cornerRadius = 3.5;
+
+    UIView *sp1 = [UIView new], *sp2 = [UIView new], *sp3 = [UIView new], *sp4 = [UIView new];
+    UIView *seg1 = [UIView new], *seg2 = [UIView new], *seg3 = [UIView new];
+    seg1.backgroundColor = [UIColor colorWithRed:0.0 green:0.84 blue:0.0 alpha:1.0];   // Green — sponsor
+    seg2.backgroundColor = [UIColor colorWithRed:0.0 green:0.90 blue:1.0 alpha:1.0];   // Cyan — VPN
+    seg3.backgroundColor = [UIColor colorWithRed:1.0 green:0.92 blue:0.0 alpha:1.0];   // Yellow — TG / selfpromo
+    for (UIView *s in @[seg1, seg2, seg3]) { s.layer.cornerRadius = 3.5; }
+    for (UIView *v in @[sp1, seg1, sp2, seg2, sp3, seg3, sp4]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [bar addSubview:v];
+    }
     [box addSubview:bar];
 
-    UILabel *cap = [[UILabel alloc] initWithFrame:CGRectMake(14, 74, 260, 14)];
-    cap.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UILabel *cap = [UILabel new];
+    cap.translatesAutoresizingMaskIntoConstraints = NO;
     cap.text = CLDL(@"Зелёный — спонсор · Бирюзовый — VPN · Жёлтый — ТГ");
     cap.font = [t bodyFontOfSize:10.5 weight:UIFontWeightMedium];
-    cap.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+    cap.textColor = [UIColor colorWithWhite:0.74 alpha:1.0];
+    cap.textAlignment = NSTextAlignmentCenter;
+    cap.adjustsFontSizeToFitWidth = YES;
+    cap.minimumScaleFactor = 0.78;
     [box addSubview:cap];
-    return [self previewRow:box height:96];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [pill.topAnchor constraintEqualToAnchor:box.topAnchor constant:13],
+        [pill.centerXAnchor constraintEqualToAnchor:box.centerXAnchor],
+        [pill.leadingAnchor constraintGreaterThanOrEqualToAnchor:box.leadingAnchor constant:12],
+        [pill.trailingAnchor constraintLessThanOrEqualToAnchor:box.trailingAnchor constant:-12],
+        [pill.heightAnchor constraintEqualToConstant:34],
+
+        [pRow.topAnchor constraintEqualToAnchor:pill.topAnchor],
+        [pRow.bottomAnchor constraintEqualToAnchor:pill.bottomAnchor],
+        [pRow.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:13],
+        [pRow.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-13],
+
+        [bar.topAnchor constraintEqualToAnchor:pill.bottomAnchor constant:14],
+        [bar.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [bar.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [bar.heightAnchor constraintEqualToConstant:7],
+
+        [sp1.topAnchor constraintEqualToAnchor:bar.topAnchor],
+        [sp1.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [sp1.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor],
+        [sp1.widthAnchor constraintEqualToAnchor:bar.widthAnchor multiplier:0.12],
+        [seg1.leadingAnchor constraintEqualToAnchor:sp1.trailingAnchor],
+        [seg1.topAnchor constraintEqualToAnchor:bar.topAnchor],
+        [seg1.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [seg1.widthAnchor constraintEqualToAnchor:bar.widthAnchor multiplier:0.22],
+
+        [sp2.topAnchor constraintEqualToAnchor:bar.topAnchor],
+        [sp2.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [sp2.leadingAnchor constraintEqualToAnchor:seg1.trailingAnchor],
+        [sp2.widthAnchor constraintEqualToAnchor:bar.widthAnchor multiplier:0.11],
+        [seg2.leadingAnchor constraintEqualToAnchor:sp2.trailingAnchor],
+        [seg2.topAnchor constraintEqualToAnchor:bar.topAnchor],
+        [seg2.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [seg2.widthAnchor constraintEqualToAnchor:bar.widthAnchor multiplier:0.16],
+
+        [sp3.topAnchor constraintEqualToAnchor:bar.topAnchor],
+        [sp3.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [sp3.leadingAnchor constraintEqualToAnchor:seg2.trailingAnchor],
+        [sp3.widthAnchor constraintEqualToAnchor:bar.widthAnchor multiplier:0.13],
+        [seg3.leadingAnchor constraintEqualToAnchor:sp3.trailingAnchor],
+        [seg3.topAnchor constraintEqualToAnchor:bar.topAnchor],
+        [seg3.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [seg3.widthAnchor constraintEqualToAnchor:bar.widthAnchor multiplier:0.14],
+
+        [sp4.topAnchor constraintEqualToAnchor:bar.topAnchor],
+        [sp4.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [sp4.leadingAnchor constraintEqualToAnchor:seg3.trailingAnchor],
+        [sp4.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor],
+
+        [cap.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:10],
+        [cap.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:12],
+        [cap.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-12],
+    ]];
+    return [self previewRow:box height:98];
 }
 
-// Live Chat Preview Card: clean incoming & outgoing bubbles with non-overlapping exact timestamp.
+// Live Chat Preview Card: clean incoming & outgoing bubbles with non-overlapping exact timestamp (pure Auto Layout).
 - (CLDRowView *)chatPreviewRow {
     CLDTheme *t = CLDTheme.shared;
     UIColor *acc = t.accentBright;
     BOOL exact = [CLDSettings.shared boolForKey:@"chat.exactTime"];
     UIView *box = [UIView new];
+    box.clipsToBounds = YES;
     box.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.05];
     box.layer.cornerRadius = 16;
     box.layer.cornerCurve = kCACornerCurveContinuous;
     box.layer.borderWidth = 1.0;
     box.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.08].CGColor;
 
-    // Incoming bubble
-    UILabel *inB = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 162, 32)];
-    inB.text = CLDL(@"  Привет! Как MeowTok?  ");
+    UILabel *inB = [UILabel new];
+    inB.translatesAutoresizingMaskIntoConstraints = NO;
+    inB.text = CLDL(@"   Привет! Как MeowTok?   ");
     inB.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
     inB.textColor = t.textPrimary;
     inB.backgroundColor = t.surface2 ?: [t.textPrimary colorWithAlphaComponent:0.10];
     inB.layer.cornerRadius = 15;
     inB.layer.masksToBounds = YES;
-    [inB sizeToFit];
-    inB.frame = CGRectMake(14, 12, inB.bounds.size.width + 6, 32);
     [box addSubview:inB];
 
-    // Outgoing bubble (accent-tinted) + exact timestamp cleanly outside on the left!
-    UILabel *outB = [[UILabel alloc] initWithFrame:CGRectZero];
-    outB.text = CLDL(@"  Топ, всё летает ✨  ");
+    UILabel *outB = [UILabel new];
+    outB.translatesAutoresizingMaskIntoConstraints = NO;
+    outB.text = CLDL(@"   Топ, всё летает ✨   ");
     outB.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
     CGFloat r = 0, g = 0, b = 0, a = 1;
     [acc getRed:&r green:&g blue:&b alpha:&a];
@@ -1715,27 +1825,41 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     outB.backgroundColor = acc;
     outB.layer.cornerRadius = 15;
     outB.layer.masksToBounds = YES;
-    [outB sizeToFit];
-    CGFloat ow = outB.bounds.size.width + 6;
-    outB.frame = CGRectMake(300 - ow - 14, 54, ow, 32);
-    outB.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [box addSubview:outB];
 
+    NSMutableArray<NSLayoutConstraint *> *cs = [NSMutableArray arrayWithArray:@[
+        [inB.topAnchor constraintEqualToAnchor:box.topAnchor constant:12],
+        [inB.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [inB.heightAnchor constraintEqualToConstant:32],
+        [outB.topAnchor constraintEqualToAnchor:inB.bottomAnchor constant:10],
+        [outB.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [outB.heightAnchor constraintEqualToConstant:32],
+    ]];
+
     if (exact) {
-        UILabel *t1 = [[UILabel alloc] initWithFrame:CGRectMake(CGRectGetMaxX(inB.frame) + 6, 29, 54, 14)];
+        UILabel *t1 = [UILabel new];
+        t1.translatesAutoresizingMaskIntoConstraints = NO;
         t1.text = @"22:01:32";
         t1.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
         t1.textColor = t.textMuted;
         [box addSubview:t1];
 
-        UILabel *t2 = [[UILabel alloc] initWithFrame:CGRectMake(CGRectGetMinX(outB.frame) - 56, 70, 50, 14)];
+        UILabel *t2 = [UILabel new];
+        t2.translatesAutoresizingMaskIntoConstraints = NO;
         t2.text = @"22:01:48";
         t2.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
         t2.textColor = t.textMuted;
         t2.textAlignment = NSTextAlignmentRight;
-        t2.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
         [box addSubview:t2];
+
+        [cs addObjectsFromArray:@[
+            [t1.leadingAnchor constraintEqualToAnchor:inB.trailingAnchor constant:6],
+            [t1.bottomAnchor constraintEqualToAnchor:inB.bottomAnchor constant:-2],
+            [t2.trailingAnchor constraintEqualToAnchor:outB.leadingAnchor constant:-6],
+            [t2.bottomAnchor constraintEqualToAnchor:outB.bottomAnchor constant:-2],
+        ]];
     }
+    [NSLayoutConstraint activateConstraints:cs];
     return [self previewRow:box height:98];
 }
 

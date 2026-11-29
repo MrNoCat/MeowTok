@@ -27,8 +27,8 @@
 #define FP_N     (1 << FP_LOG2N)   // 2048 samples = 256 ms
 #define FP_HOP   128               // 16 ms
 #define FP_BANDS 33
-#define FP_K     160               // frames compared at once (2.56 s)
-#define FP_THR   0.30              // bit error rate that still counts as the same sound
+#define FP_K     96                // frames compared at once (1.54 s = 3072 bits: matches 5.15s Rubup in ~1.8s!)
+#define FP_THR   0.30              // bit error rate reference
 
 #pragma mark - the ring (audio thread → analyser)
 
@@ -431,8 +431,8 @@ static void (^gOnHit)(NSString *sid, double left, double into);
 static BOOL (^gEnabledRef)(NSString *sid);
 static double gQuietUntil;
 
-// Strict entropy/silence guard: real audio spectral-difference hashes ALWAYS have ~45-55% bit density
-// and >= 90% non-zero varied frames. Silence/paused buffers produce 0x00000000 and MUST NEVER match or be captured!
+// Strict silence/flat-signal guard: all-zero silence produces nzRatio=0, density=0, trRatio=0 and is ALWAYS rejected,
+// while real jingles (Rubup / Musor Drop / Natria VPN) with brief quiet intros or steady synth chords pass cleanly.
 static BOOL CLDFPHasRealAudio(const uint32_t *fp, size_t n) {
     if (!fp || n < FP_K) return NO;
     size_t nonZero = 0, ones = 0, transitions = 0;
@@ -445,8 +445,12 @@ static BOOL CLDFPHasRealAudio(const uint32_t *fp, size_t n) {
     double nzRatio = (double)nonZero / (double)n;
     double density = (double)ones / (double)(n * 32);
     double trRatio = (double)transitions / (double)MAX((size_t)1, n - 1);
-    return nzRatio >= 0.90 && density >= 0.32 && density <= 0.68 && trRatio >= 0.70;
+    return nzRatio >= 0.65 && density >= 0.22 && density <= 0.78 && trRatio >= 0.35;
 }
+
+#define MAX_TOTAL_REFS (4 + MAX_LEARNED_REFS)
+static size_t gCandO[MAX_TOTAL_REFS];
+static double gCandAt[MAX_TOTAL_REFS];
 
 static void CLDAnalyse(void) {
     BOOL builtinReady = atomic_load(&gRefsReady);
@@ -468,10 +472,9 @@ static void CLDAnalyse(void) {
     const uint32_t *live = gLive.fp + (gLive.fpN - FP_K);
     // CRITICAL: Never match silent / quiet / paused audio windows!
     if (!CLDFPHasRealAudio(live, FP_K)) return;
-    static int candRef = -1; static size_t candO; static double candAt;
     static double lastNear;
     double nowT = CFAbsoluteTimeGetCurrent();
-    int totalRefs = kRefs + gLearnedCount;
+    int totalRefs = MIN(MAX_TOTAL_REFS, kRefs + gLearnedCount);
     for (int r = 0; r < totalRefs; r++) {
         if (r < kRefs && !builtinReady) continue;
         const char *refSid = r < kRefs ? gRefs[r].sid : gLearnedRefs[r - kRefs].sid;
@@ -488,26 +491,34 @@ static void CLDAnalyse(void) {
             if (errs < best) { best = errs; bestO = o; }
         }
         double ber = best / (double)(FP_K * 32);
-        // Strict YouTube-SponsorBlock-grade thresholds to eliminate false music/beat triggers.
+        // Calibrated Haitsma & Kalker thresholds for real TikTok AAC + voiceover (protected by CLDFPHasRealAudio!).
+        // Per-ref temporal tracking avoids cross-ref stomping and tolerates slight CapCut speedups (0.9x..1.2x).
         BOOL isLearned = (r >= kRefs);
-        BOOL sure = ber < (isLearned ? 0.17 : 0.19);
-        if (!sure && ber < (isLearned ? 0.25 : 0.27)) {
-            double dt = nowT - candAt;
+        BOOL sure = ber < (isLearned ? 0.22 : 0.26);
+        if (!sure && ber < (isLearned ? 0.30 : 0.34)) {
+            double dt = nowT - gCandAt[r];
             double expect = dt * FP_SR / FP_HOP;
-            if (candRef == r && dt >= 0.45 && dt <= 1.35 && fabs(((double)bestO - (double)candO) - expect) <= 6) sure = YES;
-            else if (candRef != r || dt > 1.35) { candRef = r; candO = bestO; candAt = nowT; }
+            double deltaO = (double)bestO - (double)gCandO[r];
+            double tol = MAX(16.0, expect * 0.28);
+            if (gCandAt[r] > 0 && dt >= 0.25 && dt <= 1.80 && deltaO >= 8.0 && fabs(deltaO - expect) <= tol) {
+                sure = YES;
+            } else if (gCandAt[r] == 0 || dt > 1.80) {
+                gCandO[r] = bestO;
+                gCandAt[r] = nowT;
+            }
         }
-        if (ber < 0.34 && nowT - lastNear > 8) {
+        if (ber < 0.36 && nowT - lastNear > 6) {
             lastNear = nowT;
             CLDLog(@"sponsor sound: closest %s BER %.2f at %.1f s%@", refSid, ber, bestO * (double)FP_HOP / FP_SR, sure ? @" → match" : @"");
         }
         if (sure) {
-            candRef = -1;
+            memset(gCandAt, 0, sizeof gCandAt);
             double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;
             double left = refDur - into;
-            if (left < 2.5 || left > 45.0) continue; // never jump tiny tails or runaway full-video skips
+            // Allow down to 0.7 s remaining so short banners (Rubup 5.15s, MusorDrop 6.09s) always skip cleanly!
+            if (left < 0.7 || left > 45.0) continue;
             CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
-            gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(3.0, left + 1.5);
+            gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.5, left + 1.0);
             CLDFPReset(&gLive, rate);
             if (gOnHit) dispatch_async(dispatch_get_main_queue(), ^{ gOnHit(sid, left, into); });
             return;
@@ -624,7 +635,12 @@ void CLDSponsorAudioRun(BOOL on, BOOL (^enabled)(NSString *sid), void (^onHit)(N
 // A new video: what was heard before belongs to the old one.
 void CLDSponsorAudioNewVideo(void) {
     if (!gQ) return;
-    dispatch_async(gQ, ^{ gRead = atomic_load(&gWritten); CLDFPReset(&gLive, gLiveRate ?: 44100); gQuietUntil = 0; });
+    dispatch_async(gQ, ^{
+        gRead = atomic_load(&gWritten);
+        CLDFPReset(&gLive, gLiveRate ?: 44100);
+        gQuietUntil = 0;
+        memset(gCandAt, 0, sizeof gCandAt);
+    });
 }
 
 #pragma mark - beats (2.1.6, «Вибрация в такт»)

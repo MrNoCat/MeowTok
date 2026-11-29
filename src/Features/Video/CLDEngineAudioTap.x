@@ -28,6 +28,16 @@ static inline BOOL CLDShouldTapAudio(void) {
     if (n++ < 3) CLDLog(@"sponsor sound: player audio processor %@", wrapper && mine != wrapper ? @"in front of TikTok's" : @"set");
     %orig(mine);
 }
+- (void)prepareToPlay {
+    if (CLDShouldTapAudio() && !objc_getAssociatedObject(self, kTapKey)) {
+        void *mine = CLDSponsorEngineWrap(NULL);
+        if (mine) {
+            objc_setAssociatedObject(self, kTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ((void (*)(id, SEL, void *))objc_msgSend)(self, NSSelectorFromString(@"setAudioProcessor:"), mine);
+        }
+    }
+    %orig;
+}
 - (void)play {
     if (CLDShouldTapAudio() && !objc_getAssociatedObject(self, kTapKey)) {
         void *mine = CLDSponsorEngineWrap(NULL);
