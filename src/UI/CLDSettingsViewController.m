@@ -3460,7 +3460,7 @@ static NSString *CLDFold(NSString *s) {
                 else [CLDSettings.shared setObject:ident forKey:@"app.icon"];
                 [ws rebuild];
             });
-        }];
+        });
     }];
 }
 
