@@ -16,21 +16,21 @@ void CLDSocialRefresh(void);
 NSString * const CLDOwnerUsername = @"m3owmeres";
 // Live MeowTok badges server (Cloudflare Worker + KV).
 NSString * const CLDBadgesFeedURL = @"https://meowtok-badges.egorillarionov69.workers.dev/badges.json";
-static NSString * const kServerURL = @"badges.serverURL";
+static NSString * const kServerURL = @"meow.badges.serverURL";
 
-static NSString * const kSuite     = @"com.m3owmeres.meowtok.badges";   // isolated clean store for MeowTok (no legacy SkyTok data)
-static NSString * const kUIDMap    = @"badges.byUID";        // uid -> entry (see header)
-static NSString * const kOldMap    = @"badges.byUsername";   // pre-uid format, dropped on load
-static NSString * const kSharedMap = @"badges.shared";       // last downloaded CLDBadgesFeedURL (uid entries)
-static NSString * const kSharedOwner = @"badges.sharedOwner"; // "_owner" of that file
-static NSString * const kOwnerUID  = @"badges.ownerUID";     // the owner's uid, once seen logged in
-static NSString * const kToken     = @"badges.ghToken";      // server write token (granting device only)
-static NSString * const kHidden    = @"badges.hidden";       // [bid] the current user hides on themself
-static NSString * const kGradPick  = @"badges.gradPick";     // bid whose gradient the current user shows
-static NSString * const kGradPickAt = @"badges.gradPickAt";  // when it was picked (a newer grant wins)
-static NSString * const kGradOn    = @"badges.gradOn";       // NO → no nick gradient at all
-static NSString * const kNames     = @"badges.displayNames"; // display name -> uid (styled users)
-static NSString * const kLocalFormat = @"badges.localFormat"; // 2: kUIDMap holds only unpublished edits
+static NSString * const kSuite     = @"com.claudetok.ios.settings";   // matches CLDSettings.shared suite
+static NSString * const kUIDMap    = @"meow.badges.byUID";            // isolated keys (no legacy SkyTok data)
+static NSString * const kOldMap    = @"badges.byUsername";
+static NSString * const kSharedMap = @"meow.badges.shared";
+static NSString * const kSharedOwner = @"meow.badges.sharedOwner";
+static NSString * const kOwnerUID  = @"meow.badges.ownerUID";
+static NSString * const kToken     = @"meow.badges.ghToken";
+static NSString * const kHidden    = @"meow.badges.hidden";
+static NSString * const kGradPick  = @"meow.badges.gradPick";
+static NSString * const kGradPickAt = @"meow.badges.gradPickAt";
+static NSString * const kGradOn    = @"meow.badges.gradOn";
+static NSString * const kNames     = @"meow.badges.displayNames";
+static NSString * const kLocalFormat = @"meow.badges.localFormat";
 static NSString * const kDeleted   = @"_deleted";            // local tombstone: the uid was removed here
 
 @implementation CLDBadgeDef @end
