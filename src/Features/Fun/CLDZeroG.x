@@ -33,11 +33,24 @@
 @implementation CLDZeroG {
     NSMutableArray<CLDFloatBody *> *_bodies;
     UIView *_stage;
+    __weak UIView *_liftedRoot;
     CADisplayLink *_link;
     CMMotionManager *_motion;
     CFTimeInterval _last, _reliftAt;
     NSUInteger _frames;
     CGSize _screen;
+}
+
+static UIView *CLDTopRootView(UIWindow *win) {
+    UIViewController *vc = win.rootViewController;
+    while (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        vc = vc.presentedViewController;
+    }
+    if ([vc isKindOfClass:UINavigationController.class]) {
+        UIViewController *top = ((UINavigationController *)vc).topViewController;
+        if (top && top.isViewLoaded && top.view.window == win) return top.view;
+    }
+    return (vc && vc.isViewLoaded && vc.view.window == win) ? vc.view : win;
 }
 
 + (instancetype)shared {
@@ -96,10 +109,12 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
         for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) win = w;
     }
     if (!win) return;
+    UIView *rootView = CLDTopRootView(win);
+    _liftedRoot = rootView;
     _screen = win.bounds.size;
     CGFloat screenArea = _screen.width * _screen.height;
     NSMutableArray<CLDFloatBody *> *bodies = [NSMutableArray array];
-    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:win];
+    NSMutableArray<UIView *> *level = [NSMutableArray arrayWithObject:rootView];
     for (int d = 0; d < 40 && level.count && bodies.count < 140; d++) {
         NSMutableArray *next = [NSMutableArray array];
         for (UIView *v in level) {
@@ -159,16 +174,18 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
 // the window or moved away (the feed went to another video, a page was pushed), the old pieces go
 // at once, and once the new screen has settled it takes off instead.
 - (BOOL)screenChanged {
+    UIWindow *win = (UIWindow *)_stage.superview;
+    if (![win isKindOfClass:UIWindow.class]) return YES;
+    if (!_liftedRoot || !_liftedRoot.window || CLDTopRootView(win) != _liftedRoot) return YES;
     NSUInteger gone = 0, n = 0;
-    UIView *win = _stage.superview;
     for (CLDFloatBody *b in _bodies) {
         n++;
         UIView *v = b.view;
-        if (!v || !v.window) { gone++; continue; }
+        if (!v || !v.window || v.hidden) { gone++; continue; }
         CGRect f = [v convertRect:v.bounds toView:win];
         if (hypot(CGRectGetMidX(f) - b.base.x, CGRectGetMidY(f) - b.base.y) > 60) gone++;
     }
-    return n && gone * 10 >= n * 4;
+    return n && gone * 10 >= n * 2;
 }
 
 - (void)step:(CADisplayLink *)link {
@@ -184,7 +201,7 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
         }
         return;
     }
-    if (++_frames % 20 == 0 && [self screenChanged]) {
+    if (++_frames % 10 == 0 && [self screenChanged]) {
         for (CLDFloatBody *b in _bodies) if (b.view) b.view.alpha = b.origAlpha;
         [_stage removeFromSuperview];
         _stage = nil;

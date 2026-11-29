@@ -475,20 +475,6 @@ static CGFloat CLDScreenCornerRadius(void) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    // 2.1.40 «Верификация аккаунта»: «Мои бейджи» (nick colour, gradients, badges) is where the account's own look is
-    // changed; an account not verified on this phone is asked to verify as soon as the page opens (once per opening).
-    // 2.1.47: someone with no badges only reads how to get them there: not asked
-    NSString *meUID = [CLDRegistry.shared currentUID];
-    if ([self.page isEqualToString:CLDL(@"Мои бейджи")] && !_askedVerify && !CLDVerifyIsVerified() && meUID
-        && [CLDRegistry.shared badgeDefsForUID:meUID].count) {
-        _askedVerify = YES;
-        __weak typeof(self) ws = self;
-        CLDVerifyProbe(^(BOOL available) {
-            CLDSettingsViewController *s = ws;
-            if (!available || !s.view.window || s.presentedViewController) return;
-            CLDVerifyPresent(s, ^(__unused BOOL v) { [ws rebuild]; });
-        });
-    }
     if (_didAnimateEntrance) return;
     _didAnimateEntrance = YES;
     _entranceAt = CACurrentMediaTime();
@@ -1211,7 +1197,7 @@ static AVAudioPlayer *gMeow;
         CLDL(@"Аватар"):            @[@"person.crop.circle.fill", CLDL(@"форма, обводка, кольца")],
         CLDL(@"Иконка приложения"): @[@"app.badge.fill", CLDL(@"иконка на экране «Домой»")],
         CLDL(@"Шрифт"):             @[@"textformat", CLDL(@"семейство и размер")],
-        CLDL(@"Смифно"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры, аварийка")],
+        CLDL(@"Смифно"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры")],
         CLDL(@"Скрытие интерфейса"): @[@"eye.slash.circle.fill", CLDL(@"Tako, вкладки сверху")],
         CLDL(@"Мои бейджи"):        @[@"star.circle.fill", CLDL(@"бейджи и градиент ника")],
         CLDL(@"Мой ник"):           @[@"textformat.abc", CLDL(@"цвет ника — видят все")],
@@ -2896,16 +2882,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                   tap:^{ CLDScreamerReset(); [ws rebuild]; }],
     ]];
 
-    // 2.1.20 (owner: «добавь функцию аварийки … с другим фото, там две вариации, белая тема / чёрная тема»)
-    CLDRowView *alarmToggle = [self toggleRow:@"light.beacon.max.fill" title:CLDL(@"Аварийка")
-                                     subtitle:CLDL(@"раз в пару минут посреди экрана «экстренное обновление», крестик через 5 секунд") key:@"fun.avariyka"];
-    CLDRowView *alarmRow = [self fn:alarmToggle key:@"fun.avariyka" options:@[
-        [self groupRow:CLDL(@"Аварийка")],
-        [self linkRow:@"play.circle" title:CLDL(@"Показать сейчас") subtitle:CLDL(@"предпросмотр: так она и выскочит") tap:^{
-            [ws dismissViewControllerAnimated:YES completion:^{ CLDAvariykaShowNow(); }];
-        }],
-    ]];
-
     // 2.1.22 (owner: «переименуй его в Смифно, убери смайлики; какого хуя антиукачивание в смехуятинке, моушен блюр тоже не
     // там должен быть, удалить репосты, анимация лайка, про моушен, желейные кнопки»): only the jokes stay in «Смифно»; the
     // motion settings go to «Оформление → Движение», deleting reposts to «Функции → Репосты».
@@ -2935,7 +2911,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                   tap:^{ CLDKonataShowSettings(ws); }],
         [self toggleRow:@"tortoise" title:CLDL(@"Лаги") subtitle:CLDL(@"бешеные лаги, только в «Рекомендациях»") key:@"fun.lags"],
         screamRow,
-        alarmRow,
     ]];
 
     [self addSection:CLDL(@"Разделы") rows:@[
@@ -4066,10 +4041,6 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
 
 - (void)socialDone:(BOOL)ok msg:(NSString *)msg {
     __weak typeof(self) ws = self;
-    if (!ok && CLDSocialNeedsVerify()) {   // 2.1.40: not verified (or the server dropped the token): verify, then do it again
-        CLDVerifyPresent(self, ^(__unused BOOL v) { [ws rebuild]; });
-        return;
-    }
     [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
     if (!ok && CLDSocialLastWasOtherDevice()) {
         // 2.1.9: the account is held by another device (or another install): ask for the binding, or take the code.
