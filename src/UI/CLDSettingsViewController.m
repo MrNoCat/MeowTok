@@ -63,11 +63,14 @@ NSArray<NSString *> *CLDTopTabsKnown(void);
 UIView *CLDTopTabsPreview(void);
 UIView *CLDTakoPreview(void);
 NSString *CLDCommentBGSet(NSURL *src);               // CLDCommentBackground.x (2.1.4)
-NSArray<NSString *> *CLDSponsorIDs(void);             // CLDSponsorSkip.x (SponsorBlock Pro)
+NSArray<NSString *> *CLDSponsorIDs(void);             // CLDSponsorSkip.x (TikTokBlock / SponsorBlock Pro)
 BOOL CLDSponsorEnabled(NSString *sid);
 NSString *CLDSponsorStatsSummary(void);
+NSString *CLDSponsorDetailedStatsText(void);
+NSInteger CLDSponsorCachedCount(void);
+void CLDSponsorClearCache(void);
 void CLDSponsorResetStats(void);
-BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases);   // CLDSponsorSpeech.m (2.1.7)
+BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases);   // CLDSponsorSpeech.m (RU/UK/EN)
 NSString *CLDSponsorName(NSString *sid);
 void CLDShowFlagsEditor(UIViewController *from);      // CLDFlagsEditor.m (2.1.4)
 BOOL CLDSafariExtensionInstalled(void);               // CLDSafariLinks.x (2.1.8)
@@ -2629,21 +2632,25 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"rays" title:CLDL(@"Ambient-режим") subtitle:CLDL(@"чёрные поля вокруг видео светятся его цветами, как в YouTube") key:@"video.ambient"],
         // 2.1.6 (owner: «анти-HDR: HDR-видео показывается как обычное, без бешеной яркости»).
         [self toggleRow:@"sun.max.trianglebadge.exclamationmark" title:CLDL(@"Анти-HDR") subtitle:CLDL(@"HDR-видео как обычные, без слепящей яркости") key:@"video.antiHDR"],
-        [self fn:[self toggleRow:@"forward.end.alt" title:CLDL(@"SponsorBlock") subtitle:CLDL(@"умный пропуск рекламы, интеграций, VPN и призывов") key:@"sponsor.skip"]
+        [self fn:[self toggleRow:@"forward.end.alt" title:CLDL(@"SponsorBlock") subtitle:CLDL(@"TikTokBlock: 8 категорий, SQLite, RU/UK/EN, речь") key:@"sponsor.skip"]
              key:@"sponsor.skip" options:@[
-            [self groupRow:CLDL(@"Режим и метки")],
+            [self groupRow:CLDL(@"Режим и интерфейс")],
             [self choiceRow:@"bolt.fill" title:CLDL(@"Режим работы") key:@"sponsor.mode" labels:@[CLDL(@"Автопропуск"), CLDL(@"Кнопка «Пропустить»")]],
-            [self toggleRow:@"rectangle.split.3x1" title:CLDL(@"Метки на полосе перемотки")
-                   subtitle:CLDL(@"показывает рекламные отрезки жёлтым на волне перемотки") key:@"sponsor.markers"],
-            [self groupRow:CLDL(@"Категории и спонсоры")],
-            [self valueRow:@"list.bullet.rectangle" title:CLDL(@"Категории рекламы") value:[self sponsorsSummary] tap:^{ [ws pickSponsors]; }],
+            [self toggleRow:@"rectangle.split.3x1" title:CLDL(@"Жёлтые маркеры")
+                   subtitle:CLDL(@"показывает рекламные отрезки на шкале воспроизведения") key:@"sponsor.markers"],
+            [self toggleRow:@"bell.badge" title:CLDL(@"Уведомления о пропуске")
+                   subtitle:CLDL(@"плашка «Пропущено N с · Вернуться» после пропуска") key:@"sponsor.notify"],
+            [self groupRow:CLDL(@"Категории рекламы")],
+            [self valueRow:@"list.bullet.rectangle" title:CLDL(@"8 категорий") value:[self sponsorsSummary] tap:^{ [ws pickSponsors]; }],
             [self linkRow:@"text.badge.plus" title:CLDL(@"Свои спонсоры") subtitle:CLDL(@"названия других рекламных вставок") tap:^{ [ws editSponsorWords]; }],
-            [self groupRow:CLDL(@"Фразы и речь")],
-            [self linkRow:@"text.quote" title:CLDL(@"Фразы для пропуска") subtitle:[self sponsorPhrasesSummary] tap:^{ [ws editSponsorPhrases]; }],
+            [self groupRow:CLDL(@"Распознавание (RU / UK / EN)")],
+            [self toggleRow:@"captions.bubble" title:CLDL(@"Распознавание субтитров")
+                   subtitle:CLDL(@"анализирует доступные текстовые дорожки TikTok") key:@"sponsor.subtitles"],
             [self toggleRow:@"waveform" title:CLDL(@"Слушать речь")
-                   subtitle:CLDSponsorSpeechPossible([self sponsorPhrases]) ? CLDL(@"ищет спонсоров и фразы прямо в речи видео, без интернета")
-                                                                            : CLDL(@"на этом телефоне нет распознавания речи без интернета")
+                   subtitle:CLDSponsorSpeechPossible([self sponsorPhrases]) ? CLDL(@"офлайн-распознавание аудио видео (RU/UK/EN), без микрофона")
+                                                                            : CLDL(@"на этом телефоне нет офлайн-распознавания речи")
                         key:@"sponsor.speech"],
+            [self linkRow:@"text.quote" title:CLDL(@"Фразы для пропуска") subtitle:[self sponsorPhrasesSummary] tap:^{ [ws editSponsorPhrases]; }],
             [self valueRow:@"goforward" title:CLDL(@"Шаг пропуска по фразе") value:[NSString stringWithFormat:CLDL(@"%ld с"), (long)[self sponsorPhraseStep]] tap:^{
                 NSArray<NSNumber *> *steps = @[@5, @10, @15, @20, @30];
                 NSMutableArray *names = [NSMutableArray array];
@@ -2654,12 +2661,61 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                     [ws rebuild];
                 }];
             }],
-            [self groupRow:CLDL(@"Статистика")],
-            [self valueRow:@"chart.bar.fill" title:CLDL(@"Сэкономлено времени") value:CLDSponsorStatsSummary() tap:^{
+            [self groupRow:CLDL(@"Объединение и точность")],
+            [self toggleRow:@"arrow.triangle.merge" title:CLDL(@"Объединение сегментов")
+                   subtitle:CLDL(@"склеивает близкие рекламные вставки, не задевая контент") key:@"sponsor.merge"],
+            [self valueRow:@"checkmark.shield" title:CLDL(@"Порог уверенности")
+                     value:[NSString stringWithFormat:@"%ld%%", (long)([CLDSettings.shared integerForKey:@"sponsor.confidence"] >= 50 ? [CLDSettings.shared integerForKey:@"sponsor.confidence"] : 85)] tap:^{
+                NSArray<NSNumber *> *vals = @[@70, @80, @85, @90];
+                NSArray<NSString *> *names = @[@"70% (агрессивно)", @"80% (сбалансированно)", @"85% (рекомендуется)", @"90% (строго)"];
+                NSInteger cur = [CLDSettings.shared integerForKey:@"sponsor.confidence"];
+                NSUInteger sel = [vals indexOfObject:@(cur >= 50 ? cur : 85)];
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Порог уверенности автопропуска") options:names swatches:nil selected:sel == NSNotFound ? 2 : (NSInteger)sel onPick:^(NSInteger i) {
+                    [CLDSettings.shared setInteger:vals[(NSUInteger)i].integerValue forKey:@"sponsor.confidence"];
+                    [ws rebuild];
+                }];
+            }],
+            [self valueRow:@"timer" title:CLDL(@"Макс. длина объединения")
+                     value:[NSString stringWithFormat:CLDL(@"%ld с"), (long)([CLDSettings.shared integerForKey:@"sponsor.maxMergeSec"] >= 20 ? [CLDSettings.shared integerForKey:@"sponsor.maxMergeSec"] : 55)] tap:^{
+                NSArray<NSNumber *> *vals = @[@35, @45, @55, @60];
+                NSMutableArray *names = [NSMutableArray array];
+                for (NSNumber *n in vals) [names addObject:[NSString stringWithFormat:CLDL(@"%ld с"), (long)n.integerValue]];
+                NSInteger cur = [CLDSettings.shared integerForKey:@"sponsor.maxMergeSec"];
+                NSUInteger sel = [vals indexOfObject:@(cur >= 20 ? cur : 55)];
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Макс. длина объединённого сегмента") options:names swatches:nil selected:sel == NSNotFound ? 2 : (NSInteger)sel onPick:^(NSInteger i) {
+                    [CLDSettings.shared setInteger:vals[(NSUInteger)i].integerValue forKey:@"sponsor.maxMergeSec"];
+                    [ws rebuild];
+                }];
+            }],
+            [self valueRow:@"arrow.left.and.right" title:CLDL(@"Макс. промежуток")
+                     value:[NSString stringWithFormat:CLDL(@"%ld с"), (long)([CLDSettings.shared integerForKey:@"sponsor.maxGapSec"] >= 1 ? [CLDSettings.shared integerForKey:@"sponsor.maxGapSec"] : 2)] tap:^{
+                NSArray<NSNumber *> *vals = @[@1, @2, @3, @4];
+                NSMutableArray *names = [NSMutableArray array];
+                for (NSNumber *n in vals) [names addObject:[NSString stringWithFormat:CLDL(@"%ld с"), (long)n.integerValue]];
+                NSInteger cur = [CLDSettings.shared integerForKey:@"sponsor.maxGapSec"];
+                NSUInteger sel = [vals indexOfObject:@(cur >= 1 ? cur : 2)];
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Макс. промежуток между сегментами") options:names swatches:nil selected:sel == NSNotFound ? 1 : (NSInteger)sel onPick:^(NSInteger i) {
+                    [CLDSettings.shared setInteger:vals[(NSUInteger)i].integerValue forKey:@"sponsor.maxGapSec"];
+                    [ws rebuild];
+                }];
+            }],
+            [self groupRow:CLDL(@"Статистика и кэш")],
+            [self toggleRow:@"chart.line.uptrend.xyaxis" title:CLDL(@"Собирать статистику")
+                   subtitle:CLDL(@"локальный учёт без дублей (SQLite)") key:@"sponsor.stats"],
+            [self valueRow:@"chart.bar.fill" title:CLDL(@"Статистика") value:CLDSponsorStatsSummary() tap:^{
                 [CLDSheet showActionsFrom:ws title:CLDL(@"Статистика SponsorBlock")
-                                 subtitle:CLDSponsorStatsSummary()
+                                 subtitle:CLDSponsorDetailedStatsText()
                                   actions:@[CLDL(@"Сбросить статистику")] symbols:@[@"trash"] destructive:0 onPick:^(__unused NSInteger i) {
                     CLDSponsorResetStats();
+                    [ws rebuild];
+                }];
+            }],
+            [self valueRow:@"internaldrive" title:CLDL(@"Локальный кэш сегментов")
+                     value:[NSString stringWithFormat:CLDL(@"%ld зап."), (long)CLDSponsorCachedCount()] tap:^{
+                [CLDSheet showActionsFrom:ws title:CLDL(@"Кэш TikTokBlock (SQLite)")
+                                 subtitle:[NSString stringWithFormat:CLDL(@"База триггеров v2.0 (RU/UK/EN) · сохранено сегментов: %ld"), (long)CLDSponsorCachedCount()]
+                                  actions:@[CLDL(@"Очистить локальный кэш")] symbols:@[@"trash"] destructive:0 onPick:^(__unused NSInteger i) {
+                    CLDSponsorClearCache();
                     [ws rebuild];
                 }];
             }],

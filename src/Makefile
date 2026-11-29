@@ -62,6 +62,7 @@ MeowTok_FILES = Tweak.x \
                   Features/Comments/CLDCommentBackground.x \
                   Features/Video/CLDBeatHaptics.x \
                   Features/Video/CLDSponsorSkip.x \
+                  Features/Video/CLDSponsorDB.m \
                   Features/Video/CLDSponsorAudio.m \
                   Features/Video/CLDSponsorSpeech.m \
                   UI/CLDFlagsEditor.m \
@@ -115,8 +116,9 @@ MeowTok_FILES = Tweak.x \
                   Features/M3/CLDHideUI.x \
                   Features/Fun/CLDMotionFX.x
 
-MeowTok_CFLAGS = -fobjc-arc -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -Wno-deprecated-declarations -fvisibility=hidden -Os
+MeowTok_CFLAGS = -fobjc-arc -I. -ICore -ITheme -IUI -IUI/Components -IFeatures/Download -IFeatures/OLED -IFeatures/Fonts -IFeatures/Avatar -IFeatures/Badges -IFeatures/Region -IFeatures/Streak -IFeatures/Auth -IFeatures/Loader -IFeatures/Fun -IFeatures/Guard -IFeatures/Video -Wno-deprecated-declarations -fvisibility=hidden -Os
 MeowTok_LDFLAGS = -Wl,-dead_strip
+MeowTok_LIBRARIES = sqlite3
 MeowTok_FRAMEWORKS = UIKit Foundation UserNotifications QuartzCore Photos CoreTelephony Security AVFoundation CoreText UniformTypeIdentifiers PhotosUI CoreMotion ImageIO CoreVideo CoreMedia AVKit Vision CoreImage AudioToolbox Accelerate Speech
 
 include $(THEOS_MAKE_PATH)/tweak.mk

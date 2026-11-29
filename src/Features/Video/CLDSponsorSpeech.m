@@ -104,12 +104,24 @@ static void CLDSpFeed(void) {
     [gReq appendAudioPCMBuffer:pcm];
 }
 
+// Pick best available on-device recognizer across RU / UK / EN (ТЗ §4.3: never uses microphone, 100% offline).
+static SFSpeechRecognizer *CLDPickOnDeviceRecognizer(NSArray<NSString *> *phrases) {
+    BOOL hasUk = NO, hasCyr = NO;
+    for (NSString *p in phrases) {
+        if ([p rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"іїєґІЇЄҐ"]].location != NSNotFound) hasUk = YES;
+        if ([p rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x400, 0x100)]].location != NSNotFound) hasCyr = YES;
+    }
+    NSArray<NSString *> *order = hasUk ? @[@"uk-UA", @"ru-RU", @"en-US"] : (hasCyr || !phrases.count ? @[@"ru-RU", @"uk-UA", @"en-US"] : @[@"en-US", @"ru-RU", @"uk-UA"]);
+    for (NSString *loc in order) {
+        SFSpeechRecognizer *r = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:loc]];
+        if (r && r.supportsOnDeviceRecognition) return r;
+    }
+    return nil;
+}
+
 // Whether this phone can listen for these phrases without the network (the menu says so).
 BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases) {
-    BOOL cyr = NO;
-    for (NSString *p in phrases) if ([p rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x400, 0x100)]].location != NSNotFound) cyr = YES;
-    SFSpeechRecognizer *r = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:cyr || !phrases.count ? @"ru-RU" : @"en-US"]];
-    return r && r.supportsOnDeviceRecognition;
+    return CLDPickOnDeviceRecognizer(phrases) != nil;
 }
 
 // Starts / stops the listener (main queue). `phrases` as the user wrote them.
@@ -119,11 +131,9 @@ void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NS
     gPhrases = folded;
     gHit = [onHit copy];
     if (on && folded.count) {
-        BOOL cyr = NO;
-        for (NSString *p in folded) if ([p rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x400, 0x100)]].location != NSNotFound) cyr = YES;
-        SFSpeechRecognizer *r = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:cyr ? @"ru-RU" : @"en-US"]];
-        if (!r || !r.supportsOnDeviceRecognition) {
-            CLDLog(@"sponsor phrase: no on-device recogniser for %@ on this phone, listener off", cyr ? @"ru-RU" : @"en-US");
+        SFSpeechRecognizer *r = CLDPickOnDeviceRecognizer(folded);
+        if (!r) {
+            CLDLog(@"sponsor phrase: no on-device recogniser (ru/uk/en) on this phone, listener off");
             on = NO;
         } else {
             gRec = r;

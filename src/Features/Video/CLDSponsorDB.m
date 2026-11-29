@@ -1,0 +1,269 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
+// TikTokBlock local SQLite database (non-blocking serial queue, deduplicated skip events).
+#import "CLDSponsorDB.h"
+#import "CLDLogger.h"
+#import <sqlite3.h>
+
+@implementation CLDSponsorSegment
+- (id)copyWithZone:(NSZone *)zone {
+    CLDSponsorSegment *c = [CLDSponsorSegment new];
+    c.videoID = self.videoID;
+    c.start = self.start;
+    c.end = self.end;
+    c.category = self.category;
+    c.categories = self.categories;
+    c.source = self.source;
+    c.language = self.language;
+    c.confidence = self.confidence;
+    c.verified = self.verified;
+    return c;
+}
+@end
+
+@implementation CLDSponsorStats
+@end
+
+@implementation CLDSponsorDB {
+    sqlite3 *_db;
+    dispatch_queue_t _q;
+}
+
++ (instancetype)shared {
+    static CLDSponsorDB *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [CLDSponsorDB new]; });
+    return s;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _q = dispatch_queue_create("com.meowtok.tiktokblock.db", DISPATCH_QUEUE_SERIAL);
+        dispatch_async(_q, ^{ [self openDB]; });
+    }
+    return self;
+}
+
+- (void)openDB {
+    if (_db) return;
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+    NSString *dir = [docs stringByAppendingPathComponent:@"meowtok"];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [dir stringByAppendingPathComponent:@"tiktokblock.sqlite"];
+    if (sqlite3_open(path.UTF8String, &_db) != SQLITE_OK) {
+        CLDLog(@"tiktokblock db: open failed");
+        if (_db) { sqlite3_close(_db); _db = NULL; }
+        return;
+    }
+    const char *schema =
+        "PRAGMA journal_mode=WAL;"
+        "CREATE TABLE IF NOT EXISTS segments ("
+        "  video_id TEXT NOT NULL,"
+        "  start_sec REAL NOT NULL,"
+        "  end_sec REAL NOT NULL,"
+        "  category TEXT NOT NULL,"
+        "  source TEXT NOT NULL,"
+        "  language TEXT NOT NULL,"
+        "  confidence REAL NOT NULL,"
+        "  verified INTEGER NOT NULL DEFAULT 0,"
+        "  created_at REAL NOT NULL"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_segments_vid ON segments(video_id);"
+        "CREATE TABLE IF NOT EXISTS skip_events ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  video_id TEXT NOT NULL,"
+        "  seg_key TEXT NOT NULL UNIQUE,"
+        "  category TEXT NOT NULL,"
+        "  saved_sec REAL NOT NULL,"
+        "  is_manual INTEGER NOT NULL DEFAULT 0,"
+        "  day_key TEXT NOT NULL,"
+        "  created_at REAL NOT NULL"
+        ");";
+    sqlite3_exec(_db, schema, NULL, NULL, NULL);
+}
+
+static NSString *CLDDayKeyNow(void) {
+    static NSDateFormatter *df;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        df = [NSDateFormatter new];
+        df.dateFormat = @"yyyy-MM-dd";
+    });
+    return [df stringFromDate:[NSDate date]] ?: @"1970-01-01";
+}
+
+- (void)loadSegmentsForVideoID:(NSString *)videoID completion:(void (^)(NSArray<CLDSponsorSegment *> *))completion {
+    if (!videoID.length) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+        return;
+    }
+    NSString *vid = [videoID copy];
+    dispatch_async(_q, ^{
+        [self openDB];
+        if (!self->_db) {
+            if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
+            return;
+        }
+        NSMutableArray<CLDSponsorSegment *> *out = [NSMutableArray array];
+        sqlite3_stmt *st = NULL;
+        const char *sql = "SELECT start_sec, end_sec, category, source, language, confidence, verified FROM segments WHERE video_id = ? ORDER BY start_sec ASC;";
+        if (sqlite3_prepare_v2(self->_db, sql, -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, vid.UTF8String, -1, SQLITE_TRANSIENT);
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                CLDSponsorSegment *seg = [CLDSponsorSegment new];
+                seg.videoID = vid;
+                seg.start = sqlite3_column_double(st, 0);
+                seg.end = sqlite3_column_double(st, 1);
+                const unsigned char *cat = sqlite3_column_text(st, 2);
+                const unsigned char *src = sqlite3_column_text(st, 3);
+                const unsigned char *lng = sqlite3_column_text(st, 4);
+                seg.category = cat ? [NSString stringWithUTF8String:(const char *)cat] : @"generic";
+                seg.categories = @[seg.category];
+                seg.source = src ? [NSString stringWithUTF8String:(const char *)src] : @"database";
+                seg.language = lng ? [NSString stringWithUTF8String:(const char *)lng] : @"ru";
+                seg.confidence = sqlite3_column_double(st, 5);
+                seg.verified = sqlite3_column_int(st, 6) != 0;
+                [out addObject:seg];
+            }
+            sqlite3_finalize(st);
+        }
+        NSArray *res = out.count ? [out copy] : nil;
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(res); });
+    });
+}
+
+- (void)saveSegments:(NSArray<CLDSponsorSegment *> *)segments forVideoID:(NSString *)videoID {
+    if (!videoID.length) return;
+    NSString *vid = [videoID copy];
+    NSArray<CLDSponsorSegment *> *copy = [[NSArray alloc] initWithArray:segments copyItems:YES];
+    dispatch_async(_q, ^{
+        [self openDB];
+        if (!self->_db) return;
+        sqlite3_exec(self->_db, "BEGIN TRANSACTION;", NULL, NULL, NULL);
+        sqlite3_stmt *del = NULL;
+        if (sqlite3_prepare_v2(self->_db, "DELETE FROM segments WHERE video_id = ?;", -1, &del, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(del, 1, vid.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_step(del);
+            sqlite3_finalize(del);
+        }
+        if (copy.count) {
+            sqlite3_stmt *ins = NULL;
+            const char *sql = "INSERT INTO segments(video_id, start_sec, end_sec, category, source, language, confidence, verified, created_at) VALUES(?,?,?,?,?,?,?,?,?);";
+            if (sqlite3_prepare_v2(self->_db, sql, -1, &ins, NULL) == SQLITE_OK) {
+                double now = NSDate.date.timeIntervalSince1970;
+                for (CLDSponsorSegment *s in copy) {
+                    sqlite3_reset(ins);
+                    sqlite3_bind_text(ins, 1, vid.UTF8String, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_double(ins, 2, s.start);
+                    sqlite3_bind_double(ins, 3, s.end);
+                    sqlite3_bind_text(ins, 4, (s.category ?: @"generic").UTF8String, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(ins, 5, (s.source ?: @"subtitles").UTF8String, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(ins, 6, (s.language ?: @"ru").UTF8String, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_double(ins, 7, s.confidence);
+                    sqlite3_bind_int(ins, 8, s.verified ? 1 : 0);
+                    sqlite3_bind_double(ins, 9, now);
+                    sqlite3_step(ins);
+                }
+                sqlite3_finalize(ins);
+            }
+        }
+        // Keep cache bounded to the latest ~2000 segment rows.
+        sqlite3_exec(self->_db, "DELETE FROM segments WHERE rowid NOT IN (SELECT rowid FROM segments ORDER BY created_at DESC LIMIT 2000);", NULL, NULL, NULL);
+        sqlite3_exec(self->_db, "COMMIT;", NULL, NULL, NULL);
+    });
+}
+
+- (void)recordSkipForVideoID:(NSString *)videoID start:(double)start category:(NSString *)category savedSec:(double)savedSec manual:(BOOL)manual {
+    if (savedSec < 0.5 || savedSec > 120) return;
+    NSString *vid = videoID.length ? [videoID copy] : @"unknown";
+    NSString *cat = category.length ? [category copy] : @"generic";
+    // Deduplication key: same video + same segment bucket (~2 s tolerance) never counts twice.
+    NSString *segKey = [NSString stringWithFormat:@"%@|%ld", vid, (long)llround(start / 2.0)];
+    NSString *dayKey = CLDDayKeyNow();
+    double now = NSDate.date.timeIntervalSince1970;
+    dispatch_async(_q, ^{
+        [self openDB];
+        if (!self->_db) return;
+        sqlite3_stmt *st = NULL;
+        const char *sql = "INSERT OR IGNORE INTO skip_events(video_id, seg_key, category, saved_sec, is_manual, day_key, created_at) VALUES(?,?,?,?,?,?,?);";
+        if (sqlite3_prepare_v2(self->_db, sql, -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, vid.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 2, segKey.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 3, cat.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_double(st, 4, savedSec);
+            sqlite3_bind_int(st, 5, manual ? 1 : 0);
+            sqlite3_bind_text(st, 6, dayKey.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_double(st, 7, now);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        }
+    });
+}
+
+- (CLDSponsorStats *)statsSnapshot {
+    __block CLDSponsorStats *res = [CLDSponsorStats new];
+    NSString *today = CLDDayKeyNow();
+    dispatch_sync(_q, ^{
+        [self openDB];
+        if (!self->_db) return;
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*), COALESCE(SUM(saved_sec),0), COALESCE(SUM(CASE WHEN is_manual=0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN is_manual=1 THEN 1 ELSE 0 END),0) FROM skip_events;", -1, &st, NULL) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                res.totalCount = sqlite3_column_int(st, 0);
+                res.totalSec = (NSInteger)llround(sqlite3_column_double(st, 1));
+                res.autoCount = sqlite3_column_int(st, 2);
+                res.manualCount = sqlite3_column_int(st, 3);
+            }
+            sqlite3_finalize(st);
+        }
+        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*), COALESCE(SUM(saved_sec),0) FROM skip_events WHERE day_key = ?;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, today.UTF8String, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                res.todayCount = sqlite3_column_int(st, 0);
+                res.todaySec = (NSInteger)llround(sqlite3_column_double(st, 1));
+            }
+            sqlite3_finalize(st);
+        }
+        NSMutableDictionary *byCat = [NSMutableDictionary dictionary];
+        if (sqlite3_prepare_v2(self->_db, "SELECT category, COUNT(*), COALESCE(SUM(saved_sec),0) FROM skip_events GROUP BY category;", -1, &st, NULL) == SQLITE_OK) {
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                const unsigned char *c = sqlite3_column_text(st, 0);
+                NSString *cat = c ? [NSString stringWithUTF8String:(const char *)c] : @"generic";
+                byCat[cat] = @[@(sqlite3_column_int(st, 1)), @((NSInteger)llround(sqlite3_column_double(st, 2)))];
+            }
+            sqlite3_finalize(st);
+        }
+        res.byCategory = byCat;
+    });
+    return res;
+}
+
+- (NSInteger)cachedSegmentCount {
+    __block NSInteger count = 0;
+    dispatch_sync(_q, ^{
+        [self openDB];
+        if (!self->_db) return;
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*) FROM segments;", -1, &st, NULL) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW) count = sqlite3_column_int(st, 0);
+            sqlite3_finalize(st);
+        }
+    });
+    return count;
+}
+
+- (void)clearSegmentCache {
+    dispatch_async(_q, ^{
+        [self openDB];
+        if (!self->_db) return;
+        sqlite3_exec(self->_db, "DELETE FROM segments;", NULL, NULL, NULL);
+    });
+}
+
+- (void)resetStatistics {
+    dispatch_async(_q, ^{
+        [self openDB];
+        if (!self->_db) return;
+        sqlite3_exec(self->_db, "DELETE FROM skip_events;", NULL, NULL, NULL);
+    });
+}
+@end
