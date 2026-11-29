@@ -44,44 +44,104 @@ static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
         [self.layer addSublayer:_clip];
         [_clip addSublayer:_wave];
         [self.layer addSublayer:_knob];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldRefreshWave) name:CLDSettingsDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldRefreshWave) name:@"CLDAdaptiveDidChangeNotification" object:nil];
     }
     return self;
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)cldRefreshWave {
+    _builtFor = CGSizeZero;
+    [self rebuild];
+}
+
+static UIColor *CLDSeekWaveColor(void) {
+    id hexStr = [CLDSettings.shared objectForKey:@"seekWave.color"];
+    if ([hexStr isKindOfClass:NSString.class] && [(NSString *)hexStr length] >= 6) {
+        unsigned hex = 0;
+        NSString *clean = [(NSString *)hexStr stringByReplacingOccurrencesOfString:@"#" withString:@""];
+        if ([[NSScanner scannerWithString:clean] scanHexInt:&hex]) {
+            return [CLDTheme colorFromHex:hex];
+        }
+    }
+    return CLDTheme.shared.accentBright;
 }
 
 - (void)rebuild {
     CGSize s = self.bounds.size;
     if (s.width < 4 || CGSizeEqualToSize(s, _builtFor)) return;
     _builtFor = s;
-    UIColor *c = CLDTheme.shared.accentBright;
-    CGFloat mid = s.height / 2.0, line = MAX(3, MIN(5.5, s.height / 2.4))   /* 2.1.1 (owner: «волну потолще») */, A = MAX(1.2, mid - line / 2.0 - 0.5);
-    _wave.strokeColor = c.CGColor; _wave.lineWidth = line;
-    _rest.strokeColor = [c colorWithAlphaComponent:0.3].CGColor; _rest.lineWidth = MAX(2, line - 1.2);
-    // One sine a wavelength longer than the bar; sliding it left by one wavelength loops seamlessly.
+    CLDSettings *st = CLDSettings.shared;
+    NSInteger style = [st integerForKey:@"seekWave.style"];   // 0 wave, 1 zigzag, 2 dashed, 3 straight
+    NSInteger ampIdx = [st objectForKey:@"seekWave.amp"] ? [st integerForKey:@"seekWave.amp"] : 1;
+    NSInteger thkIdx = [st objectForKey:@"seekWave.thick"] ? [st integerForKey:@"seekWave.thick"] : 1;
+    NSInteger spdIdx = [st objectForKey:@"seekWave.speed"] ? [st integerForKey:@"seekWave.speed"] : 2;
+    NSInteger knobIdx = [st integerForKey:@"seekWave.knob"];  // 0 bar, 1 dot, 2 hidden
+
+    UIColor *c = CLDSeekWaveColor();
+    CGFloat mid = s.height / 2.0;
+    CGFloat line = thkIdx == 0 ? 2.5 : thkIdx == 2 ? 5.5 : MAX(3, MIN(4.5, s.height / 2.5));
+    CGFloat baseA = MAX(1.2, mid - line / 2.0 - 0.5);
+    CGFloat ampMul = ampIdx == 0 ? 0.55 : ampIdx == 2 ? 1.45 : 1.0;
+    CGFloat A = MAX(1.0, MIN(mid - 0.5, baseA * ampMul));
+
+    _wave.strokeColor = c.CGColor;
+    _wave.lineWidth = line;
+    _wave.lineDashPattern = (style == 2) ? @[@(MAX(6, line * 2.2)), @(MAX(5, line * 1.8))] : nil;
+    _rest.strokeColor = [c colorWithAlphaComponent:0.3].CGColor;
+    _rest.lineWidth = MAX(1.8, line - 1.2);
+
     UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:CGPointMake(0, mid)];
-    for (CGFloat x = 0; x <= s.width + kLambda; x += 1) [p addLineToPoint:CGPointMake(x, mid + A * sin(x / kLambda * 2 * M_PI))];
+    if (style == 3 || style == 2) {
+        [p moveToPoint:CGPointMake(0, mid)];
+        [p addLineToPoint:CGPointMake(s.width + kLambda, mid)];
+    } else if (style == 1) {
+        // Zigzag triangle wave
+        [p moveToPoint:CGPointMake(0, mid)];
+        CGFloat q = kLambda / 4.0;
+        for (CGFloat x = q; x <= s.width + kLambda + q; x += q) {
+            NSInteger step = (NSInteger)llround(x / q) % 4;
+            CGFloat y = (step == 1) ? mid - A : (step == 3) ? mid + A : mid;
+            [p addLineToPoint:CGPointMake(x, y)];
+        }
+    } else {
+        // Classic smooth sine wave
+        [p moveToPoint:CGPointMake(0, mid)];
+        for (CGFloat x = 0; x <= s.width + kLambda; x += 1) [p addLineToPoint:CGPointMake(x, mid + A * sin(x / kLambda * 2 * M_PI))];
+    }
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _wave.frame = CGRectMake(0, 0, s.width + kLambda, s.height);
     _wave.path = p.CGPath;
     [_wave removeAnimationForKey:@"cld.flow"];
-    CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    flow.fromValue = @(_wave.position.x);
-    flow.toValue = @(_wave.position.x - kLambda);
-    flow.duration = 1.7;   // one wavelength; scaled with kLambda so the glide speed stays gentle
-    flow.repeatCount = HUGE_VALF;
-    flow.removedOnCompletion = NO;   // survives the cell going off screen and back
-    CLDCapRate(flow, 60);
-    [_wave addAnimation:flow forKey:@"cld.flow"];
+    if (spdIdx != 0 && style != 3) {
+        CFTimeInterval dur = spdIdx == 1 ? 3.0 : spdIdx == 3 ? 0.85 : 1.7;
+        CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
+        flow.fromValue = @(_wave.position.x);
+        flow.toValue = @(_wave.position.x - kLambda);
+        flow.duration = dur;
+        flow.repeatCount = HUGE_VALF;
+        flow.removedOnCompletion = NO;
+        CLDCapRate(flow, 60);
+        [_wave addAnimation:flow forKey:@"cld.flow"];
+    }
     UIBezierPath *r = [UIBezierPath bezierPath];
     [r moveToPoint:CGPointMake(0, mid)];
     [r addLineToPoint:CGPointMake(s.width, mid)];
     _rest.frame = CGRectMake(0, 0, s.width, s.height);
     _rest.path = r.CGPath;
-    // The playhead: a 3 pt bar, taller than the wave, in its colour.
+
+    _knob.hidden = (knobIdx == 2);
     _knob.backgroundColor = c.CGColor;
-    _knob.bounds = CGRectMake(0, 0, 3, MAX(14, s.height + 4));
-    _knob.cornerRadius = 1.5;
+    if (knobIdx == 1) {
+        CGFloat d = MAX(9, line + 5);
+        _knob.bounds = CGRectMake(0, 0, d, d);
+        _knob.cornerRadius = d / 2.0;
+    } else {
+        _knob.bounds = CGRectMake(0, 0, 3, MAX(14, s.height + 4));
+        _knob.cornerRadius = 1.5;
+    }
     [CATransaction commit];
     [self placeOver:0];
 }
@@ -129,7 +189,7 @@ static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
 @end
 
 // 0.84 (owner: «добавь возможность вырубить кастомную полоску перемотки»): its own switch.
-static BOOL CLDSeekWaveOn(void) { return [CLDSettings.shared boolForKey:@"feature.accentTint"] && [CLDSettings.shared boolForKey:@"feature.seekWave"]; }
+static BOOL CLDSeekWaveOn(void) { return [CLDSettings.shared boolForKey:@"feature.seekWave"]; }
 
 static double CLDFractionOf(UISlider *s) {
     float span = s.maximumValue - s.minimumValue;

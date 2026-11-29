@@ -2912,8 +2912,63 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // 2.1.22 (owner: «переименуй его в Смифно, убери смайлики; какого хуя антиукачивание в смехуятинке, моушен блюр тоже не
     // там должен быть, удалить репосты, анимация лайка, про моушен, желейные кнопки»): only the jokes stay in «Смифно»; the
     // motion settings go to «Оформление → Движение», deleting reposts to «Функции → Репосты».
+    NSArray *swStyles = @[CLDL(@"Волна"), CLDL(@"Зигзаг"), CLDL(@"Пунктир"), CLDL(@"Прямая")];
+    NSArray *swAmps   = @[CLDL(@"Низкая"), CLDL(@"Обычная"), CLDL(@"Высокая")];
+    NSArray *swThicks = @[CLDL(@"Тонкая"), CLDL(@"Обычная"), CLDL(@"Толстая")];
+    NSArray *swSpeeds = @[CLDL(@"Стоит"), CLDL(@"Медленная"), CLDL(@"Обычная"), CLDL(@"Быстрая")];
+    NSArray *swKnobs  = @[CLDL(@"Полоска"), CLDL(@"Кружок"), CLDL(@"Скрыть")];
+    NSInteger swStyle = [CLDSettings.shared integerForKey:@"seekWave.style"];
+    NSInteger swAmp   = [CLDSettings.shared objectForKey:@"seekWave.amp"] ? [CLDSettings.shared integerForKey:@"seekWave.amp"] : 1;
+    NSInteger swThick = [CLDSettings.shared objectForKey:@"seekWave.thick"] ? [CLDSettings.shared integerForKey:@"seekWave.thick"] : 1;
+    NSInteger swSpeed = [CLDSettings.shared objectForKey:@"seekWave.speed"] ? [CLDSettings.shared integerForKey:@"seekWave.speed"] : 2;
+    NSInteger swKnob  = [CLDSettings.shared integerForKey:@"seekWave.knob"];
+    NSString *swColor = [CLDSettings.shared objectForKey:@"seekWave.color"];
+    CLDRowView *seekWaveToggle = [self toggleRow:@"waveform.path" title:CLDL(@"Волнистая линия")
+                                        subtitle:CLDL(@"стиль, высота, толщина, скорость, бегунок и цвет") key:@"feature.seekWave"];
+    CLDRowView *seekWaveRow = [self fn:seekWaveToggle key:@"feature.seekWave" options:@[
+        [self groupRow:CLDL(@"Волнистая линия")],
+        [self valueRow:@"waveform.path" title:CLDL(@"Стиль линии") value:[self nameIn:swStyles at:swStyle] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Стиль линии") options:swStyles swatches:nil selected:swStyle onPick:^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"seekWave.style"];
+                [ws rebuild];
+            }];
+        }],
+        [self valueRow:@"arrow.up.and.down" title:CLDL(@"Высота волны") value:[self nameIn:swAmps at:swAmp] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Высота волны") options:swAmps swatches:nil selected:swAmp onPick:^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"seekWave.amp"];
+                [ws rebuild];
+            }];
+        }],
+        [self valueRow:@"lineweight" title:CLDL(@"Толщина") value:[self nameIn:swThicks at:swThick] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Толщина") options:swThicks swatches:nil selected:swThick onPick:^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"seekWave.thick"];
+                [ws rebuild];
+            }];
+        }],
+        [self valueRow:@"speedometer" title:CLDL(@"Скорость") value:[self nameIn:swSpeeds at:swSpeed] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Скорость") options:swSpeeds swatches:nil selected:swSpeed onPick:^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"seekWave.speed"];
+                [ws rebuild];
+            }];
+        }],
+        [self valueRow:@"circle.inset.filled" title:CLDL(@"Бегунок") value:[self nameIn:swKnobs at:swKnob] tap:^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Бегунок") options:swKnobs swatches:nil selected:swKnob onPick:^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"seekWave.knob"];
+                [ws rebuild];
+            }];
+        }],
+        [self valueRow:@"paintpalette.fill" title:CLDL(@"Цвет линии") value:([swColor isKindOfClass:NSString.class] && swColor.length) ? [@"#" stringByAppendingString:swColor] : CLDL(@"Как акцент") tap:^{
+            [ws pickColorForKey:@"seekWave.color" title:CLDL(@"Цвет линии")];
+        }],
+        [self linkRow:@"arrow.counterclockwise" title:CLDL(@"Сбросить цвет") subtitle:CLDL(@"вернуть цвет акцента") tap:^{
+            [CLDSettings.shared setObject:nil forKey:@"seekWave.color"];
+            [ws rebuild];
+        }],
+    ]];
+
     [self addSection:CLDL(@"Оформление") rows:@[
         [self groupRow:CLDL(@"Движение")],
+        seekWaveRow,
         [self toggleRow:@"speedometer" title:CLDL(@"Режим производительности") subtitle:CLDL(@"выключает тяжёлые эффекты, лёгкие анимации остаются") key:@"perf.mode"],
         fxPress,
         [self valueRow:@"heart.fill" title:CLDL(@"Анимация лайка") value:[self nameIn:@[CLDL(@"Печенье"), CLDL(@"Летит в кнопку")] at:[CLDSettings.shared integerForKey:@"like.anim"]] tap:^{
