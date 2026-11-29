@@ -26,11 +26,42 @@ jobs:
       - name: Checkout MeowTok
         uses: actions/checkout@v4
 
-      - name: Setup Theos & iOS SDK (Linux)
+      - name: Setup Theos, iOS Toolchain, SDKs & ldid
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential clang lld llvm git curl unzip zip xz-utils fakeroot perl python3 python3-pip
-          bash tools/setup-linux.sh
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            build-essential git curl wget zip unzip xz-utils file binutils perl fakeroot rsync \
+            python3 python3-pip python3-pil libssl-dev zlib1g-dev libxml2 libedit2 \
+            libncurses5 libtinfo5 libsqlite3-0 ca-certificates
+
+          export THEOS="$HOME/theos"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+
+          mkdir -p "$THEOS/toolchain"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
+            | tar -xJ -C "$THEOS/toolchain"
+
+          mkdir -p "$THEOS/sdks"
+          curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz \
+            | tar -xz --strip-components=1 -C "$THEOS/sdks"
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            LATEST_SDK=$(ls -1d "$THEOS/sdks"/iPhoneOS*.sdk | sort -V | tail -1)
+            ln -s "$LATEST_SDK" "$THEOS/sdks/iPhoneOS16.5.sdk"
+          fi
+          if [ ! -d "$THEOS/sdks/iPhoneOS15.6.sdk" ]; then
+            ln -s "$THEOS/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/iPhoneOS15.6.sdk"
+          fi
+          ls -la "$THEOS/sdks"
+
+          curl -fsSL -o "$HOME/.local/bin/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64
+          chmod +x "$HOME/.local/bin/ldid"
+          cp "$HOME/.local/bin/ldid" "$THEOS/bin/ldid" || true
 
       - name: Compile MeowTok.dylib
         run: bash build/build.sh
@@ -72,6 +103,7 @@ jobs:
           IPA_URL: ${{ inputs.tiktok_ipa_url || secrets.TIKTOK_IPA_URL }}
         run: |
           if [ -n "$IPA_URL" ]; then
+            pip3 install -q https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
             curl -fL --retry 3 -o /tmp/TikTok.ipa "$IPA_URL"
             bash build/repack.sh /tmp/TikTok.ipa
             cp build/out/MeowTok_*.ipa dist/
