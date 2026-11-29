@@ -500,6 +500,11 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         std::vector<std::string> keys;
         extra.get_keys(keys);
         for (auto &k : keys) info[k] = extra[k];
+        if (info["UILaunchScreen"].is_object()) {
+            info.erase("UILaunchStoryboardName");
+            ZFile::RemoveFolder((app + "/Launch Screen I18N.storyboardc").c_str());
+            ZFile::RemoveFolder((app + "/LaunchScreen.storyboardc").c_str());
+        }
         info.style_write_plist_to_file("%s/Info.plist", app.c_str());
     }
     // Keys merged one level deep (alternate app icons go INTO TikTok's CFBundleIcons, whose

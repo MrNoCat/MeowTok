@@ -2,8 +2,8 @@
 // Использует код SkyTok — © @nebeesny (небесный). См. LICENSE.
 // MeowTok version shown in the menu and the log. Keep CLD_VERSION equal to `Version:` in
 // src/control (the release tag comes from there); CLD_BUILD counts published releases.
-#define CLD_VERSION @"1.2.0"
-#define CLD_BUILD 20
+#define CLD_VERSION @"1.2.1"
+#define CLD_BUILD 21
 
 // Update display name (shown in Meow Patcher and the mod's menu footer), creator @m3owmeres.
 #define CLD_UPDATE_NAME @"Meow Edition"

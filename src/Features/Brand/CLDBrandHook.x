@@ -182,6 +182,7 @@ static void CLDShowMeowSplash(void) {
     if (v.window) {
         UIColor *acc = CLDTheme.shared.accentBright;
         if (acc) v.backgroundColor = CLDSplashTone(acc, 0.92, 0.64);
+        for (UIView *sub in v.subviews) sub.hidden = YES;
         CLDShowMeowSplash();
     }
 }
@@ -190,10 +191,9 @@ static void CLDShowMeowSplash(void) {
 %ctor {
     if (CLDModDisabled()) return;
     %init;
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-        CLDShowMeowSplash();
-    }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CLDShowMeowSplash();
-    });
+    void (^trigger)(NSNotification *) = ^(__unused NSNotification *n) { CLDShowMeowSplash(); };
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
+    [NSNotificationCenter.defaultCenter addObserverForName:UISceneWillConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
+    dispatch_async(dispatch_get_main_queue(), ^{ CLDShowMeowSplash(); });
 }

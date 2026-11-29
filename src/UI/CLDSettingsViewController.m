@@ -433,8 +433,14 @@ static CGFloat CLDScreenCornerRadius(void) {
 // Entrance: cards fade + rise in a short stagger, once per presentation.
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // Back from a section page: the tiles / values may have changed there.
-    if (_didAnimateEntrance) { if (self.isMovingToParentViewController == NO) [self rebuild]; return; }
+    // Back from a section page: the accent, tiles or values may have changed there.
+    if (_didAnimateEntrance) {
+        if (self.isMovingToParentViewController == NO) {
+            [self applyChrome];
+            [self rebuild];
+        }
+        return;
+    }
     for (UIView *v in self.stack.arrangedSubviews) {
         v.alpha = 0;
         v.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 26), 0.94, 0.94);
@@ -1235,9 +1241,11 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
     name.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *sub = [UILabel new];
     sub.text = style[1];
-    sub.font = [t bodyFontOfSize:12 weight:UIFontWeightMedium];
+    sub.font = [t bodyFontOfSize:12 weight:UIFontWeightRegular];
     sub.textColor = t.textMuted;
     sub.numberOfLines = 2;
+    sub.lineBreakMode = NSLineBreakByTruncatingTail;
+    [sub setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     sub.translatesAutoresizingMaskIntoConstraints = NO;
     UIView *c = card.contentView;
     [c addSubview:chip];
@@ -1282,17 +1290,17 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
         ]];
     } else {
         [cs addObjectsFromArray:@[
-            [chip.topAnchor constraintEqualToAnchor:c.topAnchor constant:16],
-            [chip.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:16],
-            [chip.widthAnchor constraintEqualToConstant:46],
-            [chip.heightAnchor constraintEqualToConstant:46],
-            [name.topAnchor constraintEqualToAnchor:chip.bottomAnchor constant:12],
-            [name.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:16],
+            [chip.topAnchor constraintEqualToAnchor:c.topAnchor constant:14],
+            [chip.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
+            [chip.widthAnchor constraintEqualToConstant:42],
+            [chip.heightAnchor constraintEqualToConstant:42],
+            [name.topAnchor constraintEqualToAnchor:chip.bottomAnchor constant:10],
+            [name.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
             [name.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-12],
-            [sub.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:3],
+            [sub.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:4],
             [sub.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],
             [sub.trailingAnchor constraintEqualToAnchor:name.trailingAnchor],
-            [sub.bottomAnchor constraintLessThanOrEqualToAnchor:c.bottomAnchor constant:-14],
+            [sub.bottomAnchor constraintLessThanOrEqualToAnchor:c.bottomAnchor constant:-12],
         ]];
     }
     [NSLayoutConstraint activateConstraints:cs];
@@ -1385,7 +1393,12 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         CLDThemeSetLiveAccent(nil);
     }
     CLDSettings.shared.accent = (CLDAccent)i;
-    [self rebuild]; [self applyChrome];
+    [self applyChrome]; [self rebuild];
+    for (UIViewController *vc in self.navigationController.viewControllers) {
+        if (vc != self && [vc isKindOfClass:CLDSettingsViewController.class]) {
+            [(CLDSettingsViewController *)vc applyChrome];
+        }
+    }
 }
 
 // 2.1.26: a preview tile at the top of a group (the reference's live pictures of a setting).
@@ -2315,7 +2328,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     _tiles = [NSMutableArray array];
     [_pinRows removeAllObjects]; [_pinSections removeAllObjects];
 
-    UIView *brand = self.page ? [self pageHeader] : [self brandHeader];
+    UIView *brand = self.page ? [self pageHeader] : nil;
     if (brand) [self.stack addArrangedSubview:brand];
     UIView *mainSwitch = [self.page hasPrefix:@"fn:"] ? [self mainSwitchFor:self.page] : nil;
     if (mainSwitch) [self.stack addArrangedSubview:mainSwitch];
@@ -3036,7 +3049,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     topRow.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *sub = [UILabel new];
-    sub.text = [NSString stringWithFormat:@"%@ · @m3owmeres", CLDUpdateName()];
+    sub.text = @"@m3owmeres";
     sub.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
     sub.textColor = t.textMuted;
     sub.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3083,12 +3096,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     l.textAlignment = NSTextAlignmentCenter;
     l.font = [t bodyFontOfSize:11 weight:UIFontWeightMedium];
     l.textColor = t.textMuted;
-    l.text = [NSString stringWithFormat:@"MeowTok — %@ (%@) · TikTok %@ · сделал @m3owmeres",
-              CLDUpdateName(), CLDVersionString(), CLD_TIKTOK_VERSION];
+    l.text = [NSString stringWithFormat:@"MeowTok %@ · TikTok %@ · @m3owmeres",
+              CLDVersionString(), CLD_TIKTOK_VERSION];
     l.alpha = 0.9;
-    if (t.design == CLDDesignMaterial) {   // 2.1.24: two quiet lines under the last list, as in the reference
+    if (t.design == CLDDesignMaterial) {
         l.font = [t bodyFontOfSize:12 weight:UIFontWeightRegular];
-        l.text = [NSString stringWithFormat:@"MeowTok — %@ (%@) · TikTok %@\nСделал @m3owmeres", CLDUpdateName(), CLDVersionString(), CLD_TIKTOK_VERSION];
+        l.text = [NSString stringWithFormat:@"MeowTok %@ · TikTok %@\nСделал @m3owmeres", CLDVersionString(), CLD_TIKTOK_VERSION];
     }
     return l;
 }
@@ -3231,6 +3244,7 @@ static NSString *CLDFold(NSString *s) {
 - (void)applyChrome {
     CLDTheme *t = CLDTheme.shared;
     self.view.backgroundColor = t.bg;
+    self.navigationController.view.backgroundColor = t.bg;
     self.glow.colors = @[ (id)[t.glow colorWithAlphaComponent:0.28].CGColor, (id)t.bg.CGColor ];
     UINavigationBar *bar = self.navigationController.navigationBar;
     bar.tintColor = t.accentBright;

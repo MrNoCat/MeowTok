@@ -111,7 +111,18 @@ jobs:
           cp build/info-additions.plist dist/mod-stage/Info-additions.plist
           if [ -f build/appicon.png ]; then
             cp build/appicon.png dist/mod-stage/icon.png
-            python3 -c "from PIL import Image; Image.open('build/appicon.png').convert('RGB').resize((180,180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')"
+            python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          src = Image.open('build/appicon.png').convert('RGBA')
+          src.convert('RGB').resize((180, 180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')
+          for sz, suffix in [(120, ''), (240, '@2x'), (360, '@3x')]:
+              im = src.resize((sz, sz), Image.LANCZOS)
+              mask = Image.new('L', (sz, sz), 0)
+              ImageDraw.Draw(mask).rounded_rectangle([0, 0, sz - 1, sz - 1], radius=int(sz * 0.25), fill=255)
+              out = Image.new('RGBA', (sz, sz), (0, 0, 0, 0))
+              out.paste(im, (0, 0), mask)
+              out.save(f'dist/mod-stage/Bundle/meow_launch{suffix}.png')
+          PY
           fi
           curl -fsSL -o dist/mod-stage/Bundle/cld_nunito.ttf \
             "https://github.com/google/fonts/raw/main/ofl/nunito/Nunito%5Bwght%5D.ttf" || true
@@ -176,10 +187,10 @@ jobs:
           MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by @m3owmeres)
 
           Что нового:
-          • Фирменный экран запуска MeowTok с иконкой котика, лапкой и динамическим фоном в цвет твоего выбранного акцента
-          • Полный редизайн меню в стиле MeowTok: Hero-баннер, 2-колоночная Bento-сетка, парящие карточки с акцентной рамкой, сквиркл-иконки и новые минималистичные переключатели вместо стиля SkyTok
-          • Живой предпросмотр волнистой линии прямо в настройках «Оформление → Волнистая линия»
-          • Смена иконки на рабочем столе iPhone + 3 новые иконки («Король», «Ночной», «Взгляд»)
+          • Убран дублирующий нижний заголовок meowtok и приписка «Meow Edition»
+          • Исправлен мелкий текст в Bento-плитках (больше не обрезается снизу)
+          • Исправлено смешивание цветов после смены акцента — фон, навигация и карточки перекрашиваются синхронно
+          • Полностью убран чёрный экран запуска TikTok: с первой миллисекунды показывается запуск MeowTok (нативный LaunchScreen + динамический градиент в цвет акцента)
           NOTES
 
       - name: Publish GitHub Release

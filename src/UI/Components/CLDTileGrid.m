@@ -12,7 +12,7 @@ static const CGFloat kGap = 10;
 #define kInnerR (CLDTheme.shared.design == CLDDesignGlass ? 28.0 : 22.0)
 
 static NSInteger CLDUnits(NSInteger size) { return size == 0 ? 2 : size == 2 ? 6 : 3; }
-static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 76 : 118; }
+static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 76 : 134; }
 
 // A rectangle with its own radius at each corner.
 static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {

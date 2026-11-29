@@ -16,5 +16,14 @@
 	<string>MEUCIQCL3raM/K+tciT5ONqiK1qeUAuSFwiMK3l6pi1teQE/uAIgbBhixRTWLqhspH8B05we/NAZFhNosq8NTtuU1YG80d8=</string>
 	<key>UIFileSharingEnabled</key>
 	<false/>
+	<key>UILaunchStoryboardName</key>
+	<string></string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIImageName</key>
+		<string>meow_launch</string>
+		<key>UIImageRespectsSafeAreaInsets</key>
+		<true/>
+	</dict>
 </dict>
 </plist>
