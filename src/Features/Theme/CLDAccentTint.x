@@ -317,6 +317,7 @@ static BOOL CLDCGRGBA(CGColorRef c, CGFloat out[4]);
 static UIColor *CLDDarkChrome(CGColorRef color, id delegate);
 
 static NSArray *CLDDarkGradientColors(NSArray *colors, CALayer *layer);
+static BOOL CLDIsPageChrome(UIView *v);
 static NSUInteger CLDResyncTree(UIView *v, int depth) {
     NSUInteger fixed = 0;
     UIColor *bg = v.backgroundColor;
@@ -359,6 +360,25 @@ static NSUInteger CLDResyncTree(UIView *v, int depth) {
             if (val >= 0.85 && sat <= 0.2 && p[3] > 0.9) {
                 UIColor *dark = gSurf && gSat != 0 ? CLDDarkSurface([UIColor colorWithRed:0 green:0 blue:0 alpha:1]) : UIColor.blackColor;
                 v.layer.backgroundColor = dark.CGColor;
+                fixed++;
+            }
+        }
+    }
+    // Reverse case (Dark -> Light theme switch): a page-sized dark accent background left behind
+    // on a LIGHT chrome view makes black light-mode text unreadable. Restore a clean light tone.
+    if (v.window && v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight && v.layer.backgroundColor &&
+        CLDIsPageChrome(v) &&
+        v.bounds.size.width >= UIScreen.mainScreen.bounds.size.width * 0.85 && v.bounds.size.height >= 60) {
+        CGColorRef cg = v.layer.backgroundColor;
+        if (CGColorSpaceGetModel(CGColorGetColorSpace(cg)) == kCGColorSpaceModelRGB && CGColorGetNumberOfComponents(cg) >= 4) {
+            const CGFloat *p = CGColorGetComponents(cg);
+            CGFloat h, sat, val;
+            CLDRGBtoHSB(p[0], p[1], p[2], &h, &sat, &val);
+            if (val <= 0.25 && p[3] > 0.9) {
+                UIColor *lightBg = (gSurf && gSat != 0)
+                    ? [UIColor colorWithHue:gHue1 saturation:0.06 brightness:0.96 alpha:1]
+                    : [UIColor colorWithRed:0.96 green:0.96 blue:0.97 alpha:1];
+                v.layer.backgroundColor = lightBg.CGColor;
                 fixed++;
             }
         }

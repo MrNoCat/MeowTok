@@ -327,6 +327,44 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
 
 %hook TTKSettingsViewController
 
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    %orig;
+    if (!previous || previous.userInterfaceStyle == self.traitCollection.userInterfaceStyle) return;
+    @try {
+        UICollectionView *cv = [self collectionView];
+        if (![cv isKindOfClass:UICollectionView.class]) return;
+        // Reset cached inset/section state on theme change so the MeowTok row re-attaches cleanly
+        // with the new light/dark card & text colours instead of disappearing.
+        [[cv viewWithTag:kCLDRowTag] removeFromSuperview];
+        objc_setAssociatedObject(cv, &kCLDSectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cv, &kCLDFallbackKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSNumber *baseN = objc_getAssociatedObject(cv, &kCLDBaseInsetKey);
+        if (baseN) {
+            UIEdgeInsets in = cv.contentInset;
+            in.top = baseN.doubleValue;
+            cv.contentInset = in;
+        }
+        objc_setAssociatedObject(cv, &kCLDInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cv, &kCLDBaseInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [cv.collectionViewLayout invalidateLayout];
+        __weak UIView *wv = self.view;
+        dispatch_async(dispatch_get_main_queue(), ^{ [wv setNeedsLayout]; [wv layoutIfNeeded]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [wv setNeedsLayout];
+            [wv layoutIfNeeded];
+        });
+    } @catch (__unused NSException *e) {}
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    __weak UIView *wv = self.view;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [wv setNeedsLayout];
+        [wv layoutIfNeeded];
+    });
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     @try {
