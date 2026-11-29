@@ -14,6 +14,7 @@
 //     says how much of it is left: the feed jumps past its end (CLDSponsorSkip.x).
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <Accelerate/Accelerate.h>
 #import <stdatomic.h>
@@ -493,9 +494,9 @@ static void CLDAnalyse(void) {
                 double ber72 = best / (double)(kFastK * 32);
                 if (ber72 < 0.23) {
                     memset(gCandAt, 0, sizeof gCandAt);
-                    double into = (bestO + kFastK) * (double)FP_HOP / FP_SR + 0.05;
+                    double into = ((double)FP_N / FP_SR) + (bestO + kFastK) * (double)FP_HOP / FP_SR;
                     double left = gRefs[r].dur - into;
-                    if (left >= 0.7 && left <= 45.0) {
+                    if (left >= 0.6 && left <= 45.0) {
                         CLDLog(@"sponsor sound: %s fast-matched (BER %.2f) %.1f s in, %.1f s left", gRefs[r].sid, ber72, into, left);
                         gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.5, left + 1.0);
                         CLDFPReset(&gLive, rate);
@@ -549,10 +550,10 @@ static void CLDAnalyse(void) {
         }
         if (sure) {
             memset(gCandAt, 0, sizeof gCandAt);
-            double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;
+            double into = ((double)FP_N / FP_SR) + (bestO + FP_K) * (double)FP_HOP / FP_SR;
             double left = refDur - into;
-            // Allow down to 0.7 s remaining so short banners (Rubup 5.15s, MusorDrop 6.09s) always skip cleanly!
-            if (left < 0.7 || left > 45.0) continue;
+            // Allow down to 0.6 s remaining so short banners (Rubup 5.15s, MusorDrop 6.09s) always skip cleanly!
+            if (left < 0.6 || left > 45.0) continue;
             CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
             gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.5, left + 1.0);
             CLDFPReset(&gLive, rate);
@@ -677,6 +678,169 @@ void CLDSponsorAudioNewVideo(void) {
         gQuietUntil = 0;
         memset(gCandAt, 0, sizeof gCandAt);
     });
+}
+
+#pragma mark - background video audio pre-scanner (detects Rubup / Musor Drop / Natria VPN BEFORE the ad starts!)
+
+static dispatch_queue_t gScanQ;
+static _Atomic uint64_t gScanGen;
+static NSURLSessionDownloadTask *gScanTask;
+
+void CLDSponsorAudioCancelPreScan(void) {
+    atomic_fetch_add_explicit(&gScanGen, 1, memory_order_relaxed);
+    NSURLSessionDownloadTask *t = gScanTask;
+    gScanTask = nil;
+    [t cancel];
+}
+
+static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, BOOL (^enabled)(NSString *sid)) {
+    if (!atomic_load(&gRefsReady) || atomic_load(&gScanGen) != myGen) return @[];
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
+    NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeAudio];
+    if (!tracks.count) return @[];
+    NSError *err = nil;
+    AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&err];
+    if (!reader) return @[];
+    NSDictionary *settings = @{
+        AVFormatIDKey: @(kAudioFormatLinearPCM),
+        AVSampleRateKey: @(FP_SR),
+        AVNumberOfChannelsKey: @1,
+        AVLinearPCMBitDepthKey: @32,
+        AVLinearPCMIsFloatKey: @YES,
+        AVLinearPCMIsBigEndianKey: @NO,
+        AVLinearPCMIsNonInterleaved: @NO,
+    };
+    AVAssetReaderTrackOutput *out = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:tracks.firstObject outputSettings:settings];
+    out.alwaysCopiesSampleData = NO;
+    if (![reader canAddOutput:out]) return @[];
+    [reader addOutput:out];
+    if (![reader startReading]) return @[];
+
+    CLDFP trackFP = {0};
+    CLDFPReset(&trackFP, FP_SR);
+    // Cap at 4 minutes (15000 frames) to keep memory & CPU tiny
+    while (reader.status == AVAssetReaderStatusReading && trackFP.fpN < 15000) {
+        if (atomic_load(&gScanGen) != myGen) { [reader cancelReading]; free(trackFP.fp); return @[]; }
+        CMSampleBufferRef sb = [out copyNextSampleBuffer];
+        if (!sb) break;
+        CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
+        if (bb) {
+            size_t len = 0;
+            char *ptr = NULL;
+            if (CMBlockBufferGetDataPointer(bb, 0, NULL, &len, &ptr) == kCMBlockBufferNoErr && ptr && len >= sizeof(float)) {
+                CLDFPFeed(&trackFP, (const float *)ptr, len / sizeof(float));
+            }
+        }
+        CFRelease(sb);
+    }
+    if (trackFP.fpN < FP_K) { free(trackFP.fp); return @[]; }
+
+    NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
+    const size_t step = 4; // 64 ms coarse stride, refined ±4 frames around best hit
+    for (int r = 0; r < kRefs; r++) {
+        if (atomic_load(&gScanGen) != myGen) break;
+        uint32_t *refFP = gRefs[r].fp;
+        size_t refN = gRefs[r].n;
+        double refDur = gRefs[r].dur;
+        if (!refFP || refN < FP_K) continue;
+        NSString *sid = @(gRefs[r].sid);
+        if (enabled && !enabled(sid)) continue;
+
+        // Pick 3 representative anchor slices inside the reference clip (start, early-mid, mid)
+        // so even if part of the banner is talked over or trimmed, we align to the exact 0.0 s start of the ad!
+        size_t maxRefO = refN - FP_K;
+        size_t anchors[3] = { 0, maxRefO / 2, maxRefO };
+        int numAnchors = maxRefO > 24 ? 3 : (maxRefO > 0 ? 2 : 1);
+
+        int bestErr = INT_MAX;
+        size_t bestT = 0, bestO = 0;
+        for (int a = 0; a < numAnchors; a++) {
+            size_t o = anchors[a];
+            if (!CLDFPHasRealAudio(refFP + o, FP_K)) continue;
+            for (size_t t = 0; t + FP_K <= trackFP.fpN; t += step) {
+                int errs = 0;
+                for (size_t k = 0; k < FP_K && errs < bestErr; k++) errs += __builtin_popcount(trackFP.fp[t + k] ^ refFP[o + k]);
+                if (errs < bestErr) {
+                    if (CLDFPHasRealAudio(trackFP.fp + t, FP_K)) {
+                        bestErr = errs; bestT = t; bestO = o;
+                    }
+                }
+            }
+        }
+        if (bestErr == INT_MAX) continue;
+        // Refine ±4 frames around bestT for 16 ms accuracy
+        size_t rLo = bestT > step ? bestT - step : 0;
+        size_t rHi = MIN(trackFP.fpN - FP_K, bestT + step);
+        for (size_t t = rLo; t <= rHi; t++) {
+            int errs = 0;
+            for (size_t k = 0; k < FP_K && errs < bestErr; k++) errs += __builtin_popcount(trackFP.fp[t + k] ^ refFP[bestO + k]);
+            if (errs < bestErr && CLDFPHasRealAudio(trackFP.fp + t, FP_K)) { bestErr = errs; bestT = t; }
+        }
+        double ber = bestErr / (double)(FP_K * 32);
+        BOOL matched = (ber < 0.27);
+        if (!matched && ber < 0.33 && refN >= FP_K + 32) {
+            // Confirm with a second shifted 64-frame slice at the exact same alignment (bestT - bestO)
+            size_t o2 = (bestO + 32 + 64 <= refN) ? (bestO + 32) : (bestO >= 32 ? bestO - 32 : bestO);
+            if (o2 != bestO && bestT + o2 >= bestO) {
+                size_t t2 = bestT + o2 - bestO;
+                if (t2 + 64 <= trackFP.fpN && CLDFPHasRealAudio(trackFP.fp + t2, 64)) {
+                    int e2 = 0;
+                    for (size_t k = 0; k < 64; k++) e2 += __builtin_popcount(trackFP.fp[t2 + k] ^ refFP[o2 + k]);
+                    if (e2 / (double)(64 * 32) < 0.33) matched = YES;
+                }
+            }
+        }
+        if (matched) {
+            // Exact alignment: frame (bestT - bestO) corresponds to 0.0 s of the reference clip!
+            double rawStart = ((double)((long long)bestT - (long long)bestO) * (double)FP_HOP) / FP_SR;
+            // Subtract 0.20 s pre-roll margin so the skip fires right BEFORE the banner pops onto screen!
+            double start = MAX(0.0, rawStart - 0.20);
+            double end = MAX(start + 1.5, rawStart + refDur + 0.15);
+            CLDLog(@"sponsor prescan: %s found at %.2f..%.2f s (BER %.2f)", gRefs[r].sid, start, end, ber);
+            [hits addObject:@{ @"sid": sid, @"start": @(start), @"end": @(end), @"conf": @(ber < 0.24 ? 0.98 : 0.94) }];
+        }
+    }
+    free(trackFP.fp);
+    return hits;
+}
+
+void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid), void (^completion)(NSArray<NSDictionary *> *hits)) {
+    if (!urlStr.length || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
+    CLDAudioInstall();
+    if (!gScanQ) gScanQ = dispatch_queue_create("meowtok.sponsor.prescan", DISPATCH_QUEUE_SERIAL);
+    CLDSponsorAudioCancelPreScan();
+    uint64_t myGen = atomic_load_explicit(&gScanGen, memory_order_relaxed);
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.timeoutInterval = 8.0;
+    [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" forHTTPHeaderField:@"User-Agent"];
+    BOOL (^enCopy)(NSString *) = [enabled copy];
+    void (^doneCopy)(NSArray<NSDictionary *> *) = [completion copy];
+    NSURLSessionDownloadTask *task = [NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+        if (err || !loc || atomic_load(&gScanGen) != myGen) return;
+        if (resp.expectedContentLength > 15 * 1024 * 1024) return;
+        NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-prescan-%llu.mp4", myGen]];
+        [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+        if (![NSFileManager.defaultManager copyItemAtURL:loc toURL:[NSURL fileURLWithPath:dst] error:nil]) return;
+        dispatch_async(gScanQ, ^{
+            NSArray<NSDictionary *> *hits = nil;
+            @try {
+                hits = CLDPreScanFile(dst, myGen, enCopy);
+            } @catch (__unused NSException *ex) {
+                hits = nil;
+            } @finally {
+                [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+            }
+            if (hits.count && atomic_load(&gScanGen) == myGen && doneCopy) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (atomic_load(&gScanGen) == myGen) doneCopy(hits);
+                });
+            }
+        });
+    }];
+    gScanTask = task;
+    [task resume];
 }
 
 #pragma mark - beats (2.1.6, «Вибрация в такт»)

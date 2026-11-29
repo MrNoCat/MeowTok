@@ -534,11 +534,23 @@ static NSArray<CLDSponsorSegment *> *CLDAnalyzeCues(NSArray<CLDCue *> *cues, NSS
         if (!sid || conf < 0.78) continue;
 
         double s = cues[i].start, e = cues[i].end;
+        NSInteger firstIdx = (NSInteger)i;
         // Walk backwards up to 2 cues for lead-in ("Спонсор ролика...", "Перед началом видео...")
         for (NSInteger prev = (NSInteger)i - 1; prev >= 0 && prev >= (NSInteger)i - 2; prev--) {
             CLDCue *pc = cues[(NSUInteger)prev];
-            if (s - pc.end <= 3.5 && (CLDLeadIn(pc.text) || CLDAdTalk(pc.text))) s = pc.start;
+            if (s - pc.end <= 3.5 && (CLDLeadIn(pc.text) || CLDAdTalk(pc.text))) { s = pc.start; firstIdx = prev; }
             else break;
+        }
+        // If an explicit brand/banner ad was preceded by a silent/music-only caption gap >= 1.4 s
+        // (e.g., case roulette spinning visually before the voice names the sponsor), pull start into that banner intro!
+        BOOL isBannerCat = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]
+                            || [sid isEqualToString:@"cases"] || [sid isEqualToString:@"vpn"] || [sid isEqualToString:@"betting"]);
+        if (isBannerCat && s > 0.5) {
+            double prevEnd = firstIdx > 0 ? cues[(NSUInteger)(firstIdx - 1)].end : 0.0;
+            double gap = s - prevEnd;
+            if (gap >= 1.4) {
+                s = MAX(0.0, s - MIN(2.5, gap - 0.15));
+            }
         }
         // Look-ahead bridging: scan forward up to maxLen allowing <= 12 s of descriptive sentences between ad cues!
         NSUInteger lastAdIdx = i;
@@ -665,8 +677,22 @@ static void CLDAdoptSegments(NSString *aid, NSArray<CLDSponsorSegment *> *incomi
     BOOL added = NO;
     for (CLDSponsorSegment *inc in incoming) {
         BOOL dup = NO;
-        for (CLDSponsorSegment *ex in all) {
-            if (fabs(ex.start - inc.start) <= 2.5 && fabs(ex.end - inc.end) <= 2.5) { dup = YES; break; }
+        for (NSUInteger i = 0; i < all.count; i++) {
+            CLDSponsorSegment *ex = all[i];
+            if (fabs(ex.start - inc.start) <= 3.0 && fabs(ex.end - inc.end) <= 3.0) {
+                dup = YES;
+                // Prefer verified / audio_prescan timing when it catches an earlier ad start!
+                if (inc.verified && (inc.start < ex.start - 0.15 || inc.end > ex.end + 0.15)) {
+                    CLDSponsorSegment *upd = [ex copy];
+                    upd.start = MIN(ex.start, inc.start);
+                    upd.end = MAX(ex.end, inc.end);
+                    upd.verified = YES;
+                    upd.confidence = MAX(ex.confidence, inc.confidence);
+                    all[i] = upd;
+                    added = YES;
+                }
+                break;
+            }
         }
         if (!dup) { [all addObject:inc]; added = YES; }
     }
@@ -1119,9 +1145,44 @@ static NSString *CLDExtractDescSponsorHint(id aweme) {
     return nil;
 }
 
+// Pick the smallest (lowest-bitrate) video URL for ultra-fast background audio pre-scanning.
+static NSString *CLDExtractSmallestVideoURL(id aweme) {
+    @try {
+        id v = [aweme valueForKey:@"video"];
+        if (!v) return nil;
+        NSArray *models = [v respondsToSelector:NSSelectorFromString(@"bitrateModels")] ? [v valueForKey:@"bitrateModels"] : nil;
+        NSString *bestURL = nil;
+        double lowestRate = 1e18;
+        for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
+            double rate = [[m valueForKey:@"bitrate"] doubleValue];
+            id addr = [m valueForKey:@"playAddr"];
+            NSArray *list = [addr valueForKey:@"URLList"];
+            if (![list isKindOfClass:NSArray.class] || !list.count) continue;
+            NSString *u = nil;
+            for (id item in list) if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) { u = item; break; }
+            double eff = rate > 0 ? rate : 1e17;
+            if (u && eff < lowestRate) {
+                lowestRate = eff;
+                bestURL = u;
+            }
+        }
+        if (bestURL.length) return bestURL;
+        for (NSString *k in @[@"playURL", @"h264URL", @"downloadNoWatermarkURL"]) {
+            id um = [v valueForKey:k];
+            NSArray *list = [um respondsToSelector:NSSelectorFromString(@"URLList")] ? [um valueForKey:@"URLList"] : nil;
+            for (id item in [list isKindOfClass:NSArray.class] ? list : @[]) {
+                if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) return item;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
 static void CLDHidePillNow(void);
 void CLDSponsorAudioNewVideo(void);
 void CLDSponsorSpeechNewVideo(void);
+void CLDSponsorAudioCancelPreScan(void);
+void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid), void (^completion)(NSArray<NSDictionary *> *hits));
 
 static void CLDSponsorPrepare(id aweme) {
     if (!CLDSponsorOn() || !aweme) return;
@@ -1131,6 +1192,7 @@ static void CLDSponsorPrepare(id aweme) {
     }
     if (!aid.length || [gAweme isEqualToString:aid]) return;
     CLDHidePillNow();
+    CLDSponsorAudioCancelPreScan();
     CLDSponsorAudioNewVideo();
     CLDSponsorSpeechNewVideo();
     gAweme = aid;
@@ -1153,6 +1215,7 @@ static void CLDSponsorPrepare(id aweme) {
     if (gIsOfficialAd) return;
 
     NSString *descHint = CLDExtractDescSponsorHint(aweme);
+    NSString *scanURL = (dur >= 6.0 && dur <= 240.0) ? CLDExtractSmallestVideoURL(aweme) : nil;
 
     // 1. Local SQLite (instant offline)
     [[CLDSponsorDB shared] loadSegmentsForVideoID:aid completion:^(NSArray<CLDSponsorSegment *> *cached) {
@@ -1163,7 +1226,47 @@ static void CLDSponsorPrepare(id aweme) {
     // 2. Cloudflare Workers community database (async edge fetch)
     CLDFetchCloudSegments(aid);
 
-    // 3. TikTok 47.9.0 subtitles (WebVTT + JSON across all caption paths)
+    // 3. Background full-track audio pre-scan for Rubup / Musor Drop / Natria VPN:
+    // Finds the EXACT 0.0 s start & end of the ad BEFORE the playhead even reaches it!
+    BOOL anyBuiltinOn = CLDSponsorEnabled(@"rubup") || CLDSponsorEnabled(@"musordrop") || CLDSponsorEnabled(@"natriavpn");
+    if (scanURL.length && anyBuiltinOn) {
+        CLDSponsorAudioPreScanURL(scanURL, ^BOOL(NSString *sid) { return CLDSponsorEnabled(sid); }, ^(NSArray<NSDictionary *> *hits) {
+            if (![gAweme isEqualToString:aid] || !hits.count) return;
+            double vDur = CLDSponsorCurrentDuration();
+            NSMutableArray<CLDSponsorSegment *> *found = [NSMutableArray array];
+            for (NSDictionary *h in hits) {
+                NSString *sid = h[@"sid"];
+                double st = [h[@"start"] doubleValue];
+                double en = [h[@"end"] doubleValue];
+                if (vDur > 0) en = MIN(en, vDur - 0.15);
+                if (en <= st + 1.0) continue;
+                CLDSponsorSegment *seg = [CLDSponsorSegment new];
+                seg.videoID = aid;
+                seg.start = st;
+                seg.end = en;
+                seg.category = sid;
+                seg.categories = @[sid];
+                seg.source = @"audio_prescan";
+                seg.language = @"ru";
+                seg.confidence = [h[@"conf"] doubleValue] ?: 0.96;
+                seg.verified = YES;
+                [found addObject:seg];
+            }
+            if (!found.count) return;
+            BOOL saveLocal = YES;
+            for (CLDSponsorSegment *s in found) if (!CLDIsSafeSkipRange(s.start, s.end, vDur)) { saveLocal = NO; break; }
+            CLDAdoptSegments(aid, found, saveLocal);
+            if (CLDSponsorCloudOn()) {
+                for (CLDSponsorSegment *s in found) {
+                    if (s.confidence >= 0.94 && CLDIsSafeSkipRange(s.start, s.end, vDur)) {
+                        CLDUploadSegmentToCloud(s, vDur, nil);
+                    }
+                }
+            }
+        });
+    }
+
+    // 4. TikTok 47.9.0 subtitles (WebVTT + JSON across all caption paths)
     if (!CLDSponsorSubtitlesOn()) return;
     NSString *capURL = CLDExtractCaptionURL(aweme);
     if (!capURL.length) return;
@@ -1443,7 +1546,7 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
     for (CLDSponsorSegment *seg in gMergedSegments) {
         if (seg.videoID.length && gAweme.length && ![seg.videoID isEqualToString:gAweme]) continue;
         double st = seg.start, en = seg.end;
-        if (t >= st - 0.20 && t < en - 0.25 && ![gLetPlay containsObject:@(round(st))]) {
+        if (t >= st - 0.30 && t < en - 0.25 && ![gLetPlay containsObject:@(round(st))]) {
             double to = MIN(en + 0.12, dur - 0.20);
             if (!CLDIsSafeSkipRange(st, to, dur)) continue;
             double saved = MAX(1.0, to - t);
@@ -1498,7 +1601,7 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
     if (now < 0) return;
     double start = MAX(0, now - into);
     if ([gLetPlay containsObject:@(round(start))]) return;
-    double to = now + left + 0.22;
+    double to = now + left + 0.38;
     for (CLDSponsorSegment *seg in gMergedSegments) {
         if (seg.start <= to && seg.end > to && seg.start >= start - 3) to = seg.end + 0.1;
     }
