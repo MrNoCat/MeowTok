@@ -268,44 +268,74 @@ static NSArray<CLDCue *> *CLDParseCaptions(NSData *data, NSString **outRawText) 
     return out;
 }
 
-static NSInteger CLDAdSignalCount(NSString *folded) {
-    static NSArray *strong, *medium;
+// Strict signal separation (MeowTok 1.3.0):
+// Hard signals = unmistakable commercial ad / sponsor CTAs ONLY.
+// Soft signals = strictly commercial/transactional promo vocabulary (zero everyday words like «бесплатно», «подарок», «приложение», «переходи», «подписка»).
+static NSInteger CLDHardAdHits(NSString *folded) {
+    static NSArray *hard;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        strong = @[
+        hard = @[
             @"промокод", @"промо код", @"по промокоду", @"вводи промокод", @"мой промокод", @"вводи код", @"промокод на экране",
-            @"спонсор ролика", @"спонсор видео", @"спонсор выпуска", @"рекламная интеграция",
+            @"спонсор ролика", @"спонсор видео", @"спонсор выпуска", @"спонсор сегодняшнего", @"рекламная интеграция",
             @"партнер выпуска", @"спасибо компании за сотрудничество", @"при поддержке нашего партнера",
             @"ссылка в закреп", @"ссылка в шапке", @"ссылка в описании", @"ссылка в профиле", @"в закрепленном комментарии",
-            @"в закрепе", @"в шапке профиля", @"ссылка в био", @"по ссылке ниже", @"без комиссии", @"дарю бонус", @"забирай бонус",
-            @"ссылку оставил в описании", @"по моей ссылке", @"переходите по ссылке", @"переходи по ссылке",
-            @"скачивайте приложение", @"скачивай приложение", @"покупайте по ссылке", @"скидка по промокоду",
+            @"ссылка в био", @"по ссылке в описании", @"по ссылке в шапке", @"по ссылке в закреп",
+            @"ссылку оставил в описании", @"ссылку оставил в закреп", @"по моей ссылке", @"переходите по ссылке", @"переходи по ссылке",
+            @"скидка по промокоду", @"бонус по промокоду", @"дарю бонус", @"забирай бонус", @"покупайте по ссылке",
             @"за промокодом", @"мій промокод", @"вводь промокод", @"спонсор відео", @"спонсор випуску",
-            @"посилання в описі", @"посилання в шапці", @"посилання в профілі", @"переходь за посиланням",
-            @"завантажуй додаток", @"завантажуйте додаток", @"партнер випуску", @"у закріпленому коментарі",
+            @"посилання в описі", @"посилання в шапці", @"посилання в профілі", @"переходь за посиланням", @"партнер випуску",
             @"promo code", @"use my code", @"use code", @"sponsored by", @"today's sponsor", @"this video is sponsored",
-            @"link in bio", @"link in the description", @"link in description", @"click the link", @"download the app",
-            @"thanks to our sponsor", @"special discount", @"check out the link", @"pinned comment",
-        ];
-        medium = @[
-            @"ссылк", @"посиланн", @"скидк", @"знижк", @"discount", @"бонус", @"bonus", @"бесплатн", @"безкоштовн", @"free trial",
-            @"регистр", @"реєстр", @"sign up", @"переход", @"скачив", @"завантаж", @"download", @"приложени", @"додаток",
-            @"подарок", @"подарунок", @"купон", @"coupon", @"кэшбэк", @"кешбэк", @"кешбек", @"cashback",
-            @"акци", @"акці", @"выгодн", @"вигідн", @"депозит", @"пополн", @"поповн", @"тариф", @"подписк", @"підписк",
+            @"link in bio", @"link in the description", @"link in description", @"click the link", @"thanks to our sponsor",
+            @"check out the link",
         ];
     });
-    NSInteger score = 0;
-    for (NSString *k in strong) if ([folded containsString:k]) score += 2;
-    for (NSString *k in medium) if ([folded containsString:k]) score += 1;
-    return score;
+    NSInteger n = 0;
+    for (NSString *k in hard) if ([folded containsString:k]) n++;
+    return n;
 }
 
-static BOOL CLDAdTalk(NSString *text) { return CLDAdSignalCount(CLDFold(text)) >= 1; }
+static NSInteger CLDSoftAdHits(NSString *folded) {
+    static NSArray *soft;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        soft = @[
+            @"скидк", @"знижк", @"discount", @"бонус", @"bonus", @"купон", @"coupon",
+            @"кэшбэк", @"кешбэк", @"кешбек", @"cashback", @"без комиссии", @"без комісії",
+            @"депозит", @"пополн", @"поповн", @"регистр", @"реєстр", @"sign up", @"free trial",
+            @"скачивай приложение", @"скачивайте приложение", @"завантажуй додаток", @"download the app",
+            @"по ссылке", @"за посиланням", @"тариф", @"в шапке профиля", @"в закрепе",
+        ];
+    });
+    NSInteger n = 0;
+    for (NSString *k in soft) if ([folded containsString:k]) n++;
+    return n;
+}
+
+static BOOL CLDAdTalk(NSString *text) {
+    NSString *f = CLDFold(text);
+    return CLDHardAdHits(f) >= 1 || CLDSoftAdHits(f) >= 1;
+}
+
+static BOOL CLDHasBrandTrigger(NSString *folded, NSString **outSid) {
+    NSDictionary *brands = CLDSponsorBrandWords();
+    for (NSString *sid in CLDSponsorIDs()) {
+        if ([sid isEqualToString:@"generic"] || !CLDSponsorEnabled(sid)) continue;
+        for (NSString *k in brands[sid]) {
+            if ([folded containsString:k]) {
+                if ([k isEqualToString:@"натрия"] && ![folded containsString:@"впн"] && ![folded containsString:@"vpn"]) continue;
+                if (outSid) *outSid = sid;
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
 
 static BOOL CLDLeadIn(NSString *text) {
     NSString *t = CLDFold(text);
-    for (NSString *k in @[@"кстати", @"до речі", @"by the way", @"спонсор", @"sponsor", @"реклам", @"партнер", @"partner",
-                          @"интеграци", @"інтеграц", @"перед началом", @"перед початком", @"before we start",
+    for (NSString *k in @[@"спонсор", @"sponsor", @"реклам", @"партнер", @"partner",
+                          @"интеграци", @"інтеграц", @"перед началом ролика", @"перед началом видео",
                           @"хочу посоветовать", @"хочу порадити", @"спасибо компании", @"при поддержке"]) {
         if ([t containsString:k]) return YES;
     }
@@ -315,52 +345,66 @@ static BOOL CLDLeadIn(NSString *text) {
 static NSString *CLDClassifyCue(NSString *text, NSString *window, NSArray<NSString *> *extra, NSString *descHint, double *outConf) {
     NSString *t = CLDFold(text);
     NSString *w = window.length ? CLDFold(window) : t;
-    NSInteger sigOwn = CLDAdSignalCount(t);
-    NSInteger sigWin = CLDAdSignalCount(w) + (descHint.length ? 1 : 0);
+    NSInteger hardOwn = CLDHardAdHits(t);
+    NSInteger softOwn = CLDSoftAdHits(t);
+    NSInteger hardWin = CLDHardAdHits(w);
+    NSInteger softWin = CLDSoftAdHits(w);
 
+    // 1. User's explicit custom phrases
     for (NSString *k in extra) {
         if (k.length >= 3 && [t containsString:k]) {
-            if (outConf) *outConf = 0.92;
+            if (outConf) *outConf = 0.94;
             return k;
         }
     }
-    // 1b. Self-learned community ad phrases (synced from Cloudflare Workers / user marks).
+    // 1b. Self-learned community ad phrases (require >= 2 votes OR confirmed by a hard ad CTA in window!)
     for (NSDictionary *lp in gLearnedPhrases) {
         NSString *ph = lp[@"phrase"];
         NSString *cat = lp[@"category"] ?: @"generic";
-        if (![ph isKindOfClass:NSString.class] || ph.length < 4) continue;
+        if (![ph isKindOfClass:NSString.class] || ph.length < 5) continue;
         if ([CLDSponsorIDs() containsObject:cat] && !CLDSponsorEnabled(cat)) continue;
         if ([t containsString:ph]) {
             NSInteger votes = [lp[@"votes"] integerValue];
-            double conf = votes >= 2 ? 0.93 : (sigWin >= 1 ? 0.90 : 0.86);
-            if (outConf) *outConf = conf;
-            return cat;
+            if (votes >= 2 || hardWin >= 1) {
+                double conf = (votes >= 3 || (votes >= 2 && hardWin >= 1)) ? 0.93 : (hardWin >= 1 ? 0.90 : 0.85);
+                if (outConf) *outConf = conf;
+                return cat;
+            }
         }
     }
+    // 2. Explicit known sponsor brands
     NSDictionary *brands = CLDSponsorBrandWords();
     for (NSString *sid in CLDSponsorIDs()) {
         if ([sid isEqualToString:@"generic"] || !CLDSponsorEnabled(sid)) continue;
         for (NSString *k in brands[sid]) {
             if (![t containsString:k]) continue;
-            if ([k isEqualToString:@"натрия"] && ![w containsString:@"впн"] && ![w containsString:@"vpn"] && sigWin < 2) continue;
-            double conf = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]) ? 0.95 : (sigWin >= 2 ? 0.94 : 0.88);
+            if ([k isEqualToString:@"натрия"] && ![w containsString:@"впн"] && ![w containsString:@"vpn"] && hardWin < 1) continue;
+            BOOL strongBrand = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]);
+            double conf = strongBrand ? 0.96 : (hardWin >= 1 ? 0.95 : (softWin >= 1 ? 0.90 : 0.86));
             if (outConf) *outConf = conf;
             return sid;
         }
     }
+    // 3. Context categories (vpn, cases, betting, outro) — MUST be backed by at least 1 HARD ad signal!
     NSDictionary *ctxWords = CLDSponsorContextWords();
     for (NSString *sid in @[@"vpn", @"cases", @"betting", @"outro"]) {
         if (!CLDSponsorEnabled(sid)) continue;
         BOOL hit = NO;
         for (NSString *k in ctxWords[sid]) if ([t containsString:k]) { hit = YES; break; }
         if (!hit) continue;
-        if (sigWin >= 3) { if (outConf) *outConf = 0.90; return sid; }
-        if (sigWin == 2) { if (outConf) *outConf = 0.78; return sid; }
+        if (hardWin >= 2 || (hardWin >= 1 && softWin >= 2)) { if (outConf) *outConf = 0.92; return sid; }
+        if (hardWin >= 1 && softWin >= 1) { if (outConf) *outConf = 0.86; return sid; }
     }
-    if (CLDSponsorEnabled(@"generic")) {
-        if (sigWin >= 4 || sigOwn >= 3) { if (outConf) *outConf = 0.90; return descHint ?: @"generic"; }
-        if (sigOwn >= 2 && sigWin >= 3) { if (outConf) *outConf = 0.86; return descHint ?: @"generic"; }
-        if (sigOwn >= 2)                { if (outConf) *outConf = 0.74; return descHint ?: @"generic"; }
+    // 4. Smart generic ad detector — NEVER fires without an unmistakable HARD ad CTA in the cue itself!
+    if (CLDSponsorEnabled(@"generic") && hardOwn >= 1) {
+        if (hardWin >= 2 || softWin >= 2 || descHint.length > 0) {
+            if (outConf) *outConf = 0.91;
+            return descHint ?: @"generic";
+        }
+        if (softOwn >= 1 || softWin >= 1) {
+            if (outConf) *outConf = 0.84;
+            return descHint ?: @"generic";
+        }
     }
     if (outConf) *outConf = 0.0;
     return nil;
@@ -383,11 +427,11 @@ static NSArray<NSString *> *CLDSpeechTriggerPhrases(void) {
     if (CLDSponsorEnabled(@"betting"))   [set addObjectsFromArray:@[@"ванвин", @"фонбет", @"винлайн", @"мелбет", @"фрибет"]];
     if (CLDSponsorEnabled(@"generic"))   [set addObjectsFromArray:@[@"по промокоду", @"вводи промокод", @"за промокодом", @"ссылка в шапке", @"ссылка в описании", @"посилання в описі", @"спонсор ролика", @"promo code", @"link in bio"]];
     if (CLDSponsorEnabled(@"outro"))     [set addObjectsFromArray:@[@"мой телеграм канал", @"мій телеграм канал", @"залетай в тгк"]];
-    // Include community-learned ad phrases in offline speech recognition too!
+    // Only include community-learned phrases with >= 2 votes in offline speech recognition!
     for (NSDictionary *lp in gLearnedPhrases) {
         NSString *ph = lp[@"phrase"];
         NSString *cat = lp[@"category"] ?: @"generic";
-        if ([ph isKindOfClass:NSString.class] && ph.length >= 4 && (![CLDSponsorIDs() containsObject:cat] || CLDSponsorEnabled(cat))) {
+        if ([lp[@"votes"] integerValue] >= 2 && [ph isKindOfClass:NSString.class] && ph.length >= 5 && (![CLDSponsorIDs() containsObject:cat] || CLDSponsorEnabled(cat))) {
             [set addObject:ph];
         }
     }
@@ -408,19 +452,23 @@ static NSArray<CLDSponsorSegment *> *CLDMergeSegments(NSArray<CLDSponsorSegment 
             CLDSponsorSegment *prev = merged.lastObject;
             double gap = cur.start - prev.end;
             double span = MAX(prev.end, cur.end) - prev.start;
+            BOOL sameCat = [prev.category isEqualToString:cur.category];
+            double effGap = sameCat ? MAX(maxGap, 4.0) : maxGap;
             BOOL normalContentInGap = NO;
-            if (gap > 0.2 && cues.count) {
+            if (gap > 0.3 && !sameCat && cues.count) {
                 for (CLDCue *c in cues) {
-                    if (c.start >= prev.end - 0.1 && c.end <= cur.start + 0.1 && c.text.length >= 6 && !CLDAdTalk(c.text) && !CLDLeadIn(c.text)) {
+                    if (c.start >= prev.end - 0.1 && c.end <= cur.start + 0.1 && c.text.length >= 12 && !CLDAdTalk(c.text) && !CLDLeadIn(c.text)) {
                         normalContentInGap = YES;
                         break;
                     }
                 }
             }
-            if (gap <= maxGap && span <= maxLen && !normalContentInGap) {
+            if (gap <= effGap && span <= maxLen && !normalContentInGap) {
                 CLDSponsorSegment *comb = [prev copy];
                 comb.end = MAX(prev.end, cur.end);
                 comb.confidence = MAX(prev.confidence, cur.confidence);
+                if (!comb.segmentID.length && cur.segmentID.length) comb.segmentID = cur.segmentID;
+                comb.verified = prev.verified || cur.verified;
                 NSMutableOrderedSet *cats = [NSMutableOrderedSet orderedSetWithArray:prev.categories ?: @[prev.category]];
                 [cats addObjectsFromArray:cur.categories ?: @[cur.category]];
                 comb.categories = cats.array;
@@ -433,53 +481,79 @@ static NSArray<CLDSponsorSegment *> *CLDMergeSegments(NSArray<CLDSponsorSegment 
     return merged;
 }
 
+// Look-ahead full-ad cue analyzer (MeowTok 1.3.0):
+//  • Bridges up to 12 s of descriptive middle sentences between ad start ("Спонсор ролика ...") and CTA ("промокод / ссылка в шапке")
+//    so a 20-second ad is skipped in ONE clean jump instead of cutting off after 3 seconds.
+//  • Enforces minimum real ad duration (>= 4.5 s generic/context, >= 3.5 s explicit brand) to kill ALL 1-3 s false blips!
 static NSArray<CLDSponsorSegment *> *CLDAnalyzeCues(NSArray<CLDCue *> *cues, NSString *videoID, NSString *lang, NSString *descHint) {
     if (!cues.count) return @[];
     id extraObj = [CLDSettings.shared objectForKey:@"sponsor.extra"];
     NSMutableArray *extra = [NSMutableArray array];
     if ([extraObj isKindOfClass:NSArray.class]) for (id k in extraObj) if ([k isKindOfClass:NSString.class]) [extra addObject:CLDFold(k)];
     for (NSString *k in CLDSponsorPhrases()) [extra addObject:CLDFold(k)];
+    double maxLen = CLDSponsorMaxMergeSec();
 
     NSMutableArray<CLDSponsorSegment *> *raw = [NSMutableArray array];
     for (NSUInteger i = 0; i < cues.count; i++) {
-        // ±2 cue context window (up to 6 s around current cue) catches ads whose brand & CTA are 2 sentences apart.
+        // ±2 cue context window (within 7 s)
         NSMutableString *win = [NSMutableString stringWithString:cues[i].text ?: @""];
         for (NSInteger k = (NSInteger)i - 2; k <= (NSInteger)i + 2; k++) {
             if (k < 0 || k >= (NSInteger)cues.count || k == (NSInteger)i) continue;
             CLDCue *nb = cues[(NSUInteger)k];
-            if (fabs(nb.start - cues[i].start) <= 6.0) [win appendFormat:@" %@", nb.text ?: @""];
+            if (fabs(nb.start - cues[i].start) <= 7.0) [win appendFormat:@" %@", nb.text ?: @""];
         }
         double conf = 0;
         NSString *sid = CLDClassifyCue(cues[i].text, win, extra, descHint, &conf);
-        if (!sid || conf < 0.65) continue;
+        if (!sid || conf < 0.78) continue;
 
         double s = cues[i].start, e = cues[i].end;
+        // Walk backwards up to 2 cues for lead-in ("Спонсор ролика...", "Перед началом видео...")
         for (NSInteger prev = (NSInteger)i - 1; prev >= 0 && prev >= (NSInteger)i - 2; prev--) {
             CLDCue *pc = cues[(NSUInteger)prev];
-            if (s - pc.end <= 3.0 && (CLDLeadIn(pc.text) || CLDAdTalk(pc.text))) s = pc.start;
+            if (s - pc.end <= 3.5 && (CLDLeadIn(pc.text) || CLDAdTalk(pc.text))) s = pc.start;
             else break;
         }
-        NSUInteger j = i + 1;
-        for (; j < cues.count; j++) {
-            CLDCue *c = cues[j];
-            if (c.start - e > 3.5 || c.end - s > CLDSponsorMaxMergeSec()) break;
+        // Look-ahead bridging: scan forward up to maxLen allowing <= 12 s of descriptive sentences between ad cues!
+        NSUInteger lastAdIdx = i;
+        double lastAdEnd = e;
+        NSInteger adCueCount = 1;
+        NSInteger totalHard = CLDHardAdHits(CLDFold(cues[i].text ?: @""));
+        for (NSUInteger k = i + 1; k < cues.count; k++) {
+            CLDCue *c = cues[k];
+            if (c.end - s > maxLen) break;
+            if (c.start - lastAdEnd > 12.0) break;
+            NSString *cf = CLDFold(c.text ?: @"");
             double nextConf = 0;
             NSString *nextCat = CLDClassifyCue(c.text, nil, extra, descHint, &nextConf);
-            if (nextCat || CLDAdTalk(c.text)) {
-                e = c.end;
+            NSInteger h = CLDHardAdHits(cf);
+            BOOL isAdCue = (nextCat != nil) || (h >= 1) || (CLDSoftAdHits(cf) >= 1) || CLDLeadIn(c.text) || CLDHasBrandTrigger(cf, nil);
+            if (isAdCue) {
+                lastAdEnd = c.end;
+                lastAdIdx = k;
+                adCueCount++;
+                totalHard += h;
                 if (nextConf > conf) conf = nextConf;
-            } else {
+                if ([sid isEqualToString:@"generic"] && nextCat && ![nextCat isEqualToString:@"generic"]) sid = nextCat;
+            }
+        }
+        e = lastAdEnd;
+
+        // Custom user phrase skip length override
+        BOOL isUserPhrase = NO;
+        NSInteger skipSec = [CLDSettings.shared integerForKey:@"sponsor.phraseSkip"];
+        if (skipSec <= 0) skipSec = 15;
+        for (NSString *ph in CLDSponsorPhrases()) {
+            if ([CLDFold(sid) isEqualToString:CLDFold(ph)]) {
+                isUserPhrase = YES;
+                e = MAX(e, s + (double)skipSec);
                 break;
             }
         }
-        NSInteger skipSec = [CLDSettings.shared integerForKey:@"sponsor.phraseSkip"];
-        if (skipSec <= 0) skipSec = 15;
-        if (e - s < (double)skipSec && [CLDSponsorPhrases() count] > 0) {
-            for (NSString *ph in CLDSponsorPhrases()) {
-                if ([CLDFold(sid) isEqualToString:CLDFold(ph)]) { e = MAX(e, s + (double)skipSec); break; }
-            }
-        }
-        if (e - s >= 0.8) {
+
+        // Minimum real ad duration filter — completely eliminates 1-3 s false blips on normal videos!
+        BOOL isExplicitBrand = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]);
+        double minDur = isUserPhrase ? 2.5 : (isExplicitBrand ? 3.5 : ((adCueCount >= 2 || totalHard >= 2) ? 4.0 : 4.8));
+        if (e - s >= minDur) {
             CLDSponsorSegment *seg = [CLDSponsorSegment new];
             seg.videoID = videoID;
             seg.start = s;
@@ -488,11 +562,13 @@ static NSArray<CLDSponsorSegment *> *CLDAnalyzeCues(NSArray<CLDCue *> *cues, NSS
             seg.categories = @[sid];
             seg.source = @"subtitles";
             seg.language = lang ?: @"ru";
+            // Boost confidence when multiple cues across a real ad span (>= 6 s) confirm the integration.
+            if (adCueCount >= 2 && (e - s) >= 6.0) conf = MIN(0.97, conf + 0.04);
             seg.confidence = conf;
             seg.verified = NO;
             [raw addObject:seg];
         }
-        i = j - 1;
+        i = lastAdIdx;
     }
     return raw;
 }
@@ -597,6 +673,25 @@ static void CLDUploadSegmentToCloud(CLDSponsorSegment *seg, void (^done)(BOOL ok
     }] resume];
 }
 
+// Cloudflare Workers API: vote (+1 / -1) on a community segment (YouTube SponsorBlock downvote).
+static void CLDSendVoteToCloud(NSString *videoID, NSString *segmentID, NSInteger delta) {
+    if (!CLDSponsorCloudOn() || !videoID.length || !segmentID.length) return;
+    NSDictionary *payload = @{
+        @"video_id": videoID,
+        @"segment_id": segmentID,
+        @"delta": @(delta),
+        @"device_id": CLDSponsorDeviceID(),
+    };
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!body) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/v1/vote"]]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 8.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(__unused NSData *d, __unused NSURLResponse *r, __unused NSError *e) {}] resume];
+}
+
 // Cloudflare Workers API: fetch known community segments for a video.
 static void CLDFetchCloudSegments(NSString *aid) {
     if (!CLDSponsorCloudOn() || !aid.length) return;
@@ -614,8 +709,9 @@ static void CLDFetchCloudSegments(NSString *aid) {
         for (id it in list) {
             if (![it isKindOfClass:NSDictionary.class]) continue;
             double st = [it[@"start"] doubleValue], en = [it[@"end"] doubleValue];
-            if (en <= st + 0.5) continue;
+            if (en <= st + 1.5) continue;
             CLDSponsorSegment *seg = [CLDSponsorSegment new];
+            seg.segmentID = [it[@"id"] isKindOfClass:NSString.class] ? it[@"id"] : nil;
             seg.videoID = aid;
             seg.start = st;
             seg.end = en;
@@ -636,7 +732,10 @@ static void CLDFetchCloudSegments(NSString *aid) {
     }] resume];
 }
 
-// Exported helpers for Settings UI («Отметить рекламу» & live status).
+// Exported helpers for Settings UI (2-tap YouTube-style live marker & status).
+static NSString *gMarkVideoID;
+static double gMarkStart = -1;
+
 NSString *CLDSponsorCurrentVideoID(void) { return gAweme; }
 double CLDSponsorCurrentTime(void) {
     id e = CLDCurrentEngine();
@@ -652,6 +751,19 @@ double CLDSponsorCurrentDuration(void) {
     if (gDuration > 0) return gDuration;
     double d = CLDEngineTime(CLDCurrentEngine(), @"duration");
     return d > 0 ? d : 0;
+}
+double CLDSponsorMarkStartTime(void) {
+    if (!gAweme.length || !gMarkVideoID.length || ![gAweme isEqualToString:gMarkVideoID]) return -1;
+    return gMarkStart;
+}
+void CLDSponsorSetMarkStart(void) {
+    if (!gAweme.length) return;
+    gMarkVideoID = [gAweme copy];
+    gMarkStart = MAX(0, CLDSponsorCurrentTime());
+}
+void CLDSponsorClearMarkStart(void) {
+    gMarkVideoID = nil;
+    gMarkStart = -1;
 }
 NSString *CLDSponsorLiveStatus(void) {
     if (!gAweme.length) return CLDL(@"Открой любое видео в ленте");
@@ -913,8 +1025,11 @@ static NSString *CLDExtractDescSponsorHint(id aweme) {
     NSString *desc = nil;
     @try { id d = [aweme valueForKey:@"desc"]; if ([d isKindOfClass:NSString.class]) desc = d; } @catch (__unused NSException *e) {}
     if (!desc.length) return nil;
-    double conf = 0;
-    return CLDClassifyCue(desc, desc, nil, nil, &conf);
+    NSString *f = CLDFold(desc);
+    NSString *brandSid = nil;
+    if (CLDHasBrandTrigger(f, &brandSid)) return brandSid;
+    if (CLDHardAdHits(f) >= 1) return @"generic";
+    return nil;
 }
 
 static void CLDHidePillNow(void);
@@ -971,14 +1086,15 @@ static void CLDSponsorPrepare(id aweme) {
         if (!cues.count) return;
         NSString *lang = CLDDetectLanguage(rawText ?: @"");
         NSArray<CLDSponsorSegment *> *segs = CLDAnalyzeCues(cues, aid, lang, descHint);
-        if (!segs.count) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![gAweme isEqualToString:aid]) return;
             gLastCues = cues;
+            if (!segs.count) return;
             CLDAdoptSegments(aid, segs, YES);
+            // Only auto-upload ultra-high-confidence real ads (>= 5 s, conf >= 0.94) so community DB stays clean!
             if (CLDSponsorCloudOn()) {
                 for (CLDSponsorSegment *s in segs) {
-                    if (s.confidence >= 0.88) CLDUploadSegmentToCloud(s, nil);
+                    if (s.confidence >= 0.94 && (s.end - s.start) >= 5.0) CLDUploadSegmentToCloud(s, nil);
                 }
             }
             CLDLog(@"tiktokblock: detected %lu segment(s) [%@] in %@", (unsigned long)segs.count, lang, aid);
@@ -986,7 +1102,7 @@ static void CLDSponsorPrepare(id aweme) {
     }] resume];
 }
 
-#pragma mark - notifications & skip pill
+#pragma mark - notifications & YouTube-style skip pill (with downvote)
 
 @interface CLDSkipPill : UIView
 @property (nonatomic) double backTo;
@@ -994,18 +1110,39 @@ static void CLDSponsorPrepare(id aweme) {
 @property (nonatomic) double savedSec;
 @property (nonatomic) BOOL manualSkip;
 @property (nonatomic, copy) NSString *category;
-@property (nonatomic, copy) NSString *labelText;
+@property (nonatomic, copy) NSString *segmentID;
 @end
 static CLDSkipPill *gPill;
 
 static void CLDSeek(double t);
-static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString *cat, NSString *labelText);
+static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString *cat, NSString *segID);
 
 @implementation CLDSkipPill
 - (void)back {
     if (!gLetPlay) gLetPlay = [NSMutableSet set];
     [gLetPlay addObject:@(round(self.backTo))];
     CLDSeek(self.backTo);
+    [self hideNow];
+}
+- (void)downvote {
+    if (!gLetPlay) gLetPlay = [NSMutableSet set];
+    [gLetPlay addObject:@(round(self.backTo))];
+    CLDSeek(self.backTo);
+    // Remove bad segment locally from memory + SQLite so it never skips again and disappears from the seek bar!
+    NSString *aid = gAweme;
+    if (aid.length) {
+        NSMutableArray<CLDSponsorSegment *> *kept = [NSMutableArray array];
+        for (CLDSponsorSegment *s in gRawSegments) {
+            if (fabs(s.start - self.backTo) > 3.0) [kept addObject:s];
+        }
+        gRawSegments = kept.count ? kept : nil;
+        [[CLDSponsorDB shared] removeSegmentForVideoID:aid nearStart:self.backTo];
+        CLDRebuildActiveSegments();
+        if (self.segmentID.length) {
+            CLDSendVoteToCloud(aid, self.segmentID, -1);
+        }
+    }
+    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
     [self hideNow];
 }
 - (void)doSkip {
@@ -1016,9 +1153,9 @@ static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString
     }
     UIView *win = self.superview;
     double bt = self.backTo, sv = self.savedSec;
-    NSString *cat = self.category, *lbl = self.labelText;
+    NSString *cat = self.category, *sid = self.segmentID;
     [self hideNow];
-    if (win && CLDSponsorNotifyOn()) CLDShowPill(win, bt, sv, cat, lbl);
+    if (win && CLDSponsorNotifyOn()) CLDShowPill(win, bt, sv, cat, sid);
 }
 - (void)hideNow {
     [UIView animateWithDuration:0.22 animations:^{ self.alpha = 0; self.transform = CGAffineTransformMakeTranslation(0, 8); }
@@ -1028,15 +1165,6 @@ static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString
 
 static void CLDHidePillNow(void) {
     if (gPill) { [gPill removeFromSuperview]; gPill = nil; }
-}
-
-static NSString *CLDSegmentLabel(CLDSponsorSegment *seg) {
-    if (seg.categories.count > 1) {
-        NSMutableArray *parts = [NSMutableArray array];
-        for (NSString *c in seg.categories) [parts addObject:CLDSponsorShortName(c)];
-        return [parts componentsJoinedByString:@" + "];
-    }
-    return [CLDSponsorIDs() containsObject:seg.category] ? CLDSponsorShortName(seg.category) : (seg.category ?: CLDL(@"Реклама"));
 }
 
 static UIWindow *CLDActiveWindow(UIView *anchor) {
@@ -1049,7 +1177,7 @@ static UIWindow *CLDActiveWindow(UIView *anchor) {
     return nil;
 }
 
-static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, double skipTo, double savedSec, NSString *cat, NSString *labelText) {
+static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, double skipTo, double savedSec, NSString *cat, NSString *segID) {
     if (!manual && !CLDSponsorNotifyOn()) return;
     UIWindow *w = CLDActiveWindow(anchor);
     if (!w) return;
@@ -1063,7 +1191,7 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
     p.savedSec = savedSec;
     p.manualSkip = manual;
     p.category = cat;
-    p.labelText = labelText;
+    p.segmentID = segID;
     p.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.90];
     p.layer.cornerRadius = 19;
     p.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1074,7 +1202,7 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]]];
     ic.tintColor = acc;
 
-    // Minimal clean text: NEVER print sponsor brand names like "Rubup" — just skip cleanly!
+    // Minimal clean text: NEVER print sponsor brand names — pure YouTube SponsorBlock style!
     UILabel *l = [UILabel new];
     l.text = manual
         ? [NSString stringWithFormat:CLDL(@"Реклама · %ld с"), (long)MAX(1, llround(savedSec))]
@@ -1088,16 +1216,34 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
     [b setTitleColor:acc forState:UIControlStateNormal];
     [b addTarget:p action:(manual ? @selector(doSkip) : @selector(back)) forControlEvents:UIControlEventTouchUpInside];
 
+    // Downvote button (👎) on auto-skip pills: removes false segment locally & downvotes in Cloudflare!
+    UIButton *down = nil;
+    CGFloat downW = 0;
+    if (!manual) {
+        down = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIImage *thumb = [UIImage systemImageNamed:@"hand.thumbsdown.fill"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]];
+        [down setImage:thumb forState:UIControlStateNormal];
+        down.tintColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+        [down addTarget:p action:@selector(downvote) forControlEvents:UIControlEventTouchUpInside];
+        downW = 28;
+    }
+
     [l sizeToFit]; [b sizeToFit];
     CGFloat H = 38;
-    CGFloat maxL = w.bounds.size.width - b.bounds.size.width - 76;
-    CGFloat lw = MIN(l.bounds.size.width, MAX(80, maxL));
-    CGFloat W = 14 + 16 + 7 + lw + 12 + b.bounds.size.width + 14;
+    CGFloat extraW = down ? (8 + downW) : 0;
+    CGFloat maxL = w.bounds.size.width - b.bounds.size.width - extraW - 76;
+    CGFloat lw = MIN(l.bounds.size.width, MAX(76, maxL));
+    CGFloat W = 14 + 16 + 7 + lw + 12 + b.bounds.size.width + extraW + 12;
     p.frame = CGRectMake((w.bounds.size.width - W) / 2, w.bounds.size.height - w.safeAreaInsets.bottom - 124, W, H);
     ic.frame = CGRectMake(14, (H - 16) / 2, 16, 16);
     l.frame = CGRectMake(CGRectGetMaxX(ic.frame) + 7, 0, lw, H);
     b.frame = CGRectMake(CGRectGetMaxX(l.frame) + 12, 0, b.bounds.size.width, H);
     [p addSubview:ic]; [p addSubview:l]; [p addSubview:b];
+    if (down) {
+        down.frame = CGRectMake(CGRectGetMaxX(b.frame) + 8, 0, downW, H);
+        [p addSubview:down];
+    }
     p.alpha = 0;
     p.transform = CGAffineTransformMakeTranslation(0, 12);
     [w addSubview:p];
@@ -1107,16 +1253,16 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
         p.transform = CGAffineTransformIdentity;
     } completion:nil];
     __weak CLDSkipPill *wp = p;
-    CFTimeInterval life = manual ? MIN(14.0, MAX(4.0, savedSec)) : 5.0;
+    CFTimeInterval life = manual ? MIN(14.0, MAX(4.0, savedSec)) : 5.5;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(life * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [wp hideNow]; });
 }
 
-static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString *cat, NSString *labelText) {
-    CLDShowPillInternal(anchor, NO, backTo, 0, savedSec, cat, labelText);
+static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString *cat, NSString *segID) {
+    CLDShowPillInternal(anchor, NO, backTo, 0, savedSec, cat, segID);
 }
 
-static void CLDShowManualPill(UIView *anchor, double backTo, double skipTo, double savedSec, NSString *cat, NSString *labelText) {
-    CLDShowPillInternal(anchor, YES, backTo, skipTo, savedSec, cat, labelText);
+static void CLDShowManualPill(UIView *anchor, double backTo, double skipTo, double savedSec, NSString *cat, NSString *segID) {
+    CLDShowPillInternal(anchor, YES, backTo, skipTo, savedSec, cat, segID);
 }
 
 #pragma mark - multi-path TikTok 47.9.0 seek adapter & playback monitor
@@ -1193,13 +1339,12 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
         if (t >= st - 0.35 && t < en - 0.4 && ![gLetPlay containsObject:@(round(st))]) {
             double to = MIN(en + 0.1, dur - 0.25);
             double saved = MAX(1.0, to - t);
-            NSString *lbl = CLDSegmentLabel(seg);
             BOOL useManual = (mode == 1) || (seg.confidence < thresh && !seg.verified);
             if (useManual) {
                 inAnyManual = YES;
                 if (![gPrompted containsObject:@(round(st))]) {
                     [gPrompted addObject:@(round(st))];
-                    CLDShowManualPill(anchor, st, to, saved, seg.category, lbl);
+                    CLDShowManualPill(anchor, st, to, saved, seg.category, seg.segmentID);
                 }
                 return;
             }
@@ -1208,7 +1353,7 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
             if (CLDSponsorStatsOn()) {
                 [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:st category:seg.category savedSec:saved manual:NO];
             }
-            CLDShowPill(anchor, st, saved, seg.category, lbl);
+            CLDShowPill(anchor, st, saved, seg.category, seg.segmentID);
             return;
         }
     }
@@ -1249,12 +1394,11 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
         if (seg.start <= to && seg.end > to && seg.start >= start - 3) to = seg.end + 0.1;
     }
     if (dur > 0) to = MIN(to, dur - 0.25);
-    if (to <= now + 0.3) return;
+    if (to <= now + 2.0) return;
     double saved = MAX(1.0, to - now);
     UIView *anchor = ((UIViewController *)gFeedVC).view;
-    NSString *lbl = CLDSponsorShortName(sid);
     if (CLDSponsorMode() == 1) {
-        CLDShowManualPill(anchor, round(start), to, saved, sid, lbl);
+        CLDShowManualPill(anchor, round(start), to, saved, sid, nil);
         return;
     }
     gSkipAt = CACurrentMediaTime();
@@ -1262,7 +1406,7 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
     if (CLDSponsorStatsOn()) {
         [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:start category:sid savedSec:saved manual:NO];
     }
-    CLDShowPill(anchor, round(start), saved, sid, lbl);
+    CLDShowPill(anchor, round(start), saved, sid, nil);
 }
 
 static void CLDSponsorPhraseHeard(NSString *phrase) {
@@ -1278,7 +1422,7 @@ static void CLDSponsorPhraseHeard(NSString *phrase) {
         if (seg.start <= now + 1 && seg.end > now) to = MAX(to, seg.end + 0.1);
     }
     if (dur > 0) to = MIN(to, dur - 0.25);
-    if (to <= now + 0.5) return;
+    if (to <= now + 2.5) return;
     double saved = MAX(1.0, to - now);
     if (gAweme.length) {
         CLDSponsorSegment *seg = [CLDSponsorSegment new];
@@ -1292,12 +1436,10 @@ static void CLDSponsorPhraseHeard(NSString *phrase) {
         seg.confidence = 0.88;
         seg.verified = NO;
         CLDAdoptSegments(gAweme, @[seg], YES);
-        if (CLDSponsorCloudOn()) CLDUploadSegmentToCloud(seg, nil);
     }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
-    NSString *lbl = [NSString stringWithFormat:@"«%@»", phrase];
     if (CLDSponsorMode() == 1) {
-        CLDShowManualPill(anchor, round(start), to, saved, @"generic", lbl);
+        CLDShowManualPill(anchor, round(start), to, saved, @"generic", nil);
         return;
     }
     gSkipAt = CACurrentMediaTime();
@@ -1305,7 +1447,7 @@ static void CLDSponsorPhraseHeard(NSString *phrase) {
     if (CLDSponsorStatsOn()) {
         [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:start category:@"generic" savedSec:saved manual:NO];
     }
-    CLDShowPill(anchor, round(start), saved, @"generic", lbl);
+    CLDShowPill(anchor, round(start), saved, @"generic", nil);
 }
 
 void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NSString *phrase));

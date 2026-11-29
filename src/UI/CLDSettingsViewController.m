@@ -73,6 +73,9 @@ void CLDSponsorResetStats(void);
 NSString *CLDSponsorCurrentVideoID(void);
 double CLDSponsorCurrentTime(void);
 double CLDSponsorCurrentDuration(void);
+double CLDSponsorMarkStartTime(void);
+void CLDSponsorSetMarkStart(void);
+void CLDSponsorClearMarkStart(void);
 NSString *CLDSponsorLiveStatus(void);
 NSString *CLDSponsorLearnedSummary(void);
 void CLDSponsorRefreshLearned(void (^done)(BOOL ok));
@@ -2398,6 +2401,14 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // (possibly disabled) Share / Download buttons.
     id aweme = self.contextAweme;
     if (aweme) {
+        double ms = CLDSponsorMarkStartTime();
+        double ct = CLDSponsorCurrentTime();
+        NSString *markTitle = ms >= 0
+            ? [NSString stringWithFormat:CLDL(@"Завершить рекламу (%ld:%02ld → %ld:%02ld)"), (long)((NSInteger)ms / 60), (long)((NSInteger)ms % 60), (long)((NSInteger)ct / 60), (long)((NSInteger)ct % 60)]
+            : [NSString stringWithFormat:CLDL(@"Отметить начало рекламы (%ld:%02ld)"), (long)((NSInteger)ct / 60), (long)((NSInteger)ct % 60)];
+        NSString *markSub = ms >= 0
+            ? CLDL(@"сохранит отрезок и отправит в облако")
+            : CLDL(@"2 касания как в YouTube SponsorBlock");
         [self addSection:CLDL(@"Это видео") rows:@[
             [self linkRow:@"film" title:CLDL(@"Скачать видео") subtitle:CLDL(@"без водяного знака") tap:^{
                 [ws dismissViewControllerAnimated:YES completion:^{ [CLDDownloader.shared downloadVideoFromAweme:aweme]; }];
@@ -2405,7 +2416,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self linkRow:@"music.note" title:CLDL(@"Скачать аудио") subtitle:CLDL(@"звук из видео") tap:^{
                 [ws dismissViewControllerAnimated:YES completion:^{ [CLDDownloader.shared downloadAudioFromAweme:aweme]; }];
             }],
-            [self linkRow:@"flag.fill" title:CLDL(@"Отметить рекламу (SponsorBlock)") subtitle:CLDSponsorLiveStatus() tap:^{
+            [self linkRow:(ms >= 0 ? @"flag.checkered" : @"flag.fill") title:markTitle subtitle:markSub tap:^{
+                [ws tapLiveSponsorMarker];
+            }],
+            [self linkRow:@"slider.horizontal.3" title:CLDL(@"Указать рекламу вручную") subtitle:CLDSponsorLiveStatus() tap:^{
                 [ws submitSponsorSegment];
             }],
         ]];
@@ -2720,7 +2734,13 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                     [ws rebuild];
                 });
             }],
-            [self linkRow:@"flag.fill" title:CLDL(@"Отметить и обучить на этом видео")
+            [self linkRow:(CLDSponsorMarkStartTime() >= 0 ? @"flag.checkered" : @"flag.fill")
+                    title:(CLDSponsorMarkStartTime() >= 0
+                           ? [NSString stringWithFormat:CLDL(@"Завершить отрезок (%.0f → %.0f с)"), CLDSponsorMarkStartTime(), CLDSponsorCurrentTime()]
+                           : [NSString stringWithFormat:CLDL(@"Отметить начало рекламы (%.0f с)"), CLDSponsorCurrentTime()])
+                 subtitle:(CLDSponsorMarkStartTime() >= 0 ? CLDL(@"сохранит сегмент и обучит SponsorBlock") : CLDL(@"2 касания: начало → конец рекламы"))
+                      tap:^{ [ws tapLiveSponsorMarker]; }],
+            [self linkRow:@"slider.horizontal.3" title:CLDL(@"Указать секунды вручную")
                  subtitle:CLDSponsorLiveStatus() tap:^{ [ws submitSponsorSegment]; }],
             [self groupRow:CLDL(@"Статистика и кэш")],
             [self toggleRow:@"chart.line.uptrend.xyaxis" title:CLDL(@"Собирать статистику")
@@ -4576,6 +4596,50 @@ static BOOL CLDHasAlpha(UIImage *img) {
     NSUInteger ex = [extra isKindOfClass:NSArray.class] ? [extra count] : 0;
     return ex ? [NSString stringWithFormat:CLDL(@"%lu + %lu своих"), (unsigned long)on, (unsigned long)ex] : [NSString stringWithFormat:@"%lu/%lu", (unsigned long)on, (unsigned long)CLDSponsorIDs().count];
 }
+- (void)submitSponsorRangeFrom:(double)st to:(double)en {
+    __weak typeof(self) ws = self;
+    NSArray<NSString *> *ids = CLDSponsorIDs();
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *sid in ids) [names addObject:CLDSponsorName(sid)];
+    [CLDSheet showOptionsFrom:self title:CLDL(@"Категория рекламы") options:names swatches:nil selected:6 onPick:^(NSInteger idx) {
+        NSString *cat = ids[(NSUInteger)idx];
+        CLDSponsorClearMarkStart();
+        CLDSponsorSubmitManual(st, en, cat, ^(BOOL ok, NSString *msg) {
+            [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
+            [CLDSheet showActionsFrom:ws title:(ok ? CLDL(@"Сегмент добавлен") : CLDL(@"Сохранено локально"))
+                             subtitle:msg actions:@[CLDL(@"Готово")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
+            [ws rebuild];
+        });
+    }];
+}
+- (void)tapLiveSponsorMarker {
+    if (!CLDSponsorCurrentVideoID().length) {
+        [CLDSheet showActionsFrom:self title:CLDL(@"Нет активного видео")
+                         subtitle:CLDL(@"Сначала открой видео в ленте и снова вызови меню MeowTok (двойной тап двумя пальцами).")
+                          actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+        return;
+    }
+    double st = CLDSponsorMarkStartTime();
+    if (st < 0) {
+        CLDSponsorSetMarkStart();
+        [[UIImpactFeedbackGenerator new] impactOccurred];
+        [self dismissViewControllerAnimated:YES completion:nil];
+        return;
+    }
+    double en = CLDSponsorCurrentTime();
+    if (en > st + 1.0) {
+        [self submitSponsorRangeFrom:st to:en];
+        return;
+    }
+    __weak typeof(self) ws = self;
+    [CLDSheet showActionsFrom:self title:CLDL(@"Начало уже отмечено")
+                     subtitle:[NSString stringWithFormat:CLDL(@"Отмечено начало на %.0f с. Досмотри рекламу до конца или введи секунды вручную."), st]
+                      actions:@[CLDL(@"Ввести секунды вручную"), CLDL(@"Сбросить отметку")]
+                      symbols:@[@"slider.horizontal.3", @"xmark.circle"] destructive:1 onPick:^(NSInteger i) {
+        if (i == 0) [ws submitSponsorSegment];
+        else { CLDSponsorClearMarkStart(); [ws rebuild]; }
+    }];
+}
 - (void)submitSponsorSegment {
     if (!CLDSponsorCurrentVideoID().length) {
         [CLDSheet showActionsFrom:self title:CLDL(@"Нет активного видео")
@@ -4585,8 +4649,10 @@ static BOOL CLDHasAlpha(UIImage *img) {
     }
     double cur = CLDSponsorCurrentTime();
     double dur = CLDSponsorCurrentDuration();
-    NSInteger sDef = MAX(0, (NSInteger)floor(cur));
+    double ms = CLDSponsorMarkStartTime();
+    NSInteger sDef = ms >= 0 ? (NSInteger)floor(ms) : MAX(0, (NSInteger)floor(cur));
     NSInteger eDef = dur > 0 ? MIN((NSInteger)ceil(dur), sDef + 15) : (sDef + 15);
+    if (ms >= 0 && cur > ms + 1.0) eDef = (NSInteger)ceil(cur);
     NSString *prefill = [NSString stringWithFormat:@"%ld-%ld", (long)sDef, (long)eDef];
     __weak typeof(self) ws = self;
     [CLDSheet showTextFieldFrom:self title:CLDL(@"Отрезок рекламы (секунды)")
@@ -4604,19 +4670,8 @@ static BOOL CLDHasAlpha(UIImage *img) {
                               actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
             return;
         }
-        NSArray<NSString *> *ids = CLDSponsorIDs();
-        NSMutableArray<NSString *> *names = [NSMutableArray array];
-        for (NSString *sid in ids) [names addObject:CLDSponsorName(sid)];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [CLDSheet showOptionsFrom:ws title:CLDL(@"Категория рекламы") options:names swatches:nil selected:6 onPick:^(NSInteger idx) {
-                NSString *cat = ids[(NSUInteger)idx];
-                CLDSponsorSubmitManual(st, en, cat, ^(BOOL ok, NSString *msg) {
-                    [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
-                    [CLDSheet showActionsFrom:ws title:(ok ? CLDL(@"Сегмент добавлен") : CLDL(@"Сохранено локально"))
-                                     subtitle:msg actions:@[CLDL(@"Готово")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
-                    [ws rebuild];
-                });
-            }];
+            [ws submitSponsorRangeFrom:st to:en];
         });
     }];
 }

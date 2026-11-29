@@ -7,6 +7,7 @@
 @implementation CLDSponsorSegment
 - (id)copyWithZone:(NSZone *)zone {
     CLDSponsorSegment *c = [CLDSponsorSegment new];
+    c.segmentID = self.segmentID;
     c.videoID = self.videoID;
     c.start = self.start;
     c.end = self.end;
@@ -65,7 +66,8 @@
         "  language TEXT NOT NULL,"
         "  confidence REAL NOT NULL,"
         "  verified INTEGER NOT NULL DEFAULT 0,"
-        "  created_at REAL NOT NULL"
+        "  created_at REAL NOT NULL,"
+        "  segment_id TEXT DEFAULT ''"
         ");"
         "CREATE INDEX IF NOT EXISTS idx_segments_vid ON segments(video_id);"
         "CREATE TABLE IF NOT EXISTS skip_events ("
@@ -79,6 +81,18 @@
         "  created_at REAL NOT NULL"
         ");";
     sqlite3_exec(_db, schema, NULL, NULL, NULL);
+    // Schema migration v2 (MeowTok 1.3.0): add segment_id column & purge legacy <3.5s / old subtitle false positives.
+    int uver = 0;
+    sqlite3_stmt *vst = NULL;
+    if (sqlite3_prepare_v2(_db, "PRAGMA user_version;", -1, &vst, NULL) == SQLITE_OK) {
+        if (sqlite3_step(vst) == SQLITE_ROW) uver = sqlite3_column_int(vst, 0);
+        sqlite3_finalize(vst);
+    }
+    if (uver < 2) {
+        sqlite3_exec(_db, "ALTER TABLE segments ADD COLUMN segment_id TEXT DEFAULT '';", NULL, NULL, NULL);
+        sqlite3_exec(_db, "DELETE FROM segments WHERE source = 'subtitles' OR (source != 'manual_user' AND (end_sec - start_sec) < 3.5);", NULL, NULL, NULL);
+        sqlite3_exec(_db, "PRAGMA user_version = 2;", NULL, NULL, NULL);
+    }
 }
 
 static NSString *CLDDayKeyNow(void) {
@@ -105,7 +119,7 @@ static NSString *CLDDayKeyNow(void) {
         }
         NSMutableArray<CLDSponsorSegment *> *out = [NSMutableArray array];
         sqlite3_stmt *st = NULL;
-        const char *sql = "SELECT start_sec, end_sec, category, source, language, confidence, verified FROM segments WHERE video_id = ? ORDER BY start_sec ASC;";
+        const char *sql = "SELECT start_sec, end_sec, category, source, language, confidence, verified, COALESCE(segment_id, '') FROM segments WHERE video_id = ? ORDER BY start_sec ASC;";
         if (sqlite3_prepare_v2(self->_db, sql, -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_text(st, 1, vid.UTF8String, -1, SQLITE_TRANSIENT);
             while (sqlite3_step(st) == SQLITE_ROW) {
@@ -122,6 +136,8 @@ static NSString *CLDDayKeyNow(void) {
                 seg.language = lng ? [NSString stringWithUTF8String:(const char *)lng] : @"ru";
                 seg.confidence = sqlite3_column_double(st, 5);
                 seg.verified = sqlite3_column_int(st, 6) != 0;
+                const unsigned char *sid = sqlite3_column_text(st, 7);
+                if (sid && sid[0]) seg.segmentID = [NSString stringWithUTF8String:(const char *)sid];
                 [out addObject:seg];
             }
             sqlite3_finalize(st);
@@ -147,7 +163,7 @@ static NSString *CLDDayKeyNow(void) {
         }
         if (copy.count) {
             sqlite3_stmt *ins = NULL;
-            const char *sql = "INSERT INTO segments(video_id, start_sec, end_sec, category, source, language, confidence, verified, created_at) VALUES(?,?,?,?,?,?,?,?,?);";
+            const char *sql = "INSERT INTO segments(video_id, start_sec, end_sec, category, source, language, confidence, verified, created_at, segment_id) VALUES(?,?,?,?,?,?,?,?,?,?);";
             if (sqlite3_prepare_v2(self->_db, sql, -1, &ins, NULL) == SQLITE_OK) {
                 double now = NSDate.date.timeIntervalSince1970;
                 for (CLDSponsorSegment *s in copy) {
@@ -161,6 +177,7 @@ static NSString *CLDDayKeyNow(void) {
                     sqlite3_bind_double(ins, 7, s.confidence);
                     sqlite3_bind_int(ins, 8, s.verified ? 1 : 0);
                     sqlite3_bind_double(ins, 9, now);
+                    sqlite3_bind_text(ins, 10, (s.segmentID ?: @"").UTF8String, -1, SQLITE_TRANSIENT);
                     sqlite3_step(ins);
                 }
                 sqlite3_finalize(ins);
@@ -169,6 +186,22 @@ static NSString *CLDDayKeyNow(void) {
         // Keep cache bounded to the latest ~2000 segment rows.
         sqlite3_exec(self->_db, "DELETE FROM segments WHERE rowid NOT IN (SELECT rowid FROM segments ORDER BY created_at DESC LIMIT 2000);", NULL, NULL, NULL);
         sqlite3_exec(self->_db, "COMMIT;", NULL, NULL, NULL);
+    });
+}
+
+- (void)removeSegmentForVideoID:(NSString *)videoID nearStart:(double)start {
+    if (!videoID.length) return;
+    NSString *vid = [videoID copy];
+    dispatch_async(_q, ^{
+        [self openDB];
+        if (!self->_db) return;
+        sqlite3_stmt *del = NULL;
+        if (sqlite3_prepare_v2(self->_db, "DELETE FROM segments WHERE video_id = ? AND ABS(start_sec - ?) <= 3.0;", -1, &del, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(del, 1, vid.UTF8String, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_double(del, 2, start);
+            sqlite3_step(del);
+            sqlite3_finalize(del);
+        }
     });
 }
 

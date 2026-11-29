@@ -466,25 +466,28 @@ static void CLDAnalyse(void) {
             if (errs < best) { best = errs; bestO = o; }
         }
         double ber = best / (double)(FP_K * 32);
-        BOOL sure = ber < 0.24;
-        if (!sure && ber < 0.35) {
+        // Strict YouTube-SponsorBlock-grade thresholds to eliminate false music/beat triggers.
+        BOOL isLearned = (r >= kRefs);
+        BOOL sure = ber < (isLearned ? 0.19 : 0.20);
+        if (!sure && ber < (isLearned ? 0.27 : 0.29)) {
             double dt = nowT - candAt;
             double expect = dt * FP_SR / FP_HOP;
-            if (candRef == r && dt >= 0.25 && dt <= 1.6 && fabs(((double)bestO - (double)candO) - expect) <= 14) sure = YES;
-            else if (candRef != r || dt > 1.6) { candRef = r; candO = bestO; candAt = nowT; }
+            if (candRef == r && dt >= 0.40 && dt <= 1.40 && fabs(((double)bestO - (double)candO) - expect) <= 8) sure = YES;
+            else if (candRef != r || dt > 1.40) { candRef = r; candO = bestO; candAt = nowT; }
         }
-        if (ber < 0.42 && nowT - lastNear > 5) {
+        if (ber < 0.36 && nowT - lastNear > 8) {
             lastNear = nowT;
             CLDLog(@"sponsor sound: closest %s BER %.2f at %.1f s%@", refSid, ber, bestO * (double)FP_HOP / FP_SR, sure ? @" → match" : @"");
         }
         if (sure) {
             candRef = -1;
             double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;
-            double left = MAX(1.5, refDur - into);
+            double left = refDur - into;
+            if (left < 2.5) continue; // never jump tiny 1–2 s tails
             CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
-            gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.0, left + 1.5);
+            gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(3.0, left + 1.5);
             CLDFPReset(&gLive, rate);
-            if (gOnHit && left > 0.4) dispatch_async(dispatch_get_main_queue(), ^{ gOnHit(sid, left, into); });
+            if (gOnHit) dispatch_async(dispatch_get_main_queue(), ^{ gOnHit(sid, left, into); });
             return;
         }
     }
