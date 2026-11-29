@@ -1,10 +1,10 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 import Foundation
 
-/// Where MeowTok builds are published: GitHub Releases for m3owmeres/MeowTok by default.
+/// Where MeowTok builds are published: GitHub Releases for MrNoCat/MeowTok by default.
 /// Override via UserDefaults "source.feed" (full releases JSON URL) or "source.base".
 enum ReleaseSource {
-    static let defaultBase = "https://api.github.com/repos/m3owmeres/MeowTok"
+    static let defaultBase = "https://api.github.com/repos/MrNoCat/MeowTok"
 
     static var base: String {
         UserDefaults.standard.string(forKey: "source.base").flatMap { $0.hasPrefix("https://") ? $0 : nil } ?? defaultBase

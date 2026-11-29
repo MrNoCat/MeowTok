@@ -8,7 +8,7 @@
 #import "CLDSheet.h"
 #import "CLDDownloader.h"
 
-static NSString * const kDefaultFeed = @"https://api.github.com/repos/m3owmeres/MeowTok/releases";
+static NSString * const kDefaultFeed = @"https://api.github.com/repos/MrNoCat/MeowTok/releases";
 static NSString * const kLatestKey = @"update.latest";
 static NSString * const kNotifiedKey = @"update.notified";
 static NSString * const kLatestBuildKey = @"update.latestBuild";

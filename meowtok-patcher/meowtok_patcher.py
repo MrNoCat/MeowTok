@@ -25,7 +25,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from macho_inject import inject_dylib, inspect_macho
 
-DEFAULT_GITHUB_REPO = "m3owmeres/MeowTok"
+DEFAULT_GITHUB_REPO = "MrNoCat/MeowTok"
 DEFAULT_DISPLAY_NAME = "MeowTok"
 DEFAULT_BUNDLE_ID = "com.zhiliaoapp.musically"
 

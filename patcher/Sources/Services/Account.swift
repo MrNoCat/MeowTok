@@ -101,7 +101,7 @@ struct Product: Codable, Equatable, Identifiable {
     static let meowtok = Product(
         id: "meowtok", name: "MeowTok", kind: "meowtok", icon: nil,
         author: Author(name: "m3owmeres", uid: nil),
-        telegram: nil, source: "https://github.com/m3owmeres/MeowTok",
+        telegram: nil, source: "https://github.com/MrNoCat/MeowTok",
         description: ["ru": "Мод TikTok для iPhone от m3owmeres: пропуск рекламы, скачивание видео и фото без водяного знака, режим-призрак, пароль на приложение и чаты, папки чатов, кастомный дизайн. (Использует код SkyTok — © @nebeesny, GPL v3.)",
                       "en": "A TikTok mod for iPhone by m3owmeres: ad skip, watermark-free video & photo downloads, ghost mode, app & chat passcode, chat folders, custom design. (Uses SkyTok code — © @nebeesny, GPL v3.)",
                       "uk": "Мод TikTok для iPhone від m3owmeres: пропуск реклами, завантаження відео й фото без водяного знаку, режим-привид, пароль на застосунок і чати, папки чатів, власний дизайн.",

@@ -116,7 +116,7 @@ HTML_PAGE = """<!doctype html>
     <label>Локальный файл <code>meowtok-mod-*.zip</code> или <code>MeowTok.dylib</code> (необязательно, если качать с GitHub):</label>
     <input type="file" name="mod_file" id="mod_file" accept=".zip,.dylib" />
     <label>Или GitHub-репозиторий для автозагрузки последнего релиза:</label>
-    <input type="text" name="github_repo" id="github_repo" value="m3owmeres/MeowTok" />
+    <input type="text" name="github_repo" id="github_repo" value="MrNoCat/MeowTok" />
 
     <h2 style="margin-top:22px;">3. Параметры IPA</h2>
     <div class="row">
