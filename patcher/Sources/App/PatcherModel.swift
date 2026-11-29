@@ -446,10 +446,16 @@ final class PatcherModel: ObservableObject {
         tiktok != nil && FileManager.default.fileExists(atPath: Self.tiktokURL.path)
     }
 
+    /// Finds TikTok*.ipa in the selected release, or automatically falls back to the latest TikTok*.ipa
+    /// published in any release of the repository.
+    func resolvedTikTokAsset(for release: GHRelease?) -> GHAsset? {
+        release?.tiktokIPA ?? ReleaseFeed.latestTikTokIPA
+    }
+
     /// Why "Собрать и установить" can't run right now (nil = ready).
     var installBlocker: String? {
         if selectedRelease == nil { return T("Нет релиза мода") }
-        if selectedRelease?.tiktokIPA == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
+        if resolvedTikTokAsset(for: selectedRelease) == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
         guard let identity else { return T("Добавь сертификат во вкладке «Сертификат»") }
         if identity.isExpired { return T("Профиль истёк — импортируй новый") }
         return nil
@@ -457,19 +463,19 @@ final class PatcherModel: ObservableObject {
 
     var exportBlocker: String? {
         if selectedRelease == nil { return T("Нет релиза мода") }
-        if selectedRelease?.tiktokIPA == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
+        if resolvedTikTokAsset(for: selectedRelease) == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
         return nil
     }
 
     /// "Собрать и установить (джейлбрейк)" needs no certificate — same checks as an export.
     var jailbreakBlocker: String? { exportBlocker }
 
-    /// The server has the TikTok IPA for the selected mod.
-    var tiktokAsset: GHAsset? { selectedRelease?.tiktokIPA }
+    /// The server has a TikTok IPA for the selected mod (in this release or any release of the repo).
+    var tiktokAsset: GHAsset? { resolvedTikTokAsset(for: selectedRelease) }
 
     /// Either the server's TikTok or a user-picked local TikTok.ipa is ready on this iPhone.
     var hasTikTokForSelected: Bool {
-        if let r = selectedRelease, let a = r.tiktokIPA {
+        if let r = selectedRelease, let a = resolvedTikTokAsset(for: r) {
             return hasServerTikTok(for: r, asset: a)
         }
         return hasLocalTikTok
@@ -788,7 +794,7 @@ final class PatcherModel: ObservableObject {
 
     /// "Скачать TikTok": only the IPA, no build.
     func downloadTikTokOnly() {
-        guard !phase.isBusy, let r = selectedRelease, let a = r.tiktokIPA else { return }
+        guard !phase.isBusy, let r = selectedRelease, let a = resolvedTikTokAsset(for: r) else { return }
         Haptics.tap()
         BuildLog.begin("download TikTok \(r.tiktokVersion ?? "?")")
         tiktokOnly = true
@@ -907,8 +913,8 @@ final class PatcherModel: ObservableObject {
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("work", isDirectory: true)
         do {
-            // 0. Use TikTok IPA from the release if hosted, otherwise use the user's local TikTok.ipa from Files.
-            if let a = release.tiktokIPA {
+            // 0. Auto-download TikTok*.ipa from this release (or latest repo release), else use local TikTok.ipa from Files.
+            if let a = resolvedTikTokAsset(for: release) {
                 if !hasServerTikTok(for: release, asset: a) { try await fetchTikTok(release, a) }
             } else if !hasLocalTikTok {
                 throw PatchError.failed(T("Сначала выбери расшифрованный TikTok.ipa"))

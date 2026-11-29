@@ -69,9 +69,12 @@ struct GHRelease: Decodable, Identifiable, Hashable {
         }
     }
 
-    /// Optional TikTok IPA if hosted in the release (TikTok-<ver>.ipa).
+    /// Optional TikTok IPA if hosted in the release (TikTok-<ver>.ipa, TikTok_<ver>.ipa, or TikTok.ipa).
     var tiktokIPA: GHAsset? {
-        assets.first { $0.name.lowercased().hasPrefix("tiktok-") && $0.name.lowercased().hasSuffix(".ipa") }
+        assets.first {
+            let n = $0.name.lowercased()
+            return (n.hasPrefix("tiktok-") || n.hasPrefix("tiktok_") || n == "tiktok.ipa") && n.hasSuffix(".ipa")
+        }
     }
 
     /// A newer build of Meow Patcher, if the release carries one.
@@ -169,6 +172,9 @@ enum FeedError: LocalizedError {
 }
 
 enum ReleaseFeed {
+    /// Most recent TikTok*.ipa found across ALL published releases (including a dedicated TikTok-only release).
+    static var latestTikTokIPA: GHAsset?
+
     static func fetch() async throws -> [GHRelease] {
         var req = URLRequest(url: ReleaseSource.feedURL)
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -198,9 +204,11 @@ enum ReleaseFeed {
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
         dec.dateDecodingStrategy = .iso8601
-        return try dec.decode([GHRelease].self, from: data)
-            .filter { !$0.draft && $0.modPackage != nil }
+        let all = try dec.decode([GHRelease].self, from: data)
+            .filter { !$0.draft }
             .sorted { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }
+        latestTikTokIPA = all.compactMap(\.tiktokIPA).first
+        return all.filter { $0.modPackage != nil }
     }
 }
 
