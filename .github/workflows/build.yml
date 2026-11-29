@@ -83,9 +83,6 @@ jobs:
           VER=$(grep -i '^Version:' src/control | awk '{print $2}')
           echo "MOD_VER=$VER" >> "$GITHUB_ENV"
 
-          # Install cyan (pyzule-rw) to grab its bundled ElleKit CydiaSubstrate.framework
-          pip3 install -q https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
-
           mkdir -p dist/mod-stage/Frameworks dist/mod-stage/Bundle
           cp src/.theos/obj/arm64/MeowTok.dylib dist/mod-stage/MeowTok.dylib
 
@@ -99,10 +96,12 @@ jobs:
               "@rpath/CydiaSubstrate.framework/CydiaSubstrate" dist/mod-stage/MeowTok.dylib || true
           fi
 
-          # Copy ElleKit (CydiaSubstrate.framework) from cyan into Frameworks/
-          SUBSTRATE_DIR=$(python3 -c 'import cyan, pathlib; p=next(pathlib.Path(cyan.__file__).parent.rglob("CydiaSubstrate.framework"), None); print(p or "")')
-          if [ -z "$SUBSTRATE_DIR" ] || [ ! -d "$SUBSTRATE_DIR" ]; then
-            echo "ERROR: CydiaSubstrate.framework (ElleKit) not found in cyan package"
+          # Fetch ElleKit (CydiaSubstrate.framework) directly from pyzule-rw archive
+          curl -fsSL -o /tmp/pyzule.zip https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+          unzip -q -o /tmp/pyzule.zip 'pyzule-rw-main/cyan/extras/CydiaSubstrate.framework/*' -d /tmp/pyzule
+          SUBSTRATE_DIR="/tmp/pyzule/pyzule-rw-main/cyan/extras/CydiaSubstrate.framework"
+          if [ ! -d "$SUBSTRATE_DIR" ]; then
+            echo "ERROR: CydiaSubstrate.framework (ElleKit) not found"
             exit 1
           fi
           cp -R "$SUBSTRATE_DIR" dist/mod-stage/Frameworks/CydiaSubstrate.framework
