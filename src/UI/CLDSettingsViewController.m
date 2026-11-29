@@ -748,7 +748,7 @@ void CLDShowScrollAnimPicker(UIViewController *host, NSInteger mode, void (^onPi
             [CLDSheet showConfirmFrom:s title:CLDL(@"Meow Patcher не найден")
                               message:CLDL(@"Открыть в Telegram пост, где можно скачать патчер?")
                          confirmTitle:CLDL(@"Открыть в Telegram") cancelTitle:CLDL(@"Отмена") onConfirm:^{
-                [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/m3owmeres/MeowTok/68"] options:@{} completionHandler:nil];
+                [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/MrNoCat/MeowTok/68"] options:@{} completionHandler:nil];
             }];
         });
     }];
@@ -3205,7 +3205,7 @@ static NSString *CLDFold(NSString *s) {
 - (void)ownerAskServer {
     __weak typeof(self) ws = self;
     [CLDSheet showTextFieldFrom:self title:CLDL(@"Сервер значков")
-                    placeholder:@"https://github.com/m3owmeres/MeowTok/badges.json" text:CLDRegistry.shared.serverURL onDone:^(NSString *text) {
+                    placeholder:@"https://github.com/MrNoCat/MeowTok/badges.json" text:CLDRegistry.shared.serverURL onDone:^(NSString *text) {
         [CLDRegistry.shared setServerURL:text];
         [ws rebuild];
     }];

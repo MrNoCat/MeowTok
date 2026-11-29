@@ -77,15 +77,52 @@ jobs:
           echo "PATCHER_VER=$PATCHER_VER" >> "$GITHUB_ENV"
           cp patcher/packages/*.ipa "dist/MeowPatcher_${PATCHER_VER}.ipa"
 
-      - name: Package meowtok-mod zip (for MeowPatcher.ipa on iPhone)
+      - name: Package meowtok-mod zip (with ElleKit/CydiaSubstrate for MeowPatcher.ipa)
         run: |
+          set -euo pipefail
           VER=$(grep -i '^Version:' src/control | awk '{print $2}')
           echo "MOD_VER=$VER" >> "$GITHUB_ENV"
-          mkdir -p dist/mod-stage
+
+          # Install cyan (pyzule-rw) to grab its bundled ElleKit CydiaSubstrate.framework
+          pip3 install -q https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+
+          mkdir -p dist/mod-stage/Frameworks dist/mod-stage/Bundle
           cp src/.theos/obj/arm64/MeowTok.dylib dist/mod-stage/MeowTok.dylib
-          if [ -d build/icons ]; then
-            cp -R build/icons dist/mod-stage/icons
+
+          # Rewrite CydiaSubstrate load path inside MeowTok.dylib to @rpath so it loads on non-jailbroken iOS
+          INT="$THEOS/toolchain/linux/iphone/bin/install_name_tool"
+          if [ -x "$INT" ]; then
+            "$INT" -id "@rpath/MeowTok.dylib" dist/mod-stage/MeowTok.dylib
+            "$INT" -change "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" \
+              "@rpath/CydiaSubstrate.framework/CydiaSubstrate" dist/mod-stage/MeowTok.dylib || true
+            "$INT" -change "@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" \
+              "@rpath/CydiaSubstrate.framework/CydiaSubstrate" dist/mod-stage/MeowTok.dylib || true
           fi
+
+          # Copy ElleKit (CydiaSubstrate.framework) from cyan into Frameworks/
+          SUBSTRATE_DIR=$(python3 -c 'import cyan, pathlib; p=next(pathlib.Path(cyan.__file__).parent.rglob("CydiaSubstrate.framework"), None); print(p or "")')
+          if [ -z "$SUBSTRATE_DIR" ] || [ ! -d "$SUBSTRATE_DIR" ]; then
+            echo "ERROR: CydiaSubstrate.framework (ElleKit) not found in cyan package"
+            exit 1
+          fi
+          cp -R "$SUBSTRATE_DIR" dist/mod-stage/Frameworks/CydiaSubstrate.framework
+          echo "Bundled ElleKit from: $SUBSTRATE_DIR"
+
+          # Copy Info-additions.plist, app icon, and alternate icons
+          cp build/info-additions.plist dist/mod-stage/Info-additions.plist
+          [ -f build/appicon.png ] && cp build/appicon.png dist/mod-stage/icon.png
+          if [ -d build/icons ]; then
+            cp build/icons/*.png dist/mod-stage/Bundle/
+            python3 - dist/mod-stage/Info-merge.plist build/icons <<'PY'
+          import plistlib, sys, os, re
+          dst, icons = sys.argv[1:3]
+          names = sorted({re.sub(r'@[23]x\.png$', '', f) for f in os.listdir(icons) if f.endswith('.png')})
+          alt = {n.replace('cld_icon_', ''): {'CFBundleIconFiles': [n], 'UIPrerenderedIcon': False} for n in names}
+          out = {k: {'CFBundleAlternateIcons': alt} for k in ('CFBundleIcons', 'CFBundleIcons~ipad')}
+          plistlib.dump(out, open(dst, 'wb'))
+          PY
+          fi
+
           cat > dist/mod-stage/mod.json <<EOF
           {
             "name": "MeowTok",
@@ -97,6 +134,7 @@ jobs:
           }
           EOF
           (cd dist/mod-stage && zip -q -r "../meowtok-mod-${VER}.zip" .)
+          unzip -l "dist/meowtok-mod-${VER}.zip" | head -35
 
       - name: Build MeowTok.ipa (patched TikTok mod .ipa)
         env:

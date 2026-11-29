@@ -16,7 +16,7 @@ void CLDSocialRefresh(void);
 NSString * const CLDOwnerUsername = @"m3owmeres";
 // Default server: the Cloudflare Worker from server/badges-worker (GET = list, PUT with Bearer token = publish).
 // Empty → local only until a URL is set in the admin panel («Сервер значков»).
-NSString * const CLDBadgesFeedURL = @"https://github.com/m3owmeres/MeowTok/badges.json";   // 0.91: own server (was meowtok-badges…workers.dev)
+NSString * const CLDBadgesFeedURL = @"https://github.com/MrNoCat/MeowTok/badges.json";   // 0.91: own server (was meowtok-badges…workers.dev)
 static NSString * const kServerURL = @"badges.serverURL";
 
 static NSString * const kSuite     = @"com.claudetok.ios.settings";   // kept: existing installs' data

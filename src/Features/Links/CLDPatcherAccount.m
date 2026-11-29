@@ -6,12 +6,12 @@
 //
 // Login: Meow Patcher opens meowtok://patcher-login?code=<16 a-z0-9>. The mod asks «Войти в Meow Patcher как @handle?»; on
 // «Войти» it sends the logged-in account (uid, @handle, nickname, a small avatar) with the code to
-// POST https://github.com/m3owmeres/MeowTok/account/login/confirm and opens meowpatcher://login?code=…; on «Отмена» it tells the server
+// POST https://github.com/MrNoCat/MeowTok/account/login/confirm and opens meowpatcher://login?code=…; on «Отмена» it tells the server
 // (POST /account/login/cancel) and opens meowpatcher://login?code=…&cancel=1. Not logged in to TikTok: it says so and
 // sends Meow Patcher back the same way, cancelled.
 // Profile: once an account has logged in, the mod sends its current @handle, nickname and avatar at launch
 // (POST /account/refresh); a 404 means it never logged in (or the account is gone): it stops until the next login.
-// Telegram: GET https://github.com/m3owmeres/MeowTok/tg.json → {uid: tg username} of everyone who linked and did not hide it (kept 60 s);
+// Telegram: GET https://github.com/MrNoCat/MeowTok/tg.json → {uid: tg username} of everyone who linked and did not hide it (kept 60 s);
 // the profile of such an account gets a Telegram capsule (CLDRecPlaque.x). «Кнопка Telegram в профиле» in the mod's
 // menu sends POST /account/tg/visibility {uid, hidden}.
 // Trust is the one of me.json: the server believes the uid the mod sends.
@@ -24,7 +24,7 @@
 #import "CLDDownloadHUD.h"
 NSString *CLDVerifyToken(NSString *uid);   // CLDVerify.x (2.1.40)
 
-static NSString * const kAccountBase = @"https://github.com/m3owmeres/MeowTok";
+static NSString * const kAccountBase = @"https://github.com/MrNoCat/MeowTok";
 
 static UIViewController *CLDAccTop(void) {
     UIWindow *w = nil;
