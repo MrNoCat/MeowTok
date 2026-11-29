@@ -94,14 +94,14 @@ static void CLDScrollApply(UIScrollView *tv) {
     // feed to the page with an animation of its own, which never calls -setContentOffset: on the way — the pages stood
     // still there and jumped flat at the end, and the stack (most of it happens in that glide) was not seen at all. The
     // offset is read from what is on screen now (the layer's presentation), every frame while the feed moves.
-    CALayer *shown = tv.layer.presentationLayer;
+    CALayer *shown = tv.isDragging ? nil : tv.layer.presentationLayer;
     CGFloat y = shown ? shown.bounds.origin.y : tv.contentOffset.y;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (UIView *cell in CLDPages(tv)) {
         if (mode == 0 || NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { CLDFlat(cell); continue; }
         CGFloat p = (cell.frame.origin.y - y) / H;
-        if (fabs(p) < 0.001 || fabs(p) >= 1) { CLDFlat(cell); continue; }
+        if (fabs(p) < 0.003 || fabs(p) >= 1) { CLDFlat(cell); continue; }
         if (mode == 1) {
             // Stack: the page above (p < 0) is the one being covered — held in place, sinking and dimming.
             if (p < 0) {
@@ -153,6 +153,13 @@ static CFTimeInterval gScrollUntil;
 @end
 static void CLDScrollKick(UIScrollView *tv) {
     if (CLDScrollMode() == 0) return;
+    UIScrollView *prev = gScrollTV;
+    if (prev && prev != tv) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (UIView *c in CLDPages(prev)) CLDFlat(c);
+        [CATransaction commit];
+    }
     gScrollTV = tv;
     gScrollUntil = CACurrentMediaTime() + 0.7;
     if (gScrollLink) return;

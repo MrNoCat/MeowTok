@@ -129,6 +129,34 @@ static void CLDFXPop(CALayer *l) {
 }
 
 static const void *kFXPressedKey = &kFXPressedKey;   // on a control: our press-in is on it
+
+static BOOL CLDFXInDraggingScroll(UIView *v) {
+    for (UIView *p = v.superview; p; p = p.superview) {
+        if ([p isKindOfClass:UIScrollView.class]) {
+            UIScrollView *sv = (UIScrollView *)p;
+            if (sv.isDragging || sv.isDecelerating) return YES;
+        }
+    }
+    return NO;
+}
+
+static void CLDFXCancel(UIControl *c) {
+    if (!objc_getAssociatedObject(c, kFXPressedKey)) return;
+    objc_setAssociatedObject(c, kFXPressedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CALayer *l = c.layer;
+    BOOL wasIn = [l animationForKey:@"cld.fx.in"] != nil;
+    [l removeAnimationForKey:@"cld.fx.in"];
+    if (!wasIn) return;
+    // Gentle settle without the 0.52s oscillating jelly wobble when a swipe cancels the touch.
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    a.additive = YES;
+    a.fromValue = @(-CLDFXDepth() * 0.6);
+    a.toValue = @0;
+    a.duration = 0.12;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [l addAnimation:a forKey:@"cld.fx.out"];
+}
+
 static void CLDFXDown(UIControl *c) {
     if (!gPress || objc_getAssociatedObject(c, kFXPressedKey) || !CLDFXEligible(c)) return;
     objc_setAssociatedObject(c, kFXPressedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -145,7 +173,7 @@ static void CLDFXUp(UIControl *c) {
 %hook UIControl
 // 2.1.6 (owner: «желейные анимации не работают»): TikTok's own buttons (TUXButton and others) keep their highlight to
 // themselves and never reach UIControl's -setHighlighted:. The touches themselves are watched too, and whichever comes
-// first presses the button in; the release (or a cancelled touch) lets the jelly go.
+// first presses the button in; release fires the jelly, while a swipe-cancelled touch settles cleanly without wobble.
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     %orig;
     @try { CLDFXDown((UIControl *)self); } @catch (__unused NSException *e) {}
@@ -156,7 +184,7 @@ static void CLDFXUp(UIControl *c) {
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     %orig;
-    @try { CLDFXUp((UIControl *)self); } @catch (__unused NSException *e) {}
+    @try { CLDFXCancel((UIControl *)self); } @catch (__unused NSException *e) {}
 }
 - (void)setHighlighted:(BOOL)highlighted {
     BOOL was = self.highlighted;
@@ -164,7 +192,9 @@ static void CLDFXUp(UIControl *c) {
     if (was == highlighted || !gPress) return;
     @try {
         UIControl *c = (UIControl *)self;
-        if (highlighted) CLDFXDown(c); else CLDFXUp(c);
+        if (highlighted) CLDFXDown(c);
+        else if (CLDFXInDraggingScroll(c)) CLDFXCancel(c);
+        else CLDFXUp(c);
     } @catch (__unused NSException *e) {}
 }
 - (void)setSelected:(BOOL)selected {

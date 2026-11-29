@@ -208,7 +208,10 @@ static void CLDBioPlate(id comp, UIView *header) {
             break;
         }
     }
-    plate.frame = f;
+    if (fabs(plate.frame.origin.x - f.origin.x) >= 0.5 || fabs(plate.frame.origin.y - f.origin.y) >= 0.5
+        || fabs(plate.frame.size.width - f.size.width) >= 0.5 || fabs(plate.frame.size.height - f.size.height) >= 0.5) {
+        plate.frame = f;
+    }
     plate.layer.cornerRadius = 24;
     // A Material 3 surface: a little lighter than the page (darker in the light theme), a breath of the accent.
     UIColor *acc = CLDTheme.shared.accentBright;
@@ -314,6 +317,16 @@ static void CLDGridGuard(UIViewController *vc) {
     NSMutableDictionary *st = objc_getAssociatedObject(sv, kGridFixKey);
     if ([st[@"off"] boolValue]) return;
     if (sv.isDragging || sv.isDecelerating || sv.isTracking) return;
+    // Never mutate grid inset/offset while an ancestor scroll view (e.g. Profile horizontal Reposts <-> Videos pager
+    // or outer Profile scroll view) is being dragged/decelerated, or while the tab is horizontally mid-swipe!
+    for (UIView *p = sv.superview; p; p = p.superview) {
+        if ([p isKindOfClass:UIScrollView.class]) {
+            UIScrollView *psv = (UIScrollView *)p;
+            if (psv.isDragging || psv.isDecelerating || psv.isTracking) return;
+        }
+    }
+    CGRect svOnWin = [sv convertRect:sv.bounds toView:win];
+    if (fabs(svOnWin.origin.x) > 2.0) return;
     CGFloat top = -sv.adjustedContentInset.top;
     if (fabs(sv.contentOffset.y - top) > 1) return;   // only at rest at the top: then the header is in its own place
     CGFloat headerBottom = CGRectGetMaxY([container convertRect:container.bounds toView:nil]);
