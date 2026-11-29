@@ -560,10 +560,20 @@ final class PatcherModel: ObservableObject {
         do {
             switch Self.sniff(url) ?? expected {
             case .tiktok:
-                // 1.2.0 (owner: «убери возможность ставить свой файл оригинального TikTok; только тот, что
-                // скачивается с моих серверов»): an .ipa shared to the patcher is not taken any more.
+                let fm = FileManager.default
+                try fm.createDirectory(at: Self.inputDir, withIntermediateDirectories: true)
+                if fm.fileExists(atPath: Self.tiktokURL.path) {
+                    try fm.removeItem(at: Self.tiktokURL)
+                }
+                try fm.copyItem(at: url, to: Self.tiktokURL)
+                let size = (try? fm.attributesOfItem(atPath: Self.tiktokURL.path)[.size] as? Int64) ?? 0
+                let info = IPAInfo.read(Self.tiktokURL, fileName: url.lastPathComponent)
+                let file = TikTokFile(name: url.lastPathComponent, size: size, version: info.version, bundleID: info.bundleID)
+                tiktok = file
+                UserDefaults.standard.set(try? JSONEncoder().encode(file), forKey: "tiktokFile")
+                UserDefaults.standard.removeObject(forKey: "tiktokServer")
                 openTab = .patch
-                throw PatchError.failed(T("Свой IPA TikTok больше не нужен: патчер сам скачивает нужный TikTok с сервера."))
+                Haptics.success()
             case .p12:
                 pendingP12 = PickedFile(name: url.lastPathComponent, data: try Data(contentsOf: url))
                 openTab = .signing

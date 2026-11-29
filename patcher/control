@@ -1,6 +1,6 @@
 Package: com.m3owmeres.meowpatcher
 Name: Meow Patcher
-Version: 1.0.2
+Version: 1.0.3
 Architecture: iphoneos-arm
 Description: Installs and updates the MeowTok mod by m3owmeres into TikTok on iPhone (uses SkyTok code — © @nebeesny).
 Author: m3owmeres
