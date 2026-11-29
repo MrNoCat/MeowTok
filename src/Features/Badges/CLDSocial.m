@@ -260,15 +260,10 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
     NSString *uid = [CLDRegistry.shared currentUID];
     if (!uid) { if (done) done(NO, @"not logged in"); return; }
     gNeedsVerify = NO;
-    if (!CLDVerifyToken(uid) && CLDVerifyAvailable()) {   // 2.1.40: not verified on this phone: the menu asks for it first
-        gNeedsVerify = YES;
-        if (done) done(NO, CLDL(@"Сначала подтверди аккаунт."));
-        return;
-    }
     NSMutableDictionary *body = [fields mutableCopy];
     body[@"secret"] = CLDSecretFor(uid);
     // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
-    NSString *admin = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *admin = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"];
     if (![admin isKindOfClass:NSString.class]) admin = nil;
     // 0.84 (owner: «меняешь цвет ника — надпись «Стандартный» меняется только после перезахода в меню»):
     // what the server accepted is known here at once; the menu redraws on CLDSocialChanged.

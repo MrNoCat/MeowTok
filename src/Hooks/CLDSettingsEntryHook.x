@@ -329,7 +329,8 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     %orig;
-    if (!previous || previous.userInterfaceStyle == self.traitCollection.userInterfaceStyle) return;
+    UIViewController *vc = (UIViewController *)self;
+    if (!previous || previous.userInterfaceStyle == vc.traitCollection.userInterfaceStyle) return;
     @try {
         UICollectionView *cv = [self collectionView];
         if (![cv isKindOfClass:UICollectionView.class]) return;

@@ -315,8 +315,9 @@ static void CLDChatLookPass(UIViewController *vc) {
 %hook AWEIMMessageListViewController
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     %orig;
-    if (!CLDChatLookOn() || !previous || previous.userInterfaceStyle == self.traitCollection.userInterfaceStyle) return;
-    __weak UIViewController *wvc = (UIViewController *)self;
+    UIViewController *vc = (UIViewController *)self;
+    if (!CLDChatLookOn() || !previous || previous.userInterfaceStyle == vc.traitCollection.userInterfaceStyle) return;
+    __weak UIViewController *wvc = vc;
     dispatch_async(dispatch_get_main_queue(), ^{ if (wvc) CLDChatLookApply(CLDChatScreen(wvc)); });
 }
 - (void)viewDidLayoutSubviews {
