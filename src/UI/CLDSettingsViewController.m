@@ -3186,7 +3186,7 @@ static NSString *CLDFold(NSString *s) {
 - (void)ownerAskServer {
     __weak typeof(self) ws = self;
     [CLDSheet showTextFieldFrom:self title:CLDL(@"Сервер значков")
-                    placeholder:@"https://github.com/MrNoCat/MeowTok/badges.json" text:CLDRegistry.shared.serverURL onDone:^(NSString *text) {
+                    placeholder:@"https://meowtok-badges.egorillarionov69.workers.dev/badges.json" text:CLDRegistry.shared.serverURL onDone:^(NSString *text) {
         [CLDRegistry.shared setServerURL:text];
         [ws rebuild];
     }];

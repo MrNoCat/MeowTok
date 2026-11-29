@@ -1,4 +1,4 @@
-// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
+// MeowTok — © 2025-2026 @m3owmeres («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @m3owmeres if you reuse this code.
 // Account verification by a comment (2.1.40, owner: «верификация аккаунта: сервер генерирует случайный код, ты вставляешь
 // его в публичное место, где сервер может его прочитать; сделай, что код приходит комментарием под видео автора; после
 // успешной верификации комментарий сам удаляется»).
@@ -10,7 +10,7 @@
 //
 // A code alone sits where anybody can read it, so it comes with a secret («holder») that never goes in a comment: only
 // the phone that asked for the code can spend it. The server answers a spent code with a token (kept on the phone, sent
-// with every change as x-skytok-verify); the comment can then go (the mod deletes it, the server returns its id).
+// with every change as x-meowtok-verify); the comment can then go (the mod deletes it, the server returns its id).
 //
 //   GET    /verify.json                 public: {enforce, aweme, link, author} — the video to comment under
 //   PUT    /verify.json                 admins: {enforce: bool} — whether changes need a token at all (off: anything goes,
@@ -18,7 +18,7 @@
 //                                       turns it on)
 //   POST   /verify/<uid>                {holder?, fresh?} → {code, holder, until, aweme, link, author}
 //   POST   /verify/<uid>/check          {holder, aweme?} → {token, cid, aweme} once the comment is there
-//   GET    /verify/<uid>                x-skytok-verify: token → {verified}
+//   GET    /verify/<uid>                x-meowtok-verify: token → {verified}
 //   DELETE /verify/<uid>                admins: the account's tokens and codes go
 //
 // TikTok is read the way any visitor reads it (its public comment list and video page), from this server, at most
@@ -31,8 +31,8 @@ const VIDEOS = ["7712247526111317270", "7711112281345543446", "77106788327469744
   "7708852990991453462", "7708323326476782870", "7707294608442526998", "7706118036377341206",
   "7704749705783168278", "7704718717166325014", "7704361408892472598", "7703566683591462166"];
 const LINK = "https://vm.tiktok.com/ZN8HeL5M2/";
-const AUTHOR_ID = "7555802330240336918";        // @nebeesny: any of this account's videos will do
-const AUTHOR_NAME = "nebeesny";
+const AUTHOR_ID = "7555802330240336918";        // @m3owmeres: any of this account's videos will do
+const AUTHOR_NAME = "m3owmeres";
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
 const CODE_LIVES = 30 * 60;        // s: a code is good this long (the one before it as long again after a fresh one)
@@ -59,7 +59,7 @@ async function sha256(text) {
 const ALPHA = "abcdefghjkmnpqrstuvwxyz23456789";
 function newCode() {
   const b = random(7);
-  return "skytok-" + [...b].map((x) => ALPHA[x % ALPHA.length]).join("");
+  return "meowtok-" + [...b].map((x) => ALPHA[x % ALPHA.length]).join("");
 }
 
 async function readJSON(env, key, fallback) {
@@ -136,7 +136,7 @@ export async function enforced(env) { return !!(await settings(env)).enforce; }
 
 // Whether this request carries a live token for the account.
 export async function verifiedRequest(request, env, uid) {
-  const token = (request.headers.get("x-skytok-verify") || "").trim();
+  const token = (request.headers.get("x-meowtok-verify") || "").trim();
   if (!/^[0-9a-f]{64}$/.test(token)) return false;
   const vt = await readJSON(env, "vt:" + uid, null);
   if (!vt || !Array.isArray(vt.tokens)) return false;

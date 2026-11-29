@@ -751,7 +751,7 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     __weak typeof(self) ws = self;
     CLDRegistry *r = CLDRegistry.shared;
     if (row == 0) {
-        [CLDSheet showTextFieldFrom:self title:CLDL(@"Сервер значков") placeholder:@"https://github.com/MrNoCat/MeowTok/badges.json" text:r.serverURL onDone:^(NSString *text) {
+        [CLDSheet showTextFieldFrom:self title:CLDL(@"Сервер значков") placeholder:@"https://meowtok-badges.egorillarionov69.workers.dev/badges.json" text:r.serverURL onDone:^(NSString *text) {
             [CLDRegistry.shared setServerURL:text];
             [ws reload];
         }];

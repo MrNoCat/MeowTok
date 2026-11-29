@@ -14,8 +14,8 @@ void CLDSocialRefresh(void);
 #import <objc/message.h>
 
 NSString * const CLDOwnerUsername = @"m3owmeres";
-// Empty by default → clean personal local admin & badges store until a custom server URL is set.
-NSString * const CLDBadgesFeedURL = @"";
+// Live MeowTok badges server (Cloudflare Worker + KV).
+NSString * const CLDBadgesFeedURL = @"https://meowtok-badges.egorillarionov69.workers.dev/badges.json";
 static NSString * const kServerURL = @"badges.serverURL";
 
 static NSString * const kSuite     = @"com.m3owmeres.meowtok.badges";   // isolated clean store for MeowTok (no legacy SkyTok data)

@@ -1,6 +1,6 @@
-// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
-// skytok badges backend: JSON documents in Workers KV.
-//   GET  /badges.json   public, the list every skytok install downloads at launch
+// MeowTok — © 2025-2026 @m3owmeres («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @m3owmeres if you reuse this code.
+// meowtok badges backend: JSON documents in Workers KV.
+//   GET  /badges.json   public, the list every meowtok install downloads at launch
 //   PUT  /badges.json   replaces it; needs "Authorization: Bearer <token>", token ∈ secret WRITE_TOKENS
 //   GET  /me.json       public: what each user set for themselves (0.45, owner's list 0.42)
 //                       {uid: {color:"#RRGGBB"|null, grad:bool, order:[bid…], custom:{cid:{title,desc,img}}}}
@@ -38,7 +38,7 @@ const JSON_HEADERS = {
   "cache-control": "no-store",
   "access-control-allow-origin": "*",
 };
-const RESERVED = ["owner", "developer", "создатель", "разработчик", "supporter", "old", "олд", "bughunter", "skytok", "admin", "админ", "verified", "рекомендуемый", "manager", "менеджер", "фишка-дел", "помощь в разработке", "helper", "тестер", "tester", "друг", "friend", "сладость", "sweet"];
+const RESERVED = ["owner", "developer", "создатель", "разработчик", "supporter", "old", "олд", "bughunter", "meowtok", "admin", "админ", "verified", "рекомендуемый", "manager", "менеджер", "фишка-дел", "помощь в разработке", "helper", "тестер", "tester", "друг", "friend", "сладость", "sweet"];
 
 // 2.1.8: names compared by their «skeleton»: compatibility form, no invisible / formatting characters, lower case,
 // Cyrillic and Greek look-alikes as their Latin twins, only letters and digits.
@@ -273,7 +273,7 @@ export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (request.method === "OPTIONS") {
-      return new Response(null, { headers: { ...JSON_HEADERS, "access-control-allow-methods": "GET, PUT, POST, DELETE", "access-control-allow-headers": "authorization, content-type, x-skytok-verify" } });
+      return new Response(null, { headers: { ...JSON_HEADERS, "access-control-allow-methods": "GET, PUT, POST, DELETE", "access-control-allow-headers": "authorization, content-type, x-meowtok-verify" } });
     }
     const img = pathname.match(IMG_RE);
     if (img) return request.method === "GET" ? image(request, env, img[1]) : serialized(() => image(request, env, img[1]));
