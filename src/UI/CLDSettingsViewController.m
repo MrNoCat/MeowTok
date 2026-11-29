@@ -82,6 +82,10 @@ void CLDSponsorRefreshLearned(void (^done)(BOOL ok));
 void CLDSponsorSubmitManual(double start, double end, NSString *category, void (^done)(BOOL ok, NSString *msg));
 BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases);   // CLDSponsorSpeech.m (RU/UK/EN)
 NSString *CLDSponsorName(NSString *sid);
+id CLDMusicModelFromAweme(id aweme);                           // CLDMusicSave.x (Yandex Music & Spotify)
+NSString *CLDMusicDisplayTitleFromAweme(id aweme);
+void CLDMusicOpenInYandex(id musicModel, NSArray *externalModels, NSString *fallbackQuery, void (^done)(void));
+void CLDMusicOpenInSpotify(id musicModel, NSArray *externalModels, NSString *fallbackQuery, void (^done)(void));
 void CLDShowFlagsEditor(UIViewController *from);      // CLDFlagsEditor.m (2.1.4)
 BOOL CLDSafariExtensionInstalled(void);               // CLDSafariLinks.x (2.1.8)
 NSString *CLDSocialTransferCode(void);                // CLDSocial.m (2.1.8)
@@ -2409,12 +2413,21 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         NSString *markSub = ms >= 0
             ? CLDL(@"сохранит отрезок и отправит в облако")
             : CLDL(@"2 касания как в YouTube SponsorBlock");
+        NSString *trackTitle = CLDMusicDisplayTitleFromAweme(aweme);
+        id musicModel = CLDMusicModelFromAweme(aweme);
+        NSString *musicSub = trackTitle.length ? trackTitle : CLDL(@"открыть трек из видео");
         [self addSection:CLDL(@"Это видео") rows:@[
             [self linkRow:@"film" title:CLDL(@"Скачать видео") subtitle:CLDL(@"без водяного знака") tap:^{
                 [ws dismissViewControllerAnimated:YES completion:^{ [CLDDownloader.shared downloadVideoFromAweme:aweme]; }];
             }],
             [self linkRow:@"music.note" title:CLDL(@"Скачать аудио") subtitle:CLDL(@"звук из видео") tap:^{
                 [ws dismissViewControllerAnimated:YES completion:^{ [CLDDownloader.shared downloadAudioFromAweme:aweme]; }];
+            }],
+            [self linkRow:@"music.note.list" title:CLDL(@"Сохранить в Яндекс Музыке") subtitle:musicSub tap:^{
+                [ws dismissViewControllerAnimated:YES completion:^{ CLDMusicOpenInYandex(musicModel, nil, trackTitle, nil); }];
+            }],
+            [self linkRow:@"waveform" title:CLDL(@"Сохранить в Spotify") subtitle:musicSub tap:^{
+                [ws dismissViewControllerAnimated:YES completion:^{ CLDMusicOpenInSpotify(musicModel, nil, trackTitle, nil); }];
             }],
             [self linkRow:(ms >= 0 ? @"flag.checkered" : @"flag.fill") title:markTitle subtitle:markSub tap:^{
                 [ws tapLiveSponsorMarker];

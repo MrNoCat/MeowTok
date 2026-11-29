@@ -143,6 +143,29 @@ static BOOL CLDInChatList(UIView *v) {
     return NO;
 }
 
+static BOOL CLDViewHasText(UIView *root, UIView *skip, int depth) {
+    if (!root || root == skip || root.hidden || root.alpha < 0.05 || depth > 5) return NO;
+    if ([root isKindOfClass:UILabel.class]) {
+        UILabel *lb = (UILabel *)root;
+        if (lb.text.length > 0 || lb.attributedText.length > 0) return YES;
+    } else if ([root isKindOfClass:UITextView.class]) {
+        UITextView *tv = (UITextView *)root;
+        if (tv.text.length > 0 || tv.attributedText.length > 0) return YES;
+    } else {
+        NSString *cn = NSStringFromClass(root.class);
+        if ([cn containsString:@"Label"] || [cn containsString:@"Text"]) {
+            id txt = CLDSafeKV(root, @"text");
+            if ([txt isKindOfClass:NSString.class] && [(NSString *)txt length] > 0) return YES;
+            id at = CLDSafeKV(root, @"attributedText");
+            if ([at isKindOfClass:NSAttributedString.class] && [(NSAttributedString *)at length] > 0) return YES;
+        }
+    }
+    for (UIView *c in root.subviews) {
+        if (CLDViewHasText(c, skip, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 %hook AWEIMMessageBaseCellView
 - (void)layoutSubviews {
     %orig;
@@ -180,6 +203,8 @@ static BOOL CLDInChatList(UIView *v) {
         if (CGRectIsNull(bubble)) bubble = CLDBubbleIn(me, l, hasSide, mineHint);
         if (CGRectIsNull(bubble)) bubble = CLDContentIn(me, l);
 
+        BOOL hasText = bv ? CLDViewHasText(bv, l, 0) : CLDViewHasText(me, l, 0);
+
         // Track bubble foot and any under-cell status («Просмотрено» / reactions).
         CGFloat bubbleMaxY = CGRectIsNull(bubble) ? H - kTimeLine : CGRectGetMaxY(bubble);
         CGFloat foot = bubbleMaxY;
@@ -202,9 +227,14 @@ static BOOL CLDInChatList(UIView *v) {
                     CGRect f = [v convertRect:v.bounds toView:me];
                     if (f.size.height >= H - kTimeLine - 1) { [next addObjectsFromArray:v.subviews]; continue; }
                     if (f.size.height < 6 || f.size.width < 6) continue;
-                    if (CGRectGetMinY(f) >= bubbleMaxY - 2 && CGRectGetMaxY(f) <= H - 1) {
+                    // Only count visible content below the bubble (skip invisible layout wrappers).
+                    BOOL visibleContent = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UIButton.class]
+                        || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.05);
+                    if (visibleContent && CGRectGetMinY(f) >= bubbleMaxY - 2 && CGRectGetMaxY(f) <= H - 1) {
                         foot = MAX(foot, CGRectGetMaxY(f));
                         if (CGRectIsNull(statusRect) && [v isKindOfClass:UILabel.class] && f.size.height <= 24) statusRect = f;
+                    } else if (v.subviews.count) {
+                        [next addObjectsFromArray:v.subviews];
                     }
                 }
                 level = next;
@@ -212,53 +242,69 @@ static BOOL CLDInChatList(UIView *v) {
         }
 
         BOOL mine = CLDSentByMe(msg, me, bubble);
-        l.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular];
+        UIColor *mutedCol = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
+        l.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightRegular];
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
 
-        // Case 1: Clean vertical room below bubble + status/reactions -> plain muted timestamp below.
-        if (foot + 4 + ts.height <= H - 1) {
+        // Tier 1: Clean vertical room below bubble + status/reactions -> plain muted timestamp below (never overlaps bubble).
+        if (foot + 2 + ts.height <= H + 1) {
             l.backgroundColor = UIColor.clearColor;
             l.layer.cornerRadius = 0;
-            l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
-            l.alpha = 0.65;
+            l.textColor = mutedCol;
+            l.alpha = 0.62;
             CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : (mine ? CGRectGetMaxX(bubble) - ts.width - 2 : CGRectGetMinX(bubble) + 2);
-            CGFloat y = foot + 4;
+            CGFloat y = foot + 2;
             CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
             if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
         }
-        // Case 2: «Просмотрено» sits at the bottom with horizontal space beside it -> align cleanly on the same line.
-        else if (!CGRectIsNull(statusRect) && statusRect.origin.x > ts.width + 18) {
+        // Tier 2: «Просмотрено» sits at the bottom with horizontal space beside it -> align cleanly on the same line.
+        else if (!CGRectIsNull(statusRect) && statusRect.origin.x > ts.width + 14) {
             l.backgroundColor = UIColor.clearColor;
             l.layer.cornerRadius = 0;
-            l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
-            l.alpha = 0.65;
-            CGFloat x = statusRect.origin.x - ts.width - 8;
+            l.textColor = mutedCol;
+            l.alpha = 0.62;
+            CGFloat x = statusRect.origin.x - ts.width - 6;
             CGFloat y = CGRectGetMidY(statusRect) - ts.height / 2.0;
             CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
             if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
         }
-        // Case 3: Media / sticker / video reaches the bottom of the cell -> Telegram-style translucent pill in bottom-right corner
-        // (avoids colliding with bottom-left video author text or sticker artwork).
-        else if (!CGRectIsNull(bubble) && bubble.size.width >= ts.width + 20 && bubble.size.height >= 40) {
-            l.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
-            CGSize pts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
-            CGFloat bw = pts.width + 10, bh = pts.height + 4;
-            l.backgroundColor = [UIColor colorWithWhite:0 alpha:0.58];
-            l.layer.cornerRadius = bh / 2.0;
-            l.textColor = UIColor.whiteColor;
-            l.alpha = 0.95;
-            CGFloat x = CGRectGetMaxX(bubble) - bw - 6;
-            CGFloat y = CGRectGetMaxY(bubble) - bh - 6;
-            CGRect f = CGRectMake(MAX(4, MIN(W - bw - 4, x)), MAX(2, round(y)), bw, bh);
-            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
-        } else {
+        // Tier 3: Immediately OUTSIDE beside the bubble's bottom edge -> NEVER covers message text or custom bubble themes!
+        else if (!CGRectIsNull(bubble) && ((mine && CGRectGetMinX(bubble) >= ts.width + 10) || (!mine && W - CGRectGetMaxX(bubble) >= ts.width + 10))) {
             l.backgroundColor = UIColor.clearColor;
             l.layer.cornerRadius = 0;
-            l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
-            l.alpha = 0.65;
-            CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : (mine ? CGRectGetMaxX(bubble) - ts.width - 2 : CGRectGetMinX(bubble) + 2);
-            CGFloat y = MAX(2, H - ts.height - 2);
-            CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
+            l.textColor = mutedCol;
+            l.alpha = 0.62;
+            CGFloat x = mine ? (CGRectGetMinX(bubble) - ts.width - 6) : (CGRectGetMaxX(bubble) + 6);
+            CGFloat y = MIN(H - ts.height - 2, CGRectGetMaxY(bubble) - ts.height - 2);
+            CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), MAX(2, round(y)), ts.width, ts.height);
+            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        }
+        // Tier 4a: Full-width pure media (photo/video with NO text inside) -> tiny discreet corner pill.
+        else if (!hasText && !CGRectIsNull(bubble) && bubble.size.width >= ts.width + 20 && bubble.size.height >= 44) {
+            l.font = [UIFont monospacedDigitSystemFontOfSize:9.5 weight:UIFontWeightMedium];
+            CGSize pts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
+            CGFloat bw = pts.width + 8, bh = pts.height + 3;
+            l.backgroundColor = [UIColor colorWithWhite:0 alpha:0.52];
+            l.layer.cornerRadius = bh / 2.0;
+            l.textColor = UIColor.whiteColor;
+            l.alpha = 0.92;
+            CGFloat x = CGRectGetMaxX(bubble) - bw - 5;
+            CGFloat y = CGRectGetMaxY(bubble) - bh - 5;
+            CGRect f = CGRectMake(MAX(4, MIN(W - bw - 4, x)), MAX(2, round(y)), bw, bh);
+            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        }
+        // Tier 4b: Full-width text bubble -> place compactly right below bubble edge (NEVER overlap message text!).
+        else {
+            l.font = [UIFont monospacedDigitSystemFontOfSize:9.5 weight:UIFontWeightRegular];
+            CGSize pts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
+            l.backgroundColor = UIColor.clearColor;
+            l.layer.cornerRadius = 0;
+            l.textColor = mutedCol;
+            l.alpha = 0.62;
+            me.clipsToBounds = NO;
+            CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - pts.width : 16) : (mine ? CGRectGetMaxX(bubble) - pts.width - 2 : CGRectGetMinX(bubble) + 2);
+            CGFloat y = CGRectIsNull(bubble) ? MAX(2, H - pts.height - 1) : (CGRectGetMaxY(bubble) + 1);
+            CGRect f = CGRectMake(MAX(4, MIN(W - pts.width - 4, x)), round(y), pts.width, pts.height);
             if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
         }
         if (me.subviews.lastObject != l) [me bringSubviewToFront:l];

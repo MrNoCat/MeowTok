@@ -65,6 +65,7 @@ MeowTok_FILES = Tweak.x \
                   Features/Video/CLDSponsorDB.m \
                   Features/Video/CLDSponsorAudio.m \
                   Features/Video/CLDSponsorSpeech.m \
+                  Features/Video/CLDMusicSave.x \
                   UI/CLDFlagsEditor.m \
                   Features/Inbox/CLDChatLook.x Features/Inbox/CLDChatFolders.x \
                   Features/Video/CLDAmbient.x \
