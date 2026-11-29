@@ -1585,9 +1585,21 @@ static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
     dots.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws chooseAccentRow:i]; }); };
     return [self tilesRow:@"paintpalette" title:CLDL(@"Акцент") choice:dots];
 }
+extern void CLDBundleIdentityBypass(BOOL on);
+static void CLDSetAppIcon(NSString *target, void (^completion)(NSError *e)) {
+    CLDBundleIdentityBypass(YES);
+    [UIApplication.sharedApplication setAlternateIconName:target completionHandler:^(NSError *e) {
+        if (completion) completion(e);
+    }];
+    CLDBundleIdentityBypass(NO);
+}
+
 - (CLDRowView *)iconTilesRow {
     __weak typeof(self) ws = self;
-    if (!UIApplication.sharedApplication.supportsAlternateIcons)
+    CLDBundleIdentityBypass(YES);
+    BOOL supported = UIApplication.sharedApplication.supportsAlternateIcons;
+    CLDBundleIdentityBypass(NO);
+    if (!supported)
         return [self valueRow:@"app.badge" title:CLDL(@"Иконка") value:[self appIconName] tap:^{ [ws pickAppIcon]; }];
     NSMutableArray *imgs = [NSMutableArray array];
     for (NSString *ident in [self appIconIDs]) {
@@ -1614,15 +1626,15 @@ static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
                 }
             });
         };
-        [UIApplication.sharedApplication setAlternateIconName:target completionHandler:^(NSError *e) {
+        CLDSetAppIcon(target, ^(NSError *e) {
             if (e) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [UIApplication.sharedApplication setAlternateIconName:target completionHandler:finish];
+                    CLDSetAppIcon(target, finish);
                 });
             } else {
                 finish(nil);
             }
-        }];
+        });
     };
     return [self tilesRow:@"app.badge" title:CLDL(@"Иконка") choice:tiles];
 }
@@ -3403,8 +3415,8 @@ static NSString *CLDFold(NSString *s) {
 #pragma mark - Иконка приложения
 
 // Alternate icons bundled by repack.sh (CFBundleAlternateIcons); nil = the main icon.
-- (NSArray<NSString *> *)appIconIDs { return @[@"", @"apple", @"chat", @"sky", @"skyv2", @"stilllife", @"nyamno", @"konata", @"skt6", @"glass", @"skyyou"]; }
-- (NSArray<NSString *> *)appIconNames { return @[CLDL(@"Стандартная"), @"Apple", CLDL(@"Чат"), @"Meow", @"Meow V2", @"Still Life", CLDL(@"НямноTok!"), CLDL(@"Коната"), @"MT 6", @"Liquid Glass", @"MeowTok You"]; }
+- (NSArray<NSString *> *)appIconIDs { return @[@"", @"king", @"night", @"eye"]; }
+- (NSArray<NSString *> *)appIconNames { return @[CLDL(@"Стандартная"), CLDL(@"Король"), CLDL(@"Ночной"), CLDL(@"Взгляд")]; }
 
 - (NSString *)currentIconID {
     NSString *cur = UIApplication.sharedApplication.alternateIconName;
@@ -3440,7 +3452,7 @@ static NSString *CLDFold(NSString *s) {
     [CLDSheet showOptionsFrom:self title:CLDL(@"Иконка приложения") options:[self appIconNames] images:previews
                      selected:(NSInteger)[[self appIconIDs] indexOfObject:cur] onPick:^(NSInteger i) {
         NSString *ident = [ws appIconIDs][i];
-        [UIApplication.sharedApplication setAlternateIconName:(ident.length ? ident : nil) completionHandler:^(NSError *e) {
+        CLDSetAppIcon((ident.length ? ident : nil), ^(NSError *e) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 // 2.1 (ТЗ §12: «убери предупреждение "Не удалось сменить иконку"»): a refusal from iOS (TrollStore's
                 // «System» registration) only goes to the log; no alert.

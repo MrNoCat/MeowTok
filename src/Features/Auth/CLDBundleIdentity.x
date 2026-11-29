@@ -12,12 +12,14 @@ static NSBundle *gIdentityBundle;
 static CFBundleRef gIdentityCFBundle;
 static CFDictionaryRef gIdentityCFInfo;
 static NSString *gInstalledBundleID;
+static __thread BOOL gBypassIdentity = NO;
 static CFStringRef (*gBundleIdentifier)(CFBundleRef) = CFBundleGetIdentifier;
 static CFTypeRef (*gBundleValue)(CFBundleRef, CFStringRef) = CFBundleGetValueForInfoDictionaryKey;
 static CFDictionaryRef (*gBundleInfo)(CFBundleRef) = CFBundleGetInfoDictionary;
 
 NSString *CLDInstalledBundleID(void) { return gInstalledBundleID; }
 BOOL CLDBundleIdentityActive(void) { return gIdentityBundle != nil; }
+void CLDBundleIdentityBypass(BOOL on) { gBypassIdentity = on; }
 
 static NSDictionary *CLDIdentityInfo(NSDictionary *info) {
     if (!info) return nil;
@@ -30,37 +32,37 @@ static NSDictionary *CLDIdentityInfo(NSDictionary *info) {
 }
 
 static CFStringRef CLDGetBundleIdentifier(CFBundleRef bundle) {
-    if (bundle == gIdentityCFBundle) return (__bridge CFStringRef)CLDOriginalBundleID;
+    if (!gBypassIdentity && bundle == gIdentityCFBundle) return (__bridge CFStringRef)CLDOriginalBundleID;
     return gBundleIdentifier(bundle);
 }
 static CFTypeRef CLDGetBundleValue(CFBundleRef bundle, CFStringRef key) {
-    if (bundle == gIdentityCFBundle && key && CFEqual(key, CFSTR("CFBundleIdentifier")))
+    if (!gBypassIdentity && bundle == gIdentityCFBundle && key && CFEqual(key, CFSTR("CFBundleIdentifier")))
         return (__bridge CFStringRef)CLDOriginalBundleID;
     return gBundleValue(bundle, key);
 }
 static CFDictionaryRef CLDGetBundleInfo(CFBundleRef bundle) {
     // Get-rule result: retained for process lifetime, never return a temporary autoreleased copy.
-    if (bundle == gIdentityCFBundle && gIdentityCFInfo) return gIdentityCFInfo;
+    if (!gBypassIdentity && bundle == gIdentityCFBundle && gIdentityCFInfo) return gIdentityCFInfo;
     return gBundleInfo(bundle);
 }
 
 %group CLDBundleIdentity
 %hook NSBundle
 - (NSString *)bundleIdentifier {
-    if (self == gIdentityBundle) return CLDOriginalBundleID;
+    if (!gBypassIdentity && self == gIdentityBundle) return CLDOriginalBundleID;
     return %orig;
 }
 - (id)objectForInfoDictionaryKey:(NSString *)key {
-    if (self == gIdentityBundle && [key isEqualToString:@"CFBundleIdentifier"]) return CLDOriginalBundleID;
+    if (!gBypassIdentity && self == gIdentityBundle && [key isEqualToString:@"CFBundleIdentifier"]) return CLDOriginalBundleID;
     return %orig;
 }
 - (NSDictionary *)infoDictionary {
     NSDictionary *info = %orig;
-    return self == gIdentityBundle ? CLDIdentityInfo(info) : info;
+    return (!gBypassIdentity && self == gIdentityBundle) ? CLDIdentityInfo(info) : info;
 }
 - (NSDictionary *)localizedInfoDictionary {
     NSDictionary *info = %orig;
-    return self == gIdentityBundle && info ? CLDIdentityInfo(info) : info;
+    return (!gBypassIdentity && self == gIdentityBundle && info) ? CLDIdentityInfo(info) : info;
 }
 %end
 %end
