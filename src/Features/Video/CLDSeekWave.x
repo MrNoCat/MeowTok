@@ -24,6 +24,7 @@ static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
 @end
 
 extern NSArray<NSArray *> *CLDSponsorCurrentBlocks(double *outDuration);
+static __weak CLDSeekWaveView *gLiveWave;
 
 @implementation CLDSeekWaveView {
     CAShapeLayer *_rest, *_wave;
@@ -63,13 +64,14 @@ extern NSArray<NSArray *> *CLDSponsorCurrentBlocks(double *outDuration);
     [CATransaction setDisableActions:YES];
     _sponsorMarks.frame = self.bounds;
     for (CALayer *sub in [_sponsorMarks.sublayers copy]) [sub removeFromSuperlayer];
-    BOOL visibleOnScreen = self.window.isKeyWindow && !self.ghosted && !self.hidden && self.alpha > 0.05;
-    if (visibleOnScreen) {
+    // Only draw SponsorBlock segments on the actively playing visible seek bar (never on preloaded neighbor cells!).
+    BOOL isLiveBar = (self.window != nil && !self.ghosted && !self.hidden && self.alpha > 0.05 && (!gLiveWave || self == gLiveWave));
+    if (isLiveBar) {
         CGRect onWin = [self convertRect:self.bounds toView:self.window];
-        visibleOnScreen = CGRectIntersectsRect(self.window.bounds, onWin);
+        isLiveBar = CGRectIntersectsRect(self.window.bounds, onWin);
     }
     double dur = 0;
-    NSArray<NSArray *> *blocks = visibleOnScreen ? CLDSponsorCurrentBlocks(&dur) : nil;
+    NSArray<NSArray *> *blocks = isLiveBar ? CLDSponsorCurrentBlocks(&dur) : nil;
     if (blocks.count && dur > 0 && s.width > 10 && ![self.superview isKindOfClass:NSClassFromString(@"CLDSeekWavePreviewHost")]) {
         CGFloat h = 4.0, y = (s.height - h) / 2.0;
         for (NSArray *b in blocks) {
@@ -410,14 +412,16 @@ static void CLDGhostStale(UISlider *live, CLDSeekWaveView *lw) {
 static void CLDSeekWaveValue(UISlider *bar) {
     CLDSeekWaveView *w = objc_getAssociatedObject(bar, kSeekWaveKey);
     if (!w) return;
-    double prevFrac = w.fraction;
-    BOOL wasGhosted = w.ghosted;
     w.valueAt = CACurrentMediaTime();
     if (w.ghosted) { w.ghosted = NO; w.alpha = 1; }
     CLDGhostStale(bar, w);
-    double f = CLDFractionOf(bar);
-    w.fraction = f;
-    if (wasGhosted || (f < 0.03 && prevFrac > 0.08)) [w cldUpdateSponsorMarks];
+    if (bar.window && gLiveWave != w) {
+        CLDSeekWaveView *old = gLiveWave;
+        gLiveWave = w;
+        if (old) [old cldUpdateSponsorMarks];
+        [w cldUpdateSponsorMarks];
+    }
+    w.fraction = CLDFractionOf(bar);
     if (bar.isTracking) CLDHideTracks(bar, YES);   // a scrub may bring TikTok's knob view back
 }
 
