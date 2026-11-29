@@ -1321,11 +1321,18 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
             [sub.topAnchor constraintEqualToAnchor:c.centerYAnchor constant:3],
         ]];
     } else {
+        UIImageView *miniChev = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]]];
+        miniChev.tintColor = [t.textMuted colorWithAlphaComponent:0.55];
+        miniChev.translatesAutoresizingMaskIntoConstraints = NO;
+        [c addSubview:miniChev];
         [cs addObjectsFromArray:@[
             [chip.topAnchor constraintEqualToAnchor:c.topAnchor constant:14],
             [chip.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
             [chip.widthAnchor constraintEqualToConstant:42],
             [chip.heightAnchor constraintEqualToConstant:42],
+            [miniChev.topAnchor constraintEqualToAnchor:c.topAnchor constant:18],
+            [miniChev.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14],
             [name.topAnchor constraintEqualToAnchor:chip.bottomAnchor constant:10],
             [name.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
             [name.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-12],
@@ -1441,32 +1448,53 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     r.below = content;
     return r;
 }
-// The font as it will look: the name large and a line of words, in the family chosen.
+// Typography Specimen Card: active family pill badge, bold display heading, pangram & mini chat sample.
 - (CLDRowView *)fontPreviewRow {
     CLDTheme *t = CLDTheme.shared;
     NSArray *designs = @[UIFontDescriptorSystemDesignDefault, UIFontDescriptorSystemDesignRounded, UIFontDescriptorSystemDesignSerif, UIFontDescriptorSystemDesignMonospaced];
     NSInteger fam = [CLDSettings.shared integerForKey:@"font.family"];
+    NSArray *names = [self fontFamilyNames];
+    NSString *famName = (fam >= 0 && fam < (NSInteger)names.count) ? names[(NSUInteger)fam] : CLDL(@"Обычный");
     UIFont *(^face)(CGFloat, UIFontWeight) = ^UIFont *(CGFloat sz, UIFontWeight w) {
         UIFontDescriptor *d = [[UIFont systemFontOfSize:sz weight:w].fontDescriptor fontDescriptorWithDesign:fam >= 0 && fam < (NSInteger)designs.count ? designs[fam] : UIFontDescriptorSystemDesignDefault];
         return d ? [UIFont fontWithDescriptor:d size:sz] : [UIFont systemFontOfSize:sz weight:w];
     };
     UIView *box = [UIView new];
+    box.backgroundColor = [t.accentBright colorWithAlphaComponent:0.08];
+    box.layer.cornerRadius = 16;
+    box.layer.cornerCurve = kCACornerCurveContinuous;
+    box.layer.borderWidth = 1.0;
+    box.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.20].CGColor;
+
+    UILabel *tag = [UILabel new];
+    tag.text = [NSString stringWithFormat:@"  %@  ", famName];
+    tag.font = [t bodyFontOfSize:11 weight:UIFontWeightBold];
+    tag.textColor = t.accentBright;
+    tag.backgroundColor = [t.accentBright colorWithAlphaComponent:0.16];
+    tag.layer.cornerRadius = 9;
+    tag.layer.masksToBounds = YES;
+    [tag sizeToFit];
+    tag.frame = CGRectMake(14, 12, MAX(62, tag.bounds.size.width + 6), 19);
+
     UILabel *big = [UILabel new];
     big.text = @"MeowTok";
-    big.font = face(30, UIFontWeightBold);
+    big.font = face(26, UIFontWeightBold);
     big.textColor = t.textPrimary;
-    big.frame = CGRectMake(4, 4, 280, 38);
+    big.frame = CGRectMake(14, 34, 268, 32);
     big.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
     UILabel *line = [UILabel new];
-    line.text = CLDL(@"Съешь же ещё этих мягких французских булок");
-    line.font = face(15, UIFontWeightRegular);
+    line.text = CLDL(@"Съешь же ещё этих мягких французских булок · 12:34");
+    line.font = face(13.5, UIFontWeightRegular);
     line.textColor = t.textMuted;
     line.numberOfLines = 2;
-    line.frame = CGRectMake(4, 46, 280, 40);
+    line.frame = CGRectMake(14, 68, 268, 36);
     line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
+    [box addSubview:tag];
     [box addSubview:big];
     [box addSubview:line];
-    return [self previewRow:box height:90];
+    return [self previewRow:box height:112];
 }
 // 2.1.30: the owner's cat stands in for the pictures of the previews (an author on the phone, the avatar); one cat for
 // each opening of the menu.
@@ -1532,38 +1560,183 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     r.onTap = ^{ [ws showCat]; };
     return r;
 }
-// The accent on things it colours: a filled button, a tonal chip, a liked heart.
+// Live Accent UI Showcase Card: Follow button, tonal chip, liked heart, and mini seek progress preview.
 - (CLDRowView *)accentPreviewRow {
     CLDTheme *t = CLDTheme.shared;
     UIColor *acc = t.accentBright;
     UIView *box = [UIView new];
+    box.backgroundColor = [acc colorWithAlphaComponent:0.08];
+    box.layer.cornerRadius = 16;
+    box.layer.cornerCurve = kCACornerCurveContinuous;
+    box.layer.borderWidth = 1.0;
+    box.layer.borderColor = [acc colorWithAlphaComponent:0.22].CGColor;
+
     UILabel *btn = [UILabel new];
     btn.text = CLDL(@"Подписаться");
-    btn.font = [t bodyFontOfSize:14 weight:UIFontWeightSemibold];
+    btn.font = [t bodyFontOfSize:13.5 weight:UIFontWeightSemibold];
     btn.textAlignment = NSTextAlignmentCenter;
     CGFloat r = 0, g = 0, b = 0, a = 1;
     [acc getRed:&r green:&g blue:&b alpha:&a];
     btn.textColor = (r * 299 + g * 587 + b * 114) / 1000 > 0.59 ? [UIColor colorWithRed:0.11 green:0.17 blue:0.14 alpha:1] : UIColor.whiteColor;
     btn.backgroundColor = acc;
-    btn.layer.cornerRadius = 18;
+    btn.layer.cornerRadius = 17;
     btn.layer.masksToBounds = YES;
-    btn.frame = CGRectMake(0, 10, 132, 36);
+    btn.frame = CGRectMake(12, 12, 124, 34);
+
     UILabel *chip = [UILabel new];
     chip.text = CLDL(@"Для вас");
-    chip.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
+    chip.font = [t bodyFontOfSize:12.5 weight:UIFontWeightSemibold];
     chip.textAlignment = NSTextAlignmentCenter;
     chip.textColor = t.textPrimary;
-    chip.backgroundColor = [acc colorWithAlphaComponent:0.24];
-    chip.layer.cornerRadius = 8;
+    chip.backgroundColor = [acc colorWithAlphaComponent:0.22];
+    chip.layer.cornerRadius = 10;
     chip.layer.masksToBounds = YES;
-    chip.frame = CGRectMake(144, 14, 76, 28);
+    chip.frame = CGRectMake(144, 15, 76, 28);
+
     UIImageView *heart = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"heart.fill" withConfiguration:
-                          [UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightRegular]]];
+                          [UIImageSymbolConfiguration configurationWithPointSize:23 weight:UIImageSymbolWeightRegular]]];
     heart.tintColor = acc;
     heart.contentMode = UIViewContentModeCenter;
-    heart.frame = CGRectMake(232, 8, 40, 40);
-    for (UIView *v in @[btn, chip, heart]) [box addSubview:v];
-    return [self previewRow:box height:56];
+    heart.frame = CGRectMake(228, 11, 36, 36);
+
+    // Bottom mini progress track tinted with accent
+    UIView *trackBg = [[UIView alloc] initWithFrame:CGRectMake(12, 60, 260, 6)];
+    trackBg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    trackBg.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.12];
+    trackBg.layer.cornerRadius = 3;
+    UIView *trackFill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 165, 6)];
+    trackFill.backgroundColor = acc;
+    trackFill.layer.cornerRadius = 3;
+    [trackBg addSubview:trackFill];
+
+    for (UIView *v in @[btn, chip, heart, trackBg]) [box addSubview:v];
+    return [self previewRow:box height:80];
+}
+
+// Live YouTube-style SponsorBlock preview card: colored seek bar segments + floating skip pill with 👍/👎.
+- (CLDRowView *)sponsorPreviewRow {
+    CLDTheme *t = CLDTheme.shared;
+    UIColor *acc = t.accentBright;
+    UIView *box = [UIView new];
+    box.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.92];
+    box.layer.cornerRadius = 16;
+    box.layer.cornerCurve = kCACornerCurveContinuous;
+    box.layer.borderWidth = 1.0;
+    box.layer.borderColor = [acc colorWithAlphaComponent:0.26].CGColor;
+
+    // Mini floating skip pill preview (centered cleanly on any iPhone width!)
+    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake((300 - 248) / 2.0, 14, 248, 34)];
+    pill.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    pill.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.96];
+    pill.layer.cornerRadius = 17;
+    pill.layer.cornerCurve = kCACornerCurveContinuous;
+    pill.layer.borderWidth = 1.0;
+    pill.layer.borderColor = [acc colorWithAlphaComponent:0.45].CGColor;
+
+    UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"forward.end.fill"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]];
+    ic.tintColor = acc;
+    ic.frame = CGRectMake(12, 10, 14, 14);
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(31, 0, 102, 34)];
+    lbl.text = CLDL(@"Пропущено 15 с");
+    lbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    lbl.textColor = UIColor.whiteColor;
+    UILabel *act = [[UILabel alloc] initWithFrame:CGRectMake(133, 0, 64, 34)];
+    act.text = CLDL(@"Вернуться");
+    act.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    act.textColor = acc;
+    UIImageSymbolConfiguration *vc = [UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightSemibold];
+    UIImageView *up = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"hand.thumbsup.fill" withConfiguration:vc]];
+    up.tintColor = [UIColor colorWithWhite:0.80 alpha:1.0];
+    up.frame = CGRectMake(202, 10, 14, 14);
+    UIImageView *dn = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"hand.thumbsdown.fill" withConfiguration:vc]];
+    dn.tintColor = [UIColor colorWithWhite:0.80 alpha:1.0];
+    dn.frame = CGRectMake(222, 10, 14, 14);
+    for (UIView *v in @[ic, lbl, act, up, dn]) [pill addSubview:v];
+    [box addSubview:pill];
+
+    // Mini timeline with official YouTube SponsorBlock color segments (sponsor green, VPN cyan, selfpromo yellow)
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(14, 62, 260, 6)];
+    bar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    bar.backgroundColor = [UIColor colorWithWhite:1 alpha:0.20];
+    bar.layer.cornerRadius = 3;
+    UIView *seg1 = [[UIView alloc] initWithFrame:CGRectMake(42, 0, 58, 6)];
+    seg1.backgroundColor = [UIColor colorWithRed:0.0 green:0.83 blue:0.0 alpha:0.95];
+    seg1.layer.cornerRadius = 3;
+    UIView *seg2 = [[UIView alloc] initWithFrame:CGRectMake(132, 0, 40, 6)];
+    seg2.backgroundColor = [UIColor colorWithRed:0.0 green:0.90 blue:1.0 alpha:0.95];
+    seg2.layer.cornerRadius = 3;
+    UIView *seg3 = [[UIView alloc] initWithFrame:CGRectMake(210, 0, 34, 6)];
+    seg3.backgroundColor = [UIColor colorWithRed:1.0 green:0.94 blue:0.0 alpha:0.95];
+    seg3.layer.cornerRadius = 3;
+    for (UIView *s in @[seg1, seg2, seg3]) [bar addSubview:s];
+    [box addSubview:bar];
+
+    UILabel *cap = [[UILabel alloc] initWithFrame:CGRectMake(14, 74, 260, 14)];
+    cap.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    cap.text = CLDL(@"Зелёный — спонсор · Бирюзовый — VPN · Жёлтый — ТГ");
+    cap.font = [t bodyFontOfSize:10.5 weight:UIFontWeightMedium];
+    cap.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+    [box addSubview:cap];
+    return [self previewRow:box height:96];
+}
+
+// Live Chat Preview Card: clean incoming & outgoing bubbles with non-overlapping exact timestamp.
+- (CLDRowView *)chatPreviewRow {
+    CLDTheme *t = CLDTheme.shared;
+    UIColor *acc = t.accentBright;
+    BOOL exact = [CLDSettings.shared boolForKey:@"chat.exactTime"];
+    UIView *box = [UIView new];
+    box.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.05];
+    box.layer.cornerRadius = 16;
+    box.layer.cornerCurve = kCACornerCurveContinuous;
+    box.layer.borderWidth = 1.0;
+    box.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.08].CGColor;
+
+    // Incoming bubble
+    UILabel *inB = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 162, 32)];
+    inB.text = CLDL(@"  Привет! Как MeowTok?  ");
+    inB.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
+    inB.textColor = t.textPrimary;
+    inB.backgroundColor = t.surface2 ?: [t.textPrimary colorWithAlphaComponent:0.10];
+    inB.layer.cornerRadius = 15;
+    inB.layer.masksToBounds = YES;
+    [inB sizeToFit];
+    inB.frame = CGRectMake(14, 12, inB.bounds.size.width + 6, 32);
+    [box addSubview:inB];
+
+    // Outgoing bubble (accent-tinted) + exact timestamp cleanly outside on the left!
+    UILabel *outB = [[UILabel alloc] initWithFrame:CGRectZero];
+    outB.text = CLDL(@"  Топ, всё летает ✨  ");
+    outB.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    [acc getRed:&r green:&g blue:&b alpha:&a];
+    outB.textColor = (r * 299 + g * 587 + b * 114) / 1000 > 0.59 ? [UIColor colorWithWhite:0.1 alpha:1] : UIColor.whiteColor;
+    outB.backgroundColor = acc;
+    outB.layer.cornerRadius = 15;
+    outB.layer.masksToBounds = YES;
+    [outB sizeToFit];
+    CGFloat ow = outB.bounds.size.width + 6;
+    outB.frame = CGRectMake(300 - ow - 14, 54, ow, 32);
+    outB.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [box addSubview:outB];
+
+    if (exact) {
+        UILabel *t1 = [[UILabel alloc] initWithFrame:CGRectMake(CGRectGetMaxX(inB.frame) + 6, 29, 54, 14)];
+        t1.text = @"22:01:32";
+        t1.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
+        t1.textColor = t.textMuted;
+        [box addSubview:t1];
+
+        UILabel *t2 = [[UILabel alloc] initWithFrame:CGRectMake(CGRectGetMinX(outB.frame) - 56, 70, 50, 14)];
+        t2.text = @"22:01:48";
+        t2.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
+        t2.textColor = t.textMuted;
+        t2.textAlignment = NSTextAlignmentRight;
+        t2.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        [box addSubview:t2];
+    }
+    return [self previewRow:box height:98];
 }
 
 // 2.1.26 (owner: «превью и выборы как у эталона»): a row whose choices are tiles under its name, chosen with one tap.
@@ -2321,31 +2494,48 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     pg.contextAweme = self.contextAweme;
     [self.navigationController pushViewController:pg animated:YES];
 }
-// The page's main switch: a large pill that takes the accent when the function is on (Material 3's main switch).
+// The page's main switch: a tailored status banner with live status dot, bold label, and soft accent glow when ON.
 - (UIView *)mainSwitchFor:(NSString *)page {
     NSString *key = gFnKeys[page];
     if (!key) return nil;
     CLDTheme *t = CLDTheme.shared;
     UIControl *pill = [UIControl new];
-    pill.layer.cornerRadius = 32;
+    pill.layer.cornerRadius = 26;
     pill.layer.cornerCurve = kCACornerCurveContinuous;
-    [pill.heightAnchor constraintEqualToConstant:64].active = YES;
+    pill.layer.borderWidth = 1.0;
+    [pill.heightAnchor constraintEqualToConstant:66].active = YES;
+
+    UIView *dot = [UIView new];
+    dot.layer.cornerRadius = 5;
+    dot.userInteractionEnabled = NO;
+    dot.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *l = [UILabel new];
-    l.font = [t displayFontOfSize:18 weight:UIFontWeightSemibold];
+    l.font = [t displayFontOfSize:17.5 weight:UIFontWeightBold];
     l.translatesAutoresizingMaskIntoConstraints = NO;
     UISwitch *sw = [UISwitch new];
     sw.translatesAutoresizingMaskIntoConstraints = NO;
     sw.on = [CLDSettings.shared storedBoolForKey:key];
+    [pill addSubview:dot];
     [pill addSubview:l];
     [pill addSubview:sw];
     [NSLayoutConstraint activateConstraints:@[
-        [l.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:24],
+        [dot.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:20],
+        [dot.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
+        [dot.widthAnchor constraintEqualToConstant:10],
+        [dot.heightAnchor constraintEqualToConstant:10],
+        [l.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:12],
         [l.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
         [sw.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-18],
         [sw.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
     ]];
     void (^paint)(BOOL) = ^(BOOL on) {
-        pill.backgroundColor = on ? t.accentBright : t.surface2;
+        pill.backgroundColor = on ? t.accentBright : (t.surface2 ?: t.surface);
+        pill.layer.borderColor = (on ? [t.accentBright colorWithAlphaComponent:0.9] : [t.textPrimary colorWithAlphaComponent:0.10]).CGColor;
+        pill.layer.shadowColor = on ? t.accentBright.CGColor : UIColor.blackColor.CGColor;
+        pill.layer.shadowOpacity = on ? 0.28 : 0.0;
+        pill.layer.shadowRadius = 14;
+        pill.layer.shadowOffset = CGSizeMake(0, 6);
+        dot.backgroundColor = on ? t.accentPillFg : [t.textMuted colorWithAlphaComponent:0.5];
         l.textColor = on ? t.accentPillFg : t.textPrimary;
         l.text = on ? CLDL(@"Включено") : CLDL(@"Выключено");
         sw.onTintColor = t.accentPillFg;
@@ -2604,6 +2794,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         // 2.1.31 (owner: «у выбора дизайн-системы как в маргиТ: 3 дизайн-системы, мелкие их превью, нажатием выбираешь»)
         [self designTilesRow],
         [self groupRow:CLDL(@"Акцент")],
+        [self accentPreviewRow],
         [self accentTilesRow],   // 2.1.26: the colours right in the list (the reference's palette)
         [self valueRow:@"dial.medium" title:CLDL(@"Насыщенность") value:[NSString stringWithFormat:@"%ld%%", (long)lround([CLDTheme accentSaturation] * 100)] tap:^{
             [CLDSheet showSliderFrom:ws title:CLDL(@"Насыщенность акцента") min:0 max:200 step:10 value:[CLDTheme accentSaturation] * 100
@@ -2669,9 +2860,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"rays" title:CLDL(@"Ambient-режим") subtitle:CLDL(@"чёрные поля вокруг видео светятся его цветами, как в YouTube") key:@"video.ambient"],
         // 2.1.6 (owner: «анти-HDR: HDR-видео показывается как обычное, без бешеной яркости»).
         [self toggleRow:@"sun.max.trianglebadge.exclamationmark" title:CLDL(@"Анти-HDR") subtitle:CLDL(@"HDR-видео как обычные, без слепящей яркости") key:@"video.antiHDR"],
-        [self fn:[self toggleRow:@"forward.end.alt" title:CLDL(@"SponsorBlock") subtitle:CLDL(@"TikTokBlock: 8 категорий, SQLite, RU/UK/EN, речь") key:@"sponsor.skip"]
+        [self fn:[self toggleRow:@"forward.end.alt" title:CLDL(@"SponsorBlock") subtitle:CLDL(@"YouTube SponsorBlock для TikTok: облако, 8 категорий, речь") key:@"sponsor.skip"]
              key:@"sponsor.skip" options:@[
-            [self groupRow:CLDL(@"Режим и интерфейс")],
+            [self groupRow:CLDL(@"Предпросмотр и режим")],
+            [self sponsorPreviewRow],
             [self choiceRow:@"bolt.fill" title:CLDL(@"Режим работы") key:@"sponsor.mode" labels:@[CLDL(@"Автопропуск"), CLDL(@"Кнопка «Пропустить»")]],
             [self toggleRow:@"rectangle.split.3x1" title:CLDL(@"Жёлтые маркеры")
                    subtitle:CLDL(@"показывает рекламные отрезки на шкале воспроизведения") key:@"sponsor.markers"],
@@ -2826,6 +3018,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                  value:[[CLDSettings.shared objectForKey:@"comments.bg"] length] ? CLDL(@"свой") : CLDL(@"нет") tap:^{ [ws pickCommentBackground]; }],
         [self toggleRow:@"face.smiling" title:CLDL(@"Круглые стикеры") subtitle:CLDL(@"стикеры и картинки в комментариях и чатах") key:@"stickers.round"],
         [self groupRow:CLDL(@"Входящие")],
+        [self chatPreviewRow],
         [self toggleRow:@"heart.slash" title:CLDL(@"Без лайков") subtitle:CLDL(@"в «Активности» не видно лайков") key:@"notices.hideLikes"],
         [self toggleRow:@"text.bubble" title:CLDL(@"Без комментариев") subtitle:CLDL(@"в «Активности» не видно комментариев") key:@"notices.hideComments"],
         [self toggleRow:@"person.badge.plus" title:CLDL(@"Без подписчиков") subtitle:CLDL(@"в «Активности» не видно новых подписчиков") key:@"notices.hideFollows"],

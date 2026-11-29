@@ -487,12 +487,17 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _title.textColor = t.textPrimary;
     _subtitle.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
     _subtitle.textColor = t.textMuted;
-    _valueLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightRegular];
-    _valueLabel.textColor = t.textMuted;
+    _valueLabel.font = [t bodyFontOfSize:12.5 weight:UIFontWeightSemibold];
+    _valueLabel.textColor = t.accentBright;
+    _valueLabel.textAlignment = NSTextAlignmentCenter;
+    _valueLabel.backgroundColor = [t.accentBright colorWithAlphaComponent:0.13];
+    _valueLabel.layer.cornerRadius = 10;
+    _valueLabel.layer.cornerCurve = kCACornerCurveContinuous;
+    _valueLabel.layer.masksToBounds = YES;
     [_toggle setNeedsLayout];
     _chevron.tintColor = t.textMuted;
     _info.tintColor = t.accentBright;
-    _separator.backgroundColor = t.design == CLDDesignMaterial ? [UIColor colorWithWhite:1 alpha:0.06] : t.hairline;
+    _separator.backgroundColor = t.design == CLDDesignMaterial ? [t.textPrimary colorWithAlphaComponent:0.08] : t.hairline;
     _title.font = t.design == CLDDesignNothing ? [t bodyFontOfSize:15 weight:UIFontWeightMedium] : _title.font;
     _info.tintColor = t.design == CLDDesignNothing ? t.textPrimary : t.accentBright;
     if (m3) {   // the reference's list type: 16 for the name, 14 for the words under it; a round, quiet (i)
@@ -553,9 +558,15 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         rightX -= ps.width + 8;
     }
     if (_valueLabel) {
-        CGFloat vx = MIN(W / 2, rightX - 40);
-        _valueLabel.frame = CGRectMake(vx, (H - 20) / 2, rightX - vx - 6, 20);
-        rightX = vx;
+        BOOL hasVal = _valueLabel.text.length > 0;
+        _valueLabel.hidden = !hasVal;
+        if (hasVal) {
+            CGFloat rawW = ceil([_valueLabel sizeThatFits:CGSizeMake(W / 2, 22)].width) + 16;
+            CGFloat vw = MIN(rawW, MAX(44, (rightX - (pad + chip + 14)) * 0.48));
+            _valueLabel.frame = CGRectMake(rightX - vw, (H - 24) / 2, vw, 24);
+            _valueLabel.layer.cornerRadius = 12;
+            rightX -= vw + 8;
+        }
     }
 
     CGFloat textX = pad + chip + 14;
@@ -612,7 +623,9 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     }
     _highlight.frame = self.bounds;
     _highlight.hidden = !_tile.hidden ? YES : NO;
-    _separator.hidden = YES;
+    _separator.hidden = !_showSeparator;
+    CGFloat sepX = hasIcon ? 56 : (!_chip.hidden ? (pad + 38 + 14) : pad);
+    _separator.frame = CGRectMake(sepX, 0, MAX(0, W - sepX - pad), 1.0 / UIScreen.mainScreen.scale);
     if (!_chip.hidden) _chip.frame = CGRectMake(pad, (top - 38) / 2, 38, 38);
     CGFloat textX = hasIcon ? 56 : (!_chip.hidden ? (pad + 38 + 14) : pad), rightX = W - pad;
     if (_toggle) { _toggle.frame = CGRectMake(rightX - 52, (top - 32) / 2, 52, 32); rightX -= 52 + 6; }
@@ -622,7 +635,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         _info.frame = CGRectMake(rightX - 36, (top - 36) / 2, 36, 36);
         rightX -= 36 + 2;
     }
-    if (_chevron) { _chevron.frame = CGRectMake(rightX - 9, (top - 15) / 2, 9, 15); rightX -= 22; }
+    if (_chevron) { _chevron.frame = CGRectMake(rightX - 9, (top - 15) / 2, 9, 15); rightX -= 20; }
     if (_preview) {
         CGSize ps = _preview.bounds.size;
         if (ps.width < 1) ps = CGSizeMake(44, 26);
@@ -630,9 +643,15 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         rightX -= ps.width + 8;
     }
     if (_valueLabel) {
-        CGFloat vw = MIN(ceil([_valueLabel sizeThatFits:CGSizeMake(W / 2, 20)].width), MAX(40, (rightX - textX) * 0.5));
-        _valueLabel.frame = CGRectMake(rightX - vw, (top - 20) / 2, vw, 20);
-        rightX -= vw + 10;
+        BOOL hasVal = _valueLabel.text.length > 0;
+        _valueLabel.hidden = !hasVal;
+        if (hasVal) {
+            CGFloat rawW = ceil([_valueLabel sizeThatFits:CGSizeMake(W / 2, 22)].width) + 16;
+            CGFloat vw = MIN(rawW, MAX(44, (rightX - textX) * 0.48));
+            _valueLabel.frame = CGRectMake(rightX - vw, (top - 24) / 2, vw, 24);
+            _valueLabel.layer.cornerRadius = 12;
+            rightX -= vw + 10;
+        }
     }
     CGFloat textW = MAX(20, rightX - textX);
     BOOL sub = _subtitle.superview && ![self folded];

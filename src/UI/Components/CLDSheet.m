@@ -31,9 +31,17 @@ static void CLDOn(UIControl *c, UIControlEvents ev, void (^block)(id sender)) {
     [c addTarget:t action:@selector(fire:) forControlEvents:ev];
 }
 
+static BOOL CLDSheetIsLight(void) {
+    CLDTheme *t = CLDTheme.shared;
+    CGFloat w = 1;
+    [t.textPrimary getWhite:&w alpha:NULL];
+    return t.nothingLight || w < 0.5;
+}
+
 static UIColor *CLDRowFill(void) {
     CLDTheme *t = CLDTheme.shared;
-    return t.usesBlur ? [UIColor colorWithWhite:1 alpha:0.07] : t.surface2;
+    if (t.usesBlur) return CLDSheetIsLight() ? [UIColor colorWithWhite:0 alpha:0.05] : [UIColor colorWithWhite:1 alpha:0.08];
+    return t.surface2 ?: (CLDSheetIsLight() ? [UIColor colorWithWhite:0 alpha:0.05] : [UIColor colorWithWhite:1 alpha:0.07]);
 }
 
 // ---- row ----
@@ -51,8 +59,10 @@ static UIColor *CLDRowFill(void) {
         CLDTheme *t = CLDTheme.shared;
         _fill = [UIView new];
         _fill.backgroundColor = CLDRowFill();
-        _fill.layer.cornerRadius = 14;
+        _fill.layer.cornerRadius = 16;
         _fill.layer.cornerCurve = kCACornerCurveContinuous;
+        _fill.layer.borderWidth = 1.0;
+        _fill.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.06].CGColor;
         _fill.userInteractionEnabled = NO;
         _fill.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_fill];
@@ -336,14 +346,28 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     UIView *c = _card.contentView;
 
     UIView *grabber = [UIView new];
-    grabber.backgroundColor = t.design == CLDDesignNothing ? [t.textPrimary colorWithAlphaComponent:0.3] : [UIColor colorWithWhite:1 alpha:0.22];
+    grabber.backgroundColor = t.design == CLDDesignNothing ? [t.textPrimary colorWithAlphaComponent:0.3] : [t.textPrimary colorWithAlphaComponent:0.20];
     grabber.layer.cornerRadius = 2.5;
     grabber.translatesAutoresizingMaskIntoConstraints = NO;
     [c addSubview:grabber];
 
+    // Sleek circular dismiss button in top-right corner of every sheet
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [closeBtn setImage:[UIImage systemImageNamed:@"xmark"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]]
+              forState:UIControlStateNormal];
+    closeBtn.tintColor = t.textMuted;
+    closeBtn.backgroundColor = CLDRowFill();
+    closeBtn.layer.cornerRadius = 15;
+    closeBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    closeBtn.accessibilityLabel = CLDL(@"Закрыть");
+    [closeBtn addTarget:self action:@selector(dimTapped) forControlEvents:UIControlEventTouchUpInside];
+    [c addSubview:closeBtn];
+
     UILabel *title = [UILabel new];
     title.text = _titleText;
-    title.font = [t displayFontOfSize:t.design == CLDDesignNothing ? 16 : 19 weight:UIFontWeightSemibold];
+    title.font = [t displayFontOfSize:t.design == CLDDesignNothing ? 16 : 20 weight:UIFontWeightBold];
     if (t.design == CLDDesignNothing) title.text = _titleText.uppercaseString;   // Nothing: system-label caps
     title.textColor = t.textPrimary;
     title.numberOfLines = 2;
@@ -355,15 +379,15 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     if (_subtitleText.length) {
         UILabel *sub = [UILabel new];
         sub.text = _subtitleText;
-        sub.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
+        sub.font = [t bodyFontOfSize:13.5 weight:UIFontWeightRegular];
         sub.textColor = t.textMuted;
         sub.numberOfLines = 0;
         sub.translatesAutoresizingMaskIntoConstraints = NO;
         [c addSubview:sub];
         [NSLayoutConstraint activateConstraints:@[
-            [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4],
-            [sub.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:22],
-            [sub.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-22],
+            [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:6],
+            [sub.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20],
+            [sub.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20],
         ]];
         above = sub;
     }
@@ -398,13 +422,18 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
         [grabber.widthAnchor constraintEqualToConstant:38],
         [grabber.heightAnchor constraintEqualToConstant:5],
 
-        [title.topAnchor constraintEqualToAnchor:c.topAnchor constant:24],
-        [title.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:22],
-        [title.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-22],
+        [closeBtn.topAnchor constraintEqualToAnchor:c.topAnchor constant:18],
+        [closeBtn.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-16],
+        [closeBtn.widthAnchor constraintEqualToConstant:30],
+        [closeBtn.heightAnchor constraintEqualToConstant:30],
+
+        [title.topAnchor constraintEqualToAnchor:c.topAnchor constant:22],
+        [title.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20],
+        [title.trailingAnchor constraintEqualToAnchor:closeBtn.leadingAnchor constant:-10],
 
         [_scroll.topAnchor constraintEqualToAnchor:above.bottomAnchor constant:14],
-        [_scroll.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:12],
-        [_scroll.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-12],
+        [_scroll.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
+        [_scroll.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14],
         fit,
         [_scroll.heightAnchor constraintLessThanOrEqualToAnchor:v.heightAnchor multiplier:0.62],
 
@@ -637,7 +666,9 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
 static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     CLDTheme *t = CLDTheme.shared;
     void (^apply)(void) = ^{
-        row.fill.backgroundColor = on ? [t.controlOn colorWithAlphaComponent:t.design == CLDDesignNothing ? 0.10 : 0.16] : CLDRowFill();
+        row.fill.backgroundColor = on ? [t.controlOn colorWithAlphaComponent:t.design == CLDDesignNothing ? 0.11 : 0.17] : CLDRowFill();
+        row.fill.layer.borderWidth = on ? 1.25 : 1.0;
+        row.fill.layer.borderColor = (on ? [t.controlOn colorWithAlphaComponent:0.55] : [t.textPrimary colorWithAlphaComponent:0.06]).CGColor;
         row.trailing.alpha = on ? 1 : 0;
         row.trailing.transform = on ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.4, 0.4);
     };
@@ -738,19 +769,57 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         };
         __block float last = snap(value), committed = last;
 
+        // Sleek accent-tinted readout pill around the big numeric value
+        UIView *badge = [UIView new];
+        badge.backgroundColor = [t.controlOn colorWithAlphaComponent:0.14];
+        badge.layer.cornerRadius = 18;
+        badge.layer.cornerCurve = kCACornerCurveContinuous;
+        badge.layer.borderWidth = 1.0;
+        badge.layer.borderColor = [t.controlOn colorWithAlphaComponent:0.30].CGColor;
         UILabel *big = [UILabel new];
         big.text = fmt ? fmt(last) : [NSString stringWithFormat:@"%g", last];
-        big.font = [t displayFontOfSize:40 weight:UIFontWeightBold];
+        big.font = [t displayFontOfSize:34 weight:UIFontWeightBold];
         big.textColor = t.controlOn;
         big.textAlignment = NSTextAlignmentCenter;
+        big.translatesAutoresizingMaskIntoConstraints = NO;
+        [badge addSubview:big];
+        [NSLayoutConstraint activateConstraints:@[
+            [big.topAnchor constraintEqualToAnchor:badge.topAnchor constant:10],
+            [big.bottomAnchor constraintEqualToAnchor:badge.bottomAnchor constant:-10],
+            [big.leadingAnchor constraintEqualToAnchor:badge.leadingAnchor constant:24],
+            [big.trailingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:-24],
+        ]];
+        UIStackView *badgeWrap = [[UIStackView alloc] initWithArrangedSubviews:@[[UIView new], badge, [UIView new]]];
+        badgeWrap.distribution = UIStackViewDistributionEqualCentering;
 
         UISlider *slider = [UISlider new];
         slider.minimumValue = min;
         slider.maximumValue = max;
         slider.value = last;
         slider.minimumTrackTintColor = t.controlOn;
-        slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.12];
+        slider.maximumTrackTintColor = [t.textPrimary colorWithAlphaComponent:0.14];
         slider.accessibilityLabel = title;
+
+        UIButton *(^makeStepBtn)(NSString *) = ^UIButton *(NSString *sym) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+            [b setImage:[UIImage systemImageNamed:sym
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightBold]]
+               forState:UIControlStateNormal];
+            b.tintColor = t.textPrimary;
+            b.backgroundColor = CLDRowFill();
+            b.layer.cornerRadius = 18;
+            b.layer.cornerCurve = kCACornerCurveContinuous;
+            b.layer.borderWidth = 1.0;
+            b.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.08].CGColor;
+            [b.widthAnchor constraintEqualToConstant:36].active = YES;
+            [b.heightAnchor constraintEqualToConstant:36].active = YES;
+            return b;
+        };
+        UIButton *minus = makeStepBtn(@"minus");
+        UIButton *plus = makeStepBtn(@"plus");
+        UIStackView *sliderLine = [[UIStackView alloc] initWithArrangedSubviews:@[minus, slider, plus]];
+        sliderLine.alignment = UIStackViewAlignmentCenter;
+        sliderLine.spacing = 12;
 
         UILabel *lo = [UILabel new], *hi = [UILabel new];
         lo.text = fmt ? fmt(min) : [NSString stringWithFormat:@"%g", min];
@@ -761,25 +830,36 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         }
         UIStackView *caps = [[UIStackView alloc] initWithArrangedSubviews:@[lo, [UIView new], hi]];
         caps.distribution = UIStackViewDistributionEqualSpacing;
+        caps.layoutMarginsRelativeArrangement = YES;
+        caps.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 48, 0, 48);
 
-        UIStackView *track = [[UIStackView alloc] initWithArrangedSubviews:@[slider, caps]];
+        UIStackView *track = [[UIStackView alloc] initWithArrangedSubviews:@[sliderLine, caps]];
         track.axis = UILayoutConstraintAxisVertical;
         track.spacing = 6;
         track.layoutMarginsRelativeArrangement = YES;
-        track.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 10, 4, 10);
+        track.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 6, 4, 6);
 
-        CLDOn(slider, UIControlEventValueChanged, ^(UISlider *sl) {
-            float v = snap(sl.value);
-            sl.value = v;
-            if (v == last) return;
-            last = v;
-            [[UISelectionFeedbackGenerator new] selectionChanged];
-            big.text = fmt ? fmt(v) : [NSString stringWithFormat:@"%g", v];
-            big.transform = CGAffineTransformMakeScale(1.06, 1.06);
-            [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0
-                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ big.transform = CGAffineTransformIdentity; } completion:nil];
-        });
+        void (^updateTo)(float, BOOL) = ^(float rawVal, BOOL commitNow) {
+            float v = snap(rawVal);
+            slider.value = v;
+            if (v != last) {
+                last = v;
+                [[UISelectionFeedbackGenerator new] selectionChanged];
+                big.text = fmt ? fmt(v) : [NSString stringWithFormat:@"%g", v];
+                badge.transform = CGAffineTransformMakeScale(1.06, 1.06);
+                [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0
+                                    options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                                 animations:^{ badge.transform = CGAffineTransformIdentity; } completion:nil];
+            }
+            if (commitNow && last != committed) {
+                committed = last;
+                if (change) change(last);
+            }
+        };
+        float delta = step > 0 ? step : (max - min) / 20.0f;
+        CLDOn(minus, UIControlEventTouchUpInside, ^(__unused id sender) { updateTo(last - delta, YES); });
+        CLDOn(plus,  UIControlEventTouchUpInside, ^(__unused id sender) { updateTo(last + delta, YES); });
+        CLDOn(slider, UIControlEventValueChanged, ^(UISlider *sl) { updateTo(sl.value, NO); });
         void (^commit)(void) = ^{
             if (last == committed) return;
             committed = last;
@@ -788,9 +868,9 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         CLDOn(slider, UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel,
               ^(id sender) { commit(); });
 
-        [body addArrangedSubview:big];
+        [body addArrangedSubview:badgeWrap];
         [body addArrangedSubview:track];
-        [body setCustomSpacing:14 afterView:big];
+        [body setCustomSpacing:16 afterView:badgeWrap];
 
         UIButton *done = CLDPrimaryButton(@"Готово");
         CLDOn(done, UIControlEventTouchUpInside, ^(id sender) { commit(); [ws closeThen:nil]; });
@@ -851,11 +931,17 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             CLDSheetRow *row = [[CLDSheetRow alloc] initWithTitle:name lead:(i < leads.count ? leads[i] : nil) trailing:sw];
             row.tag = (NSInteger)i;
             row.accessibilityValue = sw.on ? CLDL(@"включено") : CLDL(@"выключено");
+            void (^tintRow)(CLDSheetRow *, BOOL) = ^(CLDSheetRow *r, BOOL on) {
+                r.fill.backgroundColor = on ? [t.controlOn colorWithAlphaComponent:0.12] : CLDRowFill();
+                r.fill.layer.borderColor = (on ? [t.controlOn colorWithAlphaComponent:0.35] : [t.textPrimary colorWithAlphaComponent:0.06]).CGColor;
+            };
+            tintRow(row, sw.on);
             CLDOn(row, UIControlEventTouchUpInside, ^(CLDSheetRow *sender) {
                 if (!ws) return;
                 UISwitch *control = (UISwitch *)sender.trailing;
                 BOOL on = !control.on;
                 [control setOn:on animated:YES];
+                [UIView animateWithDuration:0.22 animations:^{ tintRow(sender, on); }];
                 sender.accessibilityValue = on ? CLDL(@"включено") : CLDL(@"выключено");
                 [[UISelectionFeedbackGenerator new] selectionChanged];
                 if (toggle) toggle(sender.tag, on);
@@ -869,7 +955,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     [sheet presentFrom:host];
 }
 
-// ---- text field ----
+// ---- text field (elevated focus-glow input box + Paste/Clear quick chips + Cancel/Done footer) ----
 
 + (void)showTextFieldFrom:(UIViewController *)host title:(NSString *)title placeholder:(NSString *)placeholder
                      text:(NSString *)text onDone:(void (^)(NSString *))onDone {
@@ -877,29 +963,90 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     CLDSheet *sheet = [self sheetWithTitle:title subtitle:nil fill:^(CLDSheet *s, UIStackView *body) {
         CLDTheme *t = CLDTheme.shared;
         __weak CLDSheet *ws = s;
+        BOOL light = CLDSheetIsLight();
+
+        UIView *box = [UIView new];
+        box.backgroundColor = CLDRowFill();
+        box.layer.cornerRadius = 16;
+        box.layer.cornerCurve = kCACornerCurveContinuous;
+        box.layer.borderWidth = 1.5;
+        box.layer.borderColor = [t.controlOn colorWithAlphaComponent:0.55].CGColor;
+        [box.heightAnchor constraintEqualToConstant:54].active = YES;
+
+        UIImageView *leadIc = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"pencil.line"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold]]];
+        leadIc.tintColor = t.controlOn;
+        leadIc.contentMode = UIViewContentModeScaleAspectFit;
+        leadIc.translatesAutoresizingMaskIntoConstraints = NO;
+        [box addSubview:leadIc];
+
         UITextField *f = [UITextField new];
         f.text = text;
         if (placeholder) f.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder
                                                                                    attributes:@{NSForegroundColorAttributeName: t.textMuted}];
-        f.font = [t bodyFontOfSize:17 weight:UIFontWeightRegular];
+        f.font = [t bodyFontOfSize:17 weight:UIFontWeightMedium];
         f.textColor = t.textPrimary;
-        f.tintColor = t.accentBright;
-        f.backgroundColor = [UIColor colorWithWhite:1 alpha:0.07];
-        f.layer.cornerRadius = 14;
-        f.layer.cornerCurve = kCACornerCurveContinuous;
-        f.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 14, 1)];
-        f.leftViewMode = UITextFieldViewModeAlways;
+        f.tintColor = t.controlOn;
+        f.backgroundColor = UIColor.clearColor;
         f.clearButtonMode = UITextFieldViewModeWhileEditing;
         f.returnKeyType = UIReturnKeyDone;
         f.autocapitalizationType = UITextAutocapitalizationTypeNone;
         f.autocorrectionType = UITextAutocorrectionTypeNo;
         f.spellCheckingType = UITextSpellCheckingTypeNo;
-        f.keyboardAppearance = UIKeyboardAppearanceDark;
+        f.keyboardAppearance = light ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
         f.accessibilityLabel = title;
-        [f.heightAnchor constraintEqualToConstant:52].active = YES;
-        [body addArrangedSubview:f];
+        f.translatesAutoresizingMaskIntoConstraints = NO;
+        [box addSubview:f];
 
+        [NSLayoutConstraint activateConstraints:@[
+            [leadIc.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:16],
+            [leadIc.centerYAnchor constraintEqualToAnchor:box.centerYAnchor],
+            [leadIc.widthAnchor constraintEqualToConstant:20],
+            [leadIc.heightAnchor constraintEqualToConstant:20],
+            [f.leadingAnchor constraintEqualToAnchor:leadIc.trailingAnchor constant:10],
+            [f.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-12],
+            [f.topAnchor constraintEqualToAnchor:box.topAnchor],
+            [f.bottomAnchor constraintEqualToAnchor:box.bottomAnchor],
+        ]];
+        [body addArrangedSubview:box];
+
+        // Quick helper pills: Вставить + Очистить
+        UIButton *(^makeChip)(NSString *, NSString *) = ^UIButton *(NSString *sym, NSString *label) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+            [b setImage:[UIImage systemImageNamed:sym
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]]
+               forState:UIControlStateNormal];
+            [b setTitle:[@" " stringByAppendingString:label] forState:UIControlStateNormal];
+            b.titleLabel.font = [t bodyFontOfSize:12.5 weight:UIFontWeightSemibold];
+            b.tintColor = t.textPrimary;
+            b.backgroundColor = CLDRowFill();
+            b.layer.cornerRadius = 15;
+            b.layer.cornerCurve = kCACornerCurveContinuous;
+            b.layer.borderWidth = 1.0;
+            b.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.08].CGColor;
+            b.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
+            [b.heightAnchor constraintEqualToConstant:30].active = YES;
+            return b;
+        };
+        UIButton *pasteBtn = makeChip(@"doc.on.clipboard", CLDL(@"Вставить"));
+        UIButton *clearBtn = makeChip(@"xmark.circle", CLDL(@"Очистить"));
         __weak UITextField *wf = f;
+        CLDOn(pasteBtn, UIControlEventTouchUpInside, ^(__unused id sender) {
+            NSString *clip = UIPasteboard.generalPasteboard.string;
+            if (clip.length) {
+                wf.text = clip;
+                [[UISelectionFeedbackGenerator new] selectionChanged];
+            }
+        });
+        CLDOn(clearBtn, UIControlEventTouchUpInside, ^(__unused id sender) {
+            wf.text = @"";
+            [[UISelectionFeedbackGenerator new] selectionChanged];
+        });
+        UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[pasteBtn, clearBtn, [UIView new]]];
+        tools.axis = UILayoutConstraintAxisHorizontal;
+        tools.spacing = 8;
+        [body addArrangedSubview:tools];
+
         void (^finish)(void) = ^{
             CLDSheet *sh = ws;
             if (!sh) return;
@@ -907,15 +1054,22 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             [sh closeThen:^{ if (done) done(v); }];
         };
         CLDOn(f, UIControlEventEditingDidEndOnExit, ^(id sender) { finish(); });
-        UIButton *ok = CLDPrimaryButton(@"Готово");
-        CLDOn(ok, UIControlEventTouchUpInside, ^(id sender) { finish(); });
-        s->_footer = ok;
+
+        UIButton *cancel = CLDSecondaryButton(CLDL(@"Отмена"));
+        CLDOn(cancel, UIControlEventTouchUpInside, ^(__unused id sender) { [ws closeThen:nil]; });
+        UIButton *ok = CLDPrimaryButton(CLDL(@"Готово"));
+        CLDOn(ok, UIControlEventTouchUpInside, ^(__unused id sender) { finish(); });
+        UIStackView *pair = [[UIStackView alloc] initWithArrangedSubviews:@[cancel, ok]];
+        pair.axis = UILayoutConstraintAxisHorizontal;
+        pair.spacing = 10;
+        pair.distribution = UIStackViewDistributionFillEqually;
+        s->_footer = pair;
         s->_onAppear = ^{ [wf becomeFirstResponder]; };
     }];
     [sheet presentFrom:host];
 }
 
-// ---- actions ----
+// ---- actions (tinted squircle icon badges for every action row) ----
 
 + (void)showActionsFrom:(UIViewController *)host title:(NSString *)title subtitle:(NSString *)subtitle
                 actions:(NSArray<NSString *> *)actions symbols:(NSArray<NSString *> *)symbols
@@ -924,20 +1078,39 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     CLDSheet *sheet = [self sheetWithTitle:title subtitle:subtitle fill:^(CLDSheet *s, UIStackView *body) {
         CLDTheme *t = CLDTheme.shared;
         __weak CLDSheet *ws = s;
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
         [actions enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
             BOOL red = (NSInteger)i == destructive;
-            UIImageView *lead = nil;
+            UIView *lead = nil;
             if (i < symbols.count && symbols[i].length) {
-                lead = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbols[i] withConfiguration:cfg]];
-                lead.tintColor = red ? UIColor.systemRedColor : t.accentBright;
-                lead.contentMode = UIViewContentModeScaleAspectFit;
-                [lead.widthAnchor constraintEqualToConstant:24].active = YES;
-                [lead.heightAnchor constraintEqualToConstant:24].active = YES;
+                UIColor *tint = red ? UIColor.systemRedColor : t.accentBright;
+                UIView *badge = [UIView new];
+                badge.backgroundColor = [tint colorWithAlphaComponent:0.15];
+                badge.layer.cornerRadius = 10;
+                badge.layer.cornerCurve = kCACornerCurveContinuous;
+                badge.userInteractionEnabled = NO;
+                UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbols[i] withConfiguration:cfg]];
+                iv.tintColor = tint;
+                iv.contentMode = UIViewContentModeScaleAspectFit;
+                iv.translatesAutoresizingMaskIntoConstraints = NO;
+                [badge addSubview:iv];
+                [NSLayoutConstraint activateConstraints:@[
+                    [badge.widthAnchor constraintEqualToConstant:34],
+                    [badge.heightAnchor constraintEqualToConstant:34],
+                    [iv.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
+                    [iv.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
+                    [iv.widthAnchor constraintEqualToConstant:19],
+                    [iv.heightAnchor constraintEqualToConstant:19],
+                ]];
+                lead = badge;
             }
             CLDSheetRow *row = [[CLDSheetRow alloc] initWithTitle:name lead:lead trailing:nil];
             row.tag = (NSInteger)i;
-            if (red) row.label.textColor = UIColor.systemRedColor;
+            if (red) {
+                row.label.textColor = UIColor.systemRedColor;
+                row.fill.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.09];
+                row.fill.layer.borderColor = [UIColor.systemRedColor colorWithAlphaComponent:0.22].CGColor;
+            }
             CLDOn(row, UIControlEventTouchUpInside, ^(CLDSheetRow *sender) {
                 CLDSheet *sh = ws;
                 if (!sh || sh->_closing) return;

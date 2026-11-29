@@ -131,19 +131,33 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
 - (void)drawRect:(__unused CGRect)rect {
     CGContextRef c = UIGraphicsGetCurrentContext();
     CLDTheme *t = CLDTheme.shared;
-    CGFloat H = self.bounds.size.height - 20, W = H * 0.49, L = (self.bounds.size.width - W) / 2, T = 10;
-    // the phone: side buttons, a dark body, a thin edge
+    CGFloat H = self.bounds.size.height - 22, W = H * 0.49, L = (self.bounds.size.width - W) / 2, T = 11;
+
+    // Soft ambient studio glow halo behind the phone mockup matching the active accent
+    CGColorSpaceRef haloSp = CGColorSpaceCreateDeviceRGB();
+    NSArray *haloColors = @[(id)[t.accentBright colorWithAlphaComponent:0.26].CGColor,
+                            (id)[t.accentBright colorWithAlphaComponent:0.0].CGColor];
+    CGGradientRef halo = CGGradientCreateWithColors(haloSp, (__bridge CFArrayRef)haloColors, NULL);
+    CGPoint hc = CGPointMake(L + W / 2, T + H / 2);
+    CGContextDrawRadialGradient(c, halo, hc, W * 0.15, hc, MAX(W, H) * 0.72, 0);
+    CGGradientRelease(halo);
+    CGColorSpaceRelease(haloSp);
+
+    // Floating phone shadow + titanium bezel
     [[CLDTheme colorFromHex:0x2C2C30] setFill];
     [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(L + W - 1, T + H * 0.2, 3.2, H * 0.1) cornerRadius:1] fill];
     [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(L + W - 1, T + H * 0.36, 3.2, H * 0.16) cornerRadius:1] fill];
     [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(L - 2.2, T + H * 0.24, 3.2, H * 0.08) cornerRadius:1] fill];
     UIBezierPath *body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(L, T, W, H) cornerRadius:W * 0.16];
+    CGContextSaveGState(c);
+    CGContextSetShadowWithColor(c, CGSizeMake(0, 8), 16, [UIColor colorWithWhite:0 alpha:0.42].CGColor);
     [[CLDTheme colorFromHex:0x1B1B1F] setFill];
     [body fill];
-    [[t.textPrimary colorWithAlphaComponent:0.15] setStroke];
-    body.lineWidth = 1;
+    CGContextRestoreGState(c);
+    [[t.accentBright colorWithAlphaComponent:0.28] setStroke];
+    body.lineWidth = 1.2;
     [body stroke];
-    CGRect scr = CGRectInset(CGRectMake(L, T, W, H), 2.6, 2.6);
+    CGRect scr = CGRectInset(CGRectMake(L, T, W, H), 2.8, 2.8);
     CGFloat w = scr.size.width, h = scr.size.height;
     u = w / 100;
     CGContextSaveGState(c);
@@ -352,6 +366,17 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
         [[UIColor colorWithWhite:1 alpha:0.16 * c] setStroke];
         [edge stroke];
     }
+    // Live seek bar above nav (shows wavy seek bar & YouTube SponsorBlock green segment marker!)
+    CGFloat sy = top - 3.6 * u;
+    [[UIColor colorWithWhite:1 alpha:0.22] setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(5 * u, sy, w - 10 * u, 1.3 * u) cornerRadius:0.65 * u] fill];
+    [CLDTheme.shared.accentBright setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(5 * u, sy, (w - 10 * u) * 0.42, 1.3 * u) cornerRadius:0.65 * u] fill];
+    if ([CLDSettings.shared boolForKey:@"sponsor.skip"]) {
+        [[UIColor colorWithRed:0.0 green:0.83 blue:0.0 alpha:0.95] setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(5 * u + (w - 10 * u) * 0.56, sy - 0.3 * u, (w - 10 * u) * 0.22, 1.9 * u) cornerRadius:0.95 * u] fill];
+    }
+
     CGFloat y = top + 6 * u;
     UIColor *acc = CLDTheme.shared.accentBright;
     for (int i = 0; i < 5; i++) {
