@@ -214,24 +214,44 @@ struct ProductView: View {
     }
 
     @ViewBuilder private var localTikTokCard: some View {
-        HStack(spacing: 12) {
-            SparkIcon(systemName: model.tiktok != nil ? "checkmark.circle.fill" : "doc.badge.plus", size: 36)
-            VStack(alignment: .leading, spacing: 2) {
-                if let t = model.tiktok {
-                    Text(T("Выбран TikTok %@", t.version ?? "")).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
-                    Text("\(t.name) · \(Format.bytes(t.size))").font(Font2.rounded(12)).foregroundColor(Palette.muted).lineLimit(1)
-                } else {
-                    Text(T("Свой файл TikTok.ipa")).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
-                    Text(T("Выбери расшифрованный IPA из Файлов")).font(Font2.rounded(12)).foregroundColor(Palette.muted)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                SparkIcon(systemName: model.tiktok != nil ? "checkmark.circle.fill" : "doc.badge.plus", size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let t = model.tiktok {
+                        Text(T("Выбран TikTok %@", t.version ?? "")).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
+                        Text("\(t.name) · \(Format.bytes(t.size))").font(Font2.rounded(12)).foregroundColor(Palette.muted).lineLimit(1)
+                    } else if model.tiktokAsset != nil {
+                        Text(T("TikTok скачается с сервера")).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
+                        Text(T("Или выбери свой файл из Файлов")).font(Font2.rounded(12)).foregroundColor(Palette.muted)
+                    } else {
+                        Text(T("Свой файл TikTok.ipa")).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
+                        Text(T("Выбери расшифрованный IPA из Файлов")).font(Font2.rounded(12)).foregroundColor(Palette.muted)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(model.tiktok != nil ? T("Заменить") : T("Выбрать")) {
+                    Haptics.tap()
+                    model.requestImport(.tiktok)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(model.phase.isBusy)
+            }
+            if model.tiktok == nil && model.tiktokAsset == nil,
+               let armURL = URL(string: "https://armconverter.com/store/us/app/tiktok-videos-shop-live/id835599320?bundleId=com.zhiliaoapp.musically") {
+                Link(destination: armURL) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle")
+                        Text(T("Скачать TikTok IPA (ARMConverter)"))
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                    }
+                    .font(Font2.rounded(13, .semibold))
+                    .foregroundColor(Palette.sky)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.sky.opacity(0.12)))
                 }
             }
-            Spacer(minLength: 8)
-            Button(model.tiktok != nil ? T("Заменить") : T("Выбрать")) {
-                Haptics.tap()
-                model.requestImport(.tiktok)
-            }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(model.phase.isBusy)
         }
         .card(padding: 14)
     }

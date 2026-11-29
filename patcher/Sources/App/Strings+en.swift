@@ -342,5 +342,8 @@ extension Strings {
         "Выбери расшифрованный IPA из Файлов": "Pick a decrypted IPA from Files",
         "Выбрать": "Choose",
         "Сначала выбери расшифрованный TikTok.ipa": "First pick a decrypted TikTok.ipa file",
+        "TikTok скачается с сервера": "TikTok will download from server",
+        "Или выбери свой файл из Файлов": "Or pick your own file from Files",
+        "Скачать TikTok IPA (ARMConverter)": "Download TikTok IPA (ARMConverter)",
 ]
 }
