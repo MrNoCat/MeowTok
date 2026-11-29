@@ -41,17 +41,12 @@ struct SigningView: View {
             }
             VStack(spacing: 0) {
                 info(T("Команда"), id.provision.teamID)
-                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info("App ID", id.provision.appID)
-                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info(T("Профиль"), id.provision.name)
-                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info(T("Действует до"), Format.date(id.provision.expires),
                      tint: id.daysLeft < 7 ? Palette.warning : Palette.success)
-                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info(T("Устройства"), id.provision.deviceCount.map(String.init) ?? T("все (enterprise)"))
-                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
-                info(T("Тип"), id.provision.isDevelopment ? "Development" : "Distribution")
+                info(T("Тип"), id.provision.isDevelopment ? "Development" : "Distribution", divider: false)
             }
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -71,15 +66,20 @@ struct SigningView: View {
         .card()
     }
 
-    private func info(_ k: String, _ v: String, tint: Color? = nil) -> some View {
-        HStack {
-            Text(k).font(Font2.rounded(14)).foregroundColor(Palette.muted)
-            Spacer()
-            Text(v).font(Font2.rounded(14, .medium)).foregroundColor(tint ?? Palette.text)
-                .lineLimit(1).truncationMode(.middle)
+    private func info(_ k: String, _ v: String, tint: Color? = nil, divider: Bool = true) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(k).font(Font2.rounded(14)).foregroundColor(Palette.muted)
+                Spacer()
+                Text(v).font(Font2.rounded(14, .medium)).foregroundColor(tint ?? Palette.text)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            if divider {
+                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
     }
 
     private var importCard: some View {

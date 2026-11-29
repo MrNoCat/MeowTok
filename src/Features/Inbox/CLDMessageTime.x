@@ -15,6 +15,7 @@
 
 static const CGFloat kTimeLine = 26;
 static const void *kTimeKey = &kTimeKey;
+static const void *kTimePassKey = &kTimePassKey;
 
 static BOOL CLDTimeOn(void) { return [CLDSettings.shared boolForKey:@"chat.exactTime"]; }
 
@@ -166,15 +167,13 @@ static BOOL CLDViewHasText(UIView *root, UIView *skip, int depth) {
     return NO;
 }
 
-%hook AWEIMMessageBaseCellView
-- (void)layoutSubviews {
-    %orig;
+static void CLDLayoutTimeInCell(UIView *me) {
+    if (!me || !me.superview) return;
     @try {
-        UIView *me = (UIView *)self;
         UILabel *l = objc_getAssociatedObject(me, kTimeKey);
         // Hide timestamp when the cell is lifted/cloned into a long-press reaction preview overlay.
         if (!CLDInChatList(me)) { l.hidden = YES; return; }
-        id msg = CLDTimeOn() && gTaller && CLDIsPersonMessage(self) ? CLDSafeKV(self, @"message") : nil;
+        id msg = CLDTimeOn() && gTaller && CLDIsPersonMessage(me) ? CLDSafeKV(me, @"message") : nil;
         NSTimeInterval t = msg ? CLDMessageTime(msg) : 0;
         if (t <= 0) { l.hidden = YES; return; }
         if (!l) {
@@ -191,6 +190,7 @@ static BOOL CLDViewHasText(UIView *root, UIView *skip, int depth) {
         if (![l.text isEqualToString:text]) l.text = text;
         BOOL dark = CLDMsgViewIsDark(me);
         CGFloat W = me.bounds.size.width, H = me.bounds.size.height;
+        if (W < 40 || H < 10) return;
         id fromMeVal = CLDSafeKV(msg, @"sendFromMe");
         BOOL hasSide = [fromMeVal respondsToSelector:@selector(boolValue)];
         BOOL mineHint = hasSide ? [fromMeVal boolValue] : NO;
@@ -205,34 +205,64 @@ static BOOL CLDViewHasText(UIView *root, UIView *skip, int depth) {
 
         BOOL hasText = bv ? CLDViewHasText(bv, l, 0) : CLDViewHasText(me, l, 0);
 
-        // Track bubble foot and any under-cell status («Просмотрено» / reactions).
+        // Track bubble foot, reaction pills hanging off the bottom edge (which overlap bubbleMaxY by ~10-28 pt
+        // and may live in me, inside bv.subviews, or as a sibling inside the enclosing cell's contentView),
+        // and any under-cell status («Просмотрено»).
         CGFloat bubbleMaxY = CGRectIsNull(bubble) ? H - kTimeLine : CGRectGetMaxY(bubble);
         CGFloat foot = bubbleMaxY;
         CGRect statusRect = CGRectNull;
-        for (NSString *k in @[@"underBubbleView", @"emojiReplyView", @"bigAImojiReactionView", @"underCellView"]) {
-            UIView *u = CLDSafeKV(me, k);
-            if (![u isKindOfClass:UIView.class] || u.hidden || u.alpha < 0.05 || ![u isDescendantOfView:me] || u.bounds.size.height < 1) continue;
-            CGRect f = [u convertRect:u.bounds toView:me];
-            if (CGRectGetMinY(f) >= bubbleMaxY - 4) {
-                foot = MAX(foot, CGRectGetMaxY(f));
-                if ([k isEqualToString:@"underCellView"] && f.size.height <= 28) statusRect = f;
+        CGRect reactionRect = CGRectNull;
+        UIView *cellContainer = (me.superview && ![me.superview isKindOfClass:UIScrollView.class] && fabs(me.superview.bounds.size.height - H) < 44) ? me.superview : nil;
+        NSArray<UIView *> *kvHosts = cellContainer ? @[me, cellContainer] : @[me];
+        for (UIView *host in kvHosts) {
+            for (NSString *k in @[@"underBubbleView", @"emojiReplyView", @"bigAImojiReactionView", @"reactionView", @"reactionListView", @"propertyView", @"diggView", @"underCellView"]) {
+                UIView *u = CLDSafeKV(host, k);
+                if (![u isKindOfClass:UIView.class] || u == me || u == bv || u == l || u.hidden || u.alpha < 0.05 || u.bounds.size.height < 1) continue;
+                if (!u.window && !u.superview) continue;
+                CGRect f = [u convertRect:u.bounds toView:me];
+                if (CGRectGetMaxY(f) > bubbleMaxY + 2 && CGRectGetMinY(f) >= bubbleMaxY - 32 && CGRectGetMaxY(f) <= H + 24) {
+                    foot = MAX(foot, CGRectGetMaxY(f));
+                    if ([k isEqualToString:@"underCellView"] && f.size.height <= 28) statusRect = f;
+                    else if (f.size.width <= W * 0.80 && f.size.height <= 64) reactionRect = CGRectIsNull(reactionRect) ? f : CGRectUnion(reactionRect, f);
+                }
             }
         }
         if (!CGRectIsNull(bubble)) {
             NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:me.subviews];
-            for (int d = 0; d < 3 && level.count; d++) {
+            if (cellContainer) {
+                for (UIView *sib in cellContainer.subviews) {
+                    if (sib != me) [level addObject:sib];
+                }
+            }
+            for (int d = 0; d < 6 && level.count; d++) {
                 NSMutableArray *next = [NSMutableArray array];
                 for (UIView *v in level) {
-                    if (v == l || v.hidden || v.alpha < 0.05) continue;
+                    if (v == l || v == me || v.hidden || v.alpha < 0.05) continue;
+                    // Descend into mainBubbleView's children (reaction badges can overflow bv's bottom edge) without treating bv itself as a reaction.
+                    if (v == bv) { [next addObjectsFromArray:v.subviews]; continue; }
                     CGRect f = [v convertRect:v.bounds toView:me];
-                    if (f.size.height >= H - kTimeLine - 1) { [next addObjectsFromArray:v.subviews]; continue; }
+                    if (f.size.height >= H - kTimeLine - 1 || f.size.width >= W - 4) { [next addObjectsFromArray:v.subviews]; continue; }
                     if (f.size.height < 6 || f.size.width < 6) continue;
-                    // Only count visible content below the bubble (skip invisible layout wrappers).
-                    BOOL visibleContent = [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UIButton.class]
-                        || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.05);
-                    if (visibleContent && CGRectGetMinY(f) >= bubbleMaxY - 2 && CGRectGetMaxY(f) <= H - 1) {
+                    // Skip avatar circles beside the bubble (far left on incoming messages)
+                    BOOL isAvatar = fabs(f.size.width - f.size.height) < 3 && f.size.width >= 26 && f.size.width <= 46 && CGRectGetMaxX(f) <= CGRectGetMinX(bubble) + 4;
+                    if (isAvatar) continue;
+                    NSString *cn = NSStringFromClass(v.class);
+                    BOOL looksReaction = [cn containsString:@"Reaction"] || [cn containsString:@"Emoji"] || [cn containsString:@"Reply"]
+                        || [cn containsString:@"Property"] || [cn containsString:@"Digg"];
+                    BOOL isReactionBar = [v isKindOfClass:UICollectionView.class] && f.size.height >= 14 && f.size.height <= 56;
+                    BOOL visibleContent = looksReaction || isReactionBar
+                        || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UIButton.class]
+                        || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.05)
+                        || (v.layer.cornerRadius >= 8 && v.layer.borderWidth > 0);
+                    BOOL nearBubbleX = CGRectGetMaxX(f) >= CGRectGetMinX(bubble) - 24 && CGRectGetMinX(f) <= CGRectGetMaxX(bubble) + 24;
+                    // Catch reaction pills hanging over the bottom edge of the bubble (minY up to 32 pt above bubbleMaxY!)
+                    if (visibleContent && CGRectGetMaxY(f) > bubbleMaxY + 2 && CGRectGetMinY(f) >= bubbleMaxY - 32 && CGRectGetMaxY(f) <= H + 24) {
                         foot = MAX(foot, CGRectGetMaxY(f));
-                        if (CGRectIsNull(statusRect) && [v isKindOfClass:UILabel.class] && f.size.height <= 24) statusRect = f;
+                        if (CGRectIsNull(statusRect) && [v isKindOfClass:UILabel.class] && !looksReaction && f.size.height <= 24 && CGRectGetMinY(f) >= bubbleMaxY) {
+                            statusRect = f;
+                        } else if (nearBubbleX && f.size.height >= 14 && f.size.width >= 14 && f.size.height <= 64 && f.size.width <= W * 0.80) {
+                            reactionRect = CGRectIsNull(reactionRect) ? f : CGRectUnion(reactionRect, f);
+                        }
                     } else if (v.subviews.count) {
                         [next addObjectsFromArray:v.subviews];
                     }
@@ -246,8 +276,20 @@ static BOOL CLDViewHasText(UIView *root, UIView *skip, int depth) {
         l.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightRegular];
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
 
-        // Tier 1: Clean vertical room below bubble + status/reactions -> plain muted timestamp below (never overlaps bubble).
-        if (foot + 2 + ts.height <= H + 1) {
+        // Tier 0: Message has a reaction emoji pill (❤️ etc.) hanging off the bottom edge ->
+        // place timestamp cleanly BESIDE the reaction pill on the same row (NEVER under/behind the emoji!).
+        if (!CGRectIsNull(reactionRect) && ((!mine && W - CGRectGetMaxX(reactionRect) >= ts.width + 14) || (mine && CGRectGetMinX(reactionRect) >= ts.width + 14))) {
+            l.backgroundColor = UIColor.clearColor;
+            l.layer.cornerRadius = 0;
+            l.textColor = mutedCol;
+            l.alpha = 0.62;
+            CGFloat x = mine ? (CGRectGetMinX(reactionRect) - ts.width - 8) : (CGRectGetMaxX(reactionRect) + 8);
+            CGFloat y = MIN(H - ts.height - 1, MAX(bubbleMaxY + 2, CGRectGetMidY(reactionRect) - ts.height / 2.0));
+            CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
+            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        }
+        // Tier 1: Clean vertical room below bubble + status/reactions -> plain muted timestamp below (never overlaps bubble or reaction).
+        else if (foot + 2 + ts.height <= H + 1) {
             l.backgroundColor = UIColor.clearColor;
             l.layer.cornerRadius = 0;
             l.textColor = mutedCol;
@@ -303,12 +345,31 @@ static BOOL CLDViewHasText(UIView *root, UIView *skip, int depth) {
             l.alpha = 0.62;
             me.clipsToBounds = NO;
             CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - pts.width : 16) : (mine ? CGRectGetMaxX(bubble) - pts.width - 2 : CGRectGetMinX(bubble) + 2);
-            CGFloat y = CGRectIsNull(bubble) ? MAX(2, H - pts.height - 1) : (CGRectGetMaxY(bubble) + 1);
+            CGFloat y = CGRectIsNull(bubble) ? MAX(2, H - pts.height - 1) : (MAX(bubbleMaxY, foot) + 2);
             CGRect f = CGRectMake(MAX(4, MIN(W - pts.width - 4, x)), round(y), pts.width, pts.height);
             if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
         }
         if (me.subviews.lastObject != l) [me bringSubviewToFront:l];
     } @catch (__unused NSException *e) {}
+}
+
+%hook AWEIMMessageBaseCellView
+- (void)layoutSubviews {
+    %orig;
+    UIView *me = (UIView *)self;
+    CLDLayoutTimeInCell(me);
+    // Subclasses (AWEIMUserMessageCellView / text/media cells) often lay out reaction emoji pills AFTER
+    // calling [super layoutSubviews]; run one coalesced pass on the next main-queue turn to reposition beside them.
+    if (!objc_getAssociatedObject(me, kTimePassKey)) {
+        objc_setAssociatedObject(me, kTimePassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *wme = me;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *strongMe = wme;
+            if (!strongMe) return;
+            objc_setAssociatedObject(strongMe, kTimePassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            CLDLayoutTimeInCell(strongMe);
+        });
+    }
 }
 %end
 
