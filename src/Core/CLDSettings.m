@@ -144,7 +144,8 @@ static BOOL CLDAlwaysOn(NSString *key) {
                [key isEqualToString:@"sponsor.merge"] ||
                [key isEqualToString:@"sponsor.notify"] ||
                [key isEqualToString:@"sponsor.stats"] ||
-               [key isEqualToString:@"sponsor.cloudSync"])) return YES;
+               [key isEqualToString:@"sponsor.cloudSync"] ||
+               [key isEqualToString:@"sponsor.autoLearn"])) return YES;
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
 - (BOOL)boolForKey:(NSString *)key {

@@ -74,6 +74,8 @@ NSString *CLDSponsorCurrentVideoID(void);
 double CLDSponsorCurrentTime(void);
 double CLDSponsorCurrentDuration(void);
 NSString *CLDSponsorLiveStatus(void);
+NSString *CLDSponsorLearnedSummary(void);
+void CLDSponsorRefreshLearned(void (^done)(BOOL ok));
 void CLDSponsorSubmitManual(double start, double end, NSString *category, void (^done)(BOOL ok, NSString *msg));
 BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases);   // CLDSponsorSpeech.m (RU/UK/EN)
 NSString *CLDSponsorName(NSString *sid);
@@ -2707,10 +2709,18 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                     [ws rebuild];
                 }];
             }],
-            [self groupRow:CLDL(@"Облако и разметка")],
+            [self groupRow:CLDL(@"Облако и самообучение")],
             [self toggleRow:@"icloud.fill" title:CLDL(@"Сервер Cloudflare Workers")
-                   subtitle:CLDL(@"синхронизация общих сегментов SponsorBlock в реальном времени") key:@"sponsor.cloudSync"],
-            [self linkRow:@"flag.fill" title:CLDL(@"Отметить рекламу на этом видео")
+                   subtitle:CLDL(@"автоматически подгружает рекламу, отмеченную пользователями") key:@"sponsor.cloudSync"],
+            [self toggleRow:@"brain.head.profile" title:CLDL(@"Самообучение SponsorBlock")
+                   subtitle:CLDL(@"запоминает звук и фразы отмеченной рекламы и скипает её в других видео") key:@"sponsor.autoLearn"],
+            [self valueRow:@"sparkles.rectangle.stack" title:CLDL(@"Обученная база") value:CLDSponsorLearnedSummary() tap:^{
+                CLDSponsorRefreshLearned(^(BOOL ok) {
+                    [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
+                    [ws rebuild];
+                });
+            }],
+            [self linkRow:@"flag.fill" title:CLDL(@"Отметить и обучить на этом видео")
                  subtitle:CLDSponsorLiveStatus() tap:^{ [ws submitSponsorSegment]; }],
             [self groupRow:CLDL(@"Статистика и кэш")],
             [self toggleRow:@"chart.line.uptrend.xyaxis" title:CLDL(@"Собирать статистику")

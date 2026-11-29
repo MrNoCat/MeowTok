@@ -27,6 +27,13 @@ static BOOL CLDSponsorMergeOn(void)     { return [CLDSettings.shared boolForKey:
 static BOOL CLDSponsorNotifyOn(void)    { return [CLDSettings.shared boolForKey:@"sponsor.notify"]; }
 static BOOL CLDSponsorStatsOn(void)     { return [CLDSettings.shared boolForKey:@"sponsor.stats"]; }
 static BOOL CLDSponsorCloudOn(void)     { return [CLDSettings.shared boolForKey:@"sponsor.cloudSync"]; }
+static BOOL CLDSponsorAutoLearnOn(void) { return [CLDSettings.shared boolForKey:@"sponsor.autoLearn"]; }
+
+// Global self-learned cloud pack (loaded from Cloudflare Workers & cached locally).
+static NSArray<NSDictionary *> *gLearnedFPs;
+static NSArray<NSDictionary *> *gLearnedPhrases;
+void CLDSponsorAudioSetLearned(NSArray<NSDictionary *> *items);
+NSString *CLDSponsorAudioCaptureFingerprint(double maxSec);
 
 static double CLDSponsorThreshold(void) {
     NSInteger pct = [CLDSettings.shared integerForKey:@"sponsor.confidence"];
@@ -316,6 +323,19 @@ static NSString *CLDClassifyCue(NSString *text, NSString *window, NSArray<NSStri
             return k;
         }
     }
+    // 1b. Self-learned community ad phrases (synced from Cloudflare Workers / user marks).
+    for (NSDictionary *lp in gLearnedPhrases) {
+        NSString *ph = lp[@"phrase"];
+        NSString *cat = lp[@"category"] ?: @"generic";
+        if (![ph isKindOfClass:NSString.class] || ph.length < 4) continue;
+        if ([CLDSponsorIDs() containsObject:cat] && !CLDSponsorEnabled(cat)) continue;
+        if ([t containsString:ph]) {
+            NSInteger votes = [lp[@"votes"] integerValue];
+            double conf = votes >= 2 ? 0.93 : (sigWin >= 1 ? 0.90 : 0.86);
+            if (outConf) *outConf = conf;
+            return cat;
+        }
+    }
     NSDictionary *brands = CLDSponsorBrandWords();
     for (NSString *sid in CLDSponsorIDs()) {
         if ([sid isEqualToString:@"generic"] || !CLDSponsorEnabled(sid)) continue;
@@ -362,6 +382,14 @@ static NSArray<NSString *> *CLDSpeechTriggerPhrases(void) {
     if (CLDSponsorEnabled(@"betting"))   [set addObjectsFromArray:@[@"ванвин", @"фонбет", @"винлайн", @"мелбет", @"фрибет"]];
     if (CLDSponsorEnabled(@"generic"))   [set addObjectsFromArray:@[@"по промокоду", @"вводи промокод", @"за промокодом", @"ссылка в шапке", @"ссылка в описании", @"посилання в описі", @"спонсор ролика", @"promo code", @"link in bio"]];
     if (CLDSponsorEnabled(@"outro"))     [set addObjectsFromArray:@[@"мой телеграм канал", @"мій телеграм канал", @"залетай в тгк"]];
+    // Include community-learned ad phrases in offline speech recognition too!
+    for (NSDictionary *lp in gLearnedPhrases) {
+        NSString *ph = lp[@"phrase"];
+        NSString *cat = lp[@"category"] ?: @"generic";
+        if ([ph isKindOfClass:NSString.class] && ph.length >= 4 && (![CLDSponsorIDs() containsObject:cat] || CLDSponsorEnabled(cat))) {
+            [set addObject:ph];
+        }
+    }
     return set.array;
 }
 
@@ -626,6 +654,115 @@ NSString *CLDSponsorLiveStatus(void) {
     return [NSString stringWithFormat:CLDL(@"Видео %@ · сегментов: %lu · %.0f/%.0f с"),
             gAweme, (unsigned long)n, CLDSponsorCurrentTime(), CLDSponsorCurrentDuration()];
 }
+static NSArray<NSString *> *CLDExtractLearnedPhrases(double start, double end) {
+    static NSSet<NSString *> *stops;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        stops = [NSSet setWithArray:@[@"это", @"как", @"что", @"для", @"или", @"при", @"под", @"над", @"уже", @"еще",
+                                      @"тут", @"там", @"вот", @"все", @"всё", @"мне", @"тебе", @"вам", @"нас", @"вас",
+                                      @"просто", @"очень", @"привет", @"ребята", @"короче", @"сегодня", @"видео",
+                                      @"the", @"and", @"for", @"with", @"this", @"that", @"from", @"your", @"have"]];
+    });
+    NSMutableOrderedSet<NSString *> *out = [NSMutableOrderedSet orderedSet];
+    for (CLDCue *c in gLastCues) {
+        if (c.end < start - 1.5 || c.start > end + 1.5) continue;
+        NSString *clean = CLDFold(c.text ?: @"");
+        NSArray<NSString *> *words = [clean componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet];
+        NSMutableArray<NSString *> *good = [NSMutableArray array];
+        for (NSString *w in words) {
+            if (w.length >= 3 && ![stops containsObject:w]) [good addObject:w];
+        }
+        // Extract distinctive 2-word ad phrases (e.g. «промокод скидка», «скачай приложение», «лучший впн»).
+        for (NSUInteger i = 0; i + 1 < good.count && out.count < 6; i++) {
+            NSString *bi = [NSString stringWithFormat:@"%@ %@", good[i], good[i + 1]];
+            if (bi.length >= 6 && bi.length <= 44) [out addObject:bi];
+        }
+        if (out.count >= 6) break;
+    }
+    return out.array;
+}
+
+static void CLDApplyLearnedPack(NSDictionary *doc) {
+    if (![doc isKindOfClass:NSDictionary.class]) return;
+    NSArray *fps = [doc[@"fingerprints"] isKindOfClass:NSArray.class] ? doc[@"fingerprints"] : @[];
+    NSArray *phs = [doc[@"phrases"] isKindOfClass:NSArray.class] ? doc[@"phrases"] : @[];
+    gLearnedFPs = fps;
+    gLearnedPhrases = phs;
+    CLDSponsorAudioSetLearned(fps);
+}
+
+static void CLDLoadCachedLearnedPack(void) {
+    id cached = [CLDSettings.shared objectForKey:@"sponsor.learnedPack"];
+    if ([cached isKindOfClass:NSDictionary.class]) CLDApplyLearnedPack(cached);
+}
+
+static void CLDSponsorAudioSync(void);
+void CLDSponsorRefreshLearned(void (^done)(BOOL ok)) {
+    if (!CLDSponsorCloudOn()) { if (done) done(NO); return; }
+    NSURL *url = [NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/v1/learned"]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.timeoutInterval = 8.0;
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        if (e || !d.length) {
+            if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
+            return;
+        }
+        id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if (![obj isKindOfClass:NSDictionary.class]) {
+            if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [CLDSettings.shared setObject:obj forKey:@"sponsor.learnedPack"];
+            CLDApplyLearnedPack(obj);
+            if (CLDSponsorOn()) CLDSponsorAudioSync();
+            CLDLog(@"tiktokblock learn: synced %lu audio FP(s), %lu phrase(s)",
+                   (unsigned long)gLearnedFPs.count, (unsigned long)gLearnedPhrases.count);
+            if (done) done(YES);
+        });
+    }] resume];
+}
+
+static void CLDSendLearnSignal(NSString *category, double duration, NSString *fpB64, NSArray<NSString *> *phrases) {
+    if (!CLDSponsorAutoLearnOn()) return;
+    if (!fpB64.length && !phrases.count) return;
+    // Update local learned model immediately so it works on the very next video!
+    NSMutableArray *newFPs = gLearnedFPs ? [gLearnedFPs mutableCopy] : [NSMutableArray array];
+    if (fpB64.length) {
+        [newFPs addObject:@{ @"category": category ?: @"generic", @"dur": @(duration), @"fp_b64": fpB64, @"votes": @1 }];
+    }
+    NSMutableArray *newPhs = gLearnedPhrases ? [gLearnedPhrases mutableCopy] : [NSMutableArray array];
+    for (NSString *p in phrases) {
+        [newPhs addObject:@{ @"phrase": p, @"category": category ?: @"generic", @"votes": @1 }];
+    }
+    NSDictionary *localDoc = @{ @"fingerprints": newFPs, @"phrases": newPhs };
+    [CLDSettings.shared setObject:localDoc forKey:@"sponsor.learnedPack"];
+    CLDApplyLearnedPack(localDoc);
+    if (CLDSponsorOn()) CLDSponsorAudioSync();
+
+    if (!CLDSponsorCloudOn()) return;
+    NSMutableDictionary *payload = [@{
+        @"category": [CLDSponsorIDs() containsObject:category] ? category : @"generic",
+        @"duration": @(duration),
+        @"device_id": CLDSponsorDeviceID(),
+    } mutableCopy];
+    if (fpB64.length) payload[@"fp_b64"] = fpB64;
+    if (phrases.count) payload[@"phrases"] = phrases;
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!body) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/v1/learn"]]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 8.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(__unused NSData *d, __unused NSURLResponse *r, __unused NSError *e) {}] resume];
+}
+
+NSString *CLDSponsorLearnedSummary(void) {
+    return [NSString stringWithFormat:CLDL(@"%lu звуков · %lu фраз"),
+            (unsigned long)gLearnedFPs.count, (unsigned long)gLearnedPhrases.count];
+}
+
 void CLDSponsorSubmitManual(double start, double end, NSString *category, void (^done)(BOOL ok, NSString *msg)) {
     NSString *aid = gAweme;
     if (!aid.length) { if (done) done(NO, CLDL(@"Сначала открой видео в ленте.")); return; }
@@ -640,10 +777,28 @@ void CLDSponsorSubmitManual(double start, double end, NSString *category, void (
     seg.confidence = 0.98;
     seg.verified = YES;
     CLDAdoptSegments(aid, @[seg], YES);
+
+    // Self-learning: capture audio fingerprint + distinctive subtitle phrases and teach both local + Cloudflare!
+    NSString *fpB64 = CLDSponsorAutoLearnOn() ? CLDSponsorAudioCaptureFingerprint(4.0) : nil;
+    NSArray<NSString *> *phrases = CLDSponsorAutoLearnOn() ? CLDExtractLearnedPhrases(seg.start, seg.end) : @[];
+    if (fpB64.length || phrases.count) {
+        CLDSendLearnSignal(seg.category, seg.end - seg.start, fpB64, phrases);
+    }
+
+    NSString *learnNote = (fpB64.length && phrases.count)
+        ? CLDL(@"\nSponsorBlock также запомнил звук и фразы этой рекламы для автоматического пропуска в других видео.")
+        : fpB64.length
+            ? CLDL(@"\nSponsorBlock запомнил звук этой рекламы и будет автоматически пропускать её в других видео.")
+            : phrases.count
+                ? CLDL(@"\nSponsorBlock запомнил фразы этой рекламы для других видео.")
+                : @"";
+
     if (CLDSponsorCloudOn()) {
-        CLDUploadSegmentToCloud(seg, done);
+        CLDUploadSegmentToCloud(seg, ^(BOOL ok, NSString *msg) {
+            if (done) done(ok, [msg stringByAppendingString:learnNote]);
+        });
     } else {
-        if (done) done(YES, CLDL(@"Сегмент сохранён локально в SQLite."));
+        if (done) done(YES, [CLDL(@"Сегмент сохранён локально в SQLite.") stringByAppendingString:learnNote]);
     }
 }
 
@@ -1165,6 +1320,8 @@ BOOL CLDModDisabled(void);
     %init;
     if (objc_getClass("TTVideoEngine")) %init(SponsorEngine);
     dispatch_async(dispatch_get_main_queue(), ^{
+        CLDLoadCachedLearnedPack();
+        if (CLDSponsorOn()) CLDSponsorRefreshLearned(nil);
         gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *t) {
             @try { CLDSponsorPollTimerTick(); } @catch (__unused NSException *e) {}
         }];

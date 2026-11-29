@@ -217,11 +217,10 @@ jobs:
           MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by @m3owmeres)
 
           Что нового:
-          • Исправлен движок SponsorBlock под TikTok 47.9.0:
-            - Прямой хук TTVideoEngine + таймер отслеживания 4 раза/сек (теперь реально работает и перематывает на ВСЕХ видео, даже коротких без видимой полоски прогресса)
-            - Надёжная перемотка через проверенные селекторы MusicallyCore (setCurrentPlaybackTime:complete:renderComplete: / complete: / feed VC / slider)
-            - Полноценный парсер субтитров TikTok 47.9.0: проверяет все пути (cla.captionList, claInfo.captionInfos, captionModel, subtitleInfos), парсит и WebVTT, и JSON-субтитры, плюс подсказки из описания видео
-          • Запущен общий сервер SponsorBlock на Cloudflare Workers (meowtok-sponsorblock.egorillarionov69.workers.dev) с KV-хранилищем, дедупликацией и голосованием + кнопка «Отметить рекламу» прямо на текущем видео!
+          • Самообучающийся автоматический SponsorBlock (TikTokBlock + Cloudflare Workers):
+            - Когда любой пользователь отмечает рекламу на видео, MeowTok автоматически снимает её звуковой отпечаток (Haitsma–Kalker fingerprint) и выделяет ключевые фразы из субтитров, сохраняя локально и отправляя в облачную базу Cloudflare Workers (/api/v1/learn)
+            - Все установки MeowTok автоматически подгружают обученную базу (/api/v1/learned) и сами блокируют эту же рекламу по звуку и фразам в ДРУГИХ видео — даже без субтитров и без знания ID видео!
+            - В настройках SponsorBlock добавлены переключатель «Самообучение SponsorBlock» и счётчик обученной базы (звуки и фразы) с обновлением по нажатию
           NOTES
 
       - name: Publish GitHub Release

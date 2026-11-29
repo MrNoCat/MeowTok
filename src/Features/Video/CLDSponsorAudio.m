@@ -376,6 +376,12 @@ static CLDRef gRefs[] = {
 static const int kRefs = sizeof gRefs / sizeof gRefs[0];
 static _Atomic bool gRefsReady;
 
+// Self-learned community audio fingerprints (loaded from Cloudflare Workers & local marks).
+#define MAX_LEARNED_REFS 64
+typedef struct { char sid[32]; uint32_t *fp; size_t n; double dur; } CLDLearnedRef;
+static CLDLearnedRef gLearnedRefs[MAX_LEARNED_REFS];
+static int gLearnedCount = 0;
+
 static void CLDLoadRefs(void) {
     NSString *dir = NSTemporaryDirectory();
     for (int r = 0; r < kRefs; r++) {
@@ -446,15 +452,19 @@ static void CLDAnalyse(void) {
     static int candRef = -1; static size_t candO; static double candAt;
     static double lastNear;
     double nowT = CFAbsoluteTimeGetCurrent();
-    for (int r = 0; r < kRefs; r++) {
-        CLDRef *ref = &gRefs[r];
-        if (ref->n < FP_K) continue;
-        NSString *sid = @(ref->sid);
+    int totalRefs = kRefs + gLearnedCount;
+    for (int r = 0; r < totalRefs; r++) {
+        const char *refSid = r < kRefs ? gRefs[r].sid : gLearnedRefs[r - kRefs].sid;
+        uint32_t *refFP = r < kRefs ? gRefs[r].fp : gLearnedRefs[r - kRefs].fp;
+        size_t refN = r < kRefs ? gRefs[r].n : gLearnedRefs[r - kRefs].n;
+        double refDur = r < kRefs ? gRefs[r].dur : gLearnedRefs[r - kRefs].dur;
+        if (!refFP || refN < FP_K) continue;
+        NSString *sid = @(refSid);
         if (gEnabledRef && !gEnabledRef(sid)) continue;
         int best = INT_MAX; size_t bestO = 0;
-        for (size_t o = 0; o + FP_K <= ref->n; o++) {
+        for (size_t o = 0; o + FP_K <= refN; o++) {
             int errs = 0;
-            for (int k = 0; k < FP_K && errs < best; k++) errs += __builtin_popcount(live[k] ^ ref->fp[o + k]);
+            for (int k = 0; k < FP_K && errs < best; k++) errs += __builtin_popcount(live[k] ^ refFP[o + k]);
             if (errs < best) { best = errs; bestO = o; }
         }
         double ber = best / (double)(FP_K * 32);
@@ -467,19 +477,81 @@ static void CLDAnalyse(void) {
         }
         if (ber < 0.42 && nowT - lastNear > 5) {
             lastNear = nowT;
-            CLDLog(@"sponsor sound: closest %s BER %.2f at %.1f s%@", ref->sid, ber, bestO * (double)FP_HOP / FP_SR, sure ? @" → match" : @"");
+            CLDLog(@"sponsor sound: closest %s BER %.2f at %.1f s%@", refSid, ber, bestO * (double)FP_HOP / FP_SR, sure ? @" → match" : @"");
         }
         if (sure) {
             candRef = -1;
             double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;   // where in the clip the sound is now
-            double left = ref->dur - into;
-            CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", ref->sid, ber, into, left);
+            double left = MAX(1.5, refDur - into);
+            CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
             gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.0, left + 1.5);
             CLDFPReset(&gLive, rate);
             if (gOnHit && left > 0.4) dispatch_async(dispatch_get_main_queue(), ^{ gOnHit(sid, left, into); });
             return;
         }
     }
+}
+
+// Replace the active set of community-learned audio fingerprints (called on sync / manual learn).
+static void CLDAudioInstall(void);
+void CLDSponsorAudioSetLearned(NSArray<NSDictionary *> *items) {
+    CLDAudioInstall();
+    NSArray<NSDictionary *> *copy = [items copy];
+    dispatch_async(gQ, ^{
+        for (int i = 0; i < gLearnedCount; i++) {
+            free(gLearnedRefs[i].fp);
+            gLearnedRefs[i].fp = NULL;
+            gLearnedRefs[i].n = 0;
+        }
+        gLearnedCount = 0;
+        for (NSDictionary *it in copy) {
+            if (gLearnedCount >= MAX_LEARNED_REFS) break;
+            if (![it isKindOfClass:NSDictionary.class]) continue;
+            NSString *b64 = it[@"fp_b64"];
+            NSString *cat = it[@"category"];
+            double dur = [it[@"dur"] doubleValue];
+            if (![b64 isKindOfClass:NSString.class] || ![cat isKindOfClass:NSString.class]) continue;
+            NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+            size_t cnt = raw.length / sizeof(uint32_t);
+            if (cnt < FP_K || cnt > 600) continue;
+            uint32_t *buf = malloc(cnt * sizeof(uint32_t));
+            if (!buf) continue;
+            memcpy(buf, raw.bytes, cnt * sizeof(uint32_t));
+            CLDLearnedRef *dst = &gLearnedRefs[gLearnedCount++];
+            strlcpy(dst->sid, cat.UTF8String, sizeof dst->sid);
+            dst->fp = buf;
+            dst->n = cnt;
+            dst->dur = dur >= 2.5 ? dur : (cnt * (double)FP_HOP / FP_SR);
+        }
+        CLDLog(@"sponsor sound: loaded %d learned community fingerprint(s)", gLearnedCount);
+    });
+}
+
+// Snapshot the most recent ~3–4 seconds of live decoded video audio fingerprint as Base64 for self-learning.
+NSString *CLDSponsorAudioCaptureFingerprint(double maxSec) {
+    if (!gQ) return nil;
+    __block NSString *b64 = nil;
+    dispatch_sync(gQ, ^{
+        // Drain any latest ring samples into gLive first.
+        uint64_t w = atomic_load_explicit(&gWritten, memory_order_acquire);
+        uint32_t rate = atomic_load_explicit(&gRingRate, memory_order_relaxed);
+        if (rate && rate == gLiveRate && w >= gRead && w - gRead <= RING / 2) {
+            float chunk[4096];
+            while (gRead < w) {
+                size_t n = (size_t)MIN((uint64_t)4096, w - gRead);
+                for (size_t i = 0; i < n; i++) chunk[i] = gRing[(gRead + i) & (RING - 1)];
+                CLDFPFeed(&gLive, chunk, n);
+                gRead += n;
+            }
+        }
+        if (gLive.fpN < FP_K) return;
+        size_t want = (size_t)lround(MAX(2.6, MIN(5.0, maxSec)) * FP_SR / FP_HOP);
+        size_t take = MIN(gLive.fpN, MAX((size_t)FP_K, want));
+        const uint32_t *ptr = gLive.fp + (gLive.fpN - take);
+        NSData *raw = [NSData dataWithBytes:ptr length:take * sizeof(uint32_t)];
+        b64 = [raw base64EncodedStringWithOptions:0];
+    });
+    return b64;
 }
 
 static void CLDAudioInstall(void) {
