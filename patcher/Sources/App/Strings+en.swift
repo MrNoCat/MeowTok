@@ -341,5 +341,6 @@ extension Strings {
         "Свой файл TikTok.ipa": "Local TikTok.ipa file",
         "Выбери расшифрованный IPA из Файлов": "Pick a decrypted IPA from Files",
         "Выбрать": "Choose",
+        "Сначала выбери расшифрованный TikTok.ipa": "First pick a decrypted TikTok.ipa file",
 ]
 }

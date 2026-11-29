@@ -441,10 +441,15 @@ final class PatcherModel: ObservableObject {
     /// TikTok version the selected mod was built for.
     var modTarget: String { selectedRelease?.tiktokVersion ?? "47.5.0" }
 
+    /// True when the user picked a local decrypted TikTok.ipa via Files.
+    var hasLocalTikTok: Bool {
+        tiktok != nil && FileManager.default.fileExists(atPath: Self.tiktokURL.path)
+    }
+
     /// Why "Собрать и установить" can't run right now (nil = ready).
     var installBlocker: String? {
         if selectedRelease == nil { return T("Нет релиза мода") }
-        if selectedRelease?.tiktokIPA == nil { return T("На сервере пока нет TikTok для этой версии") }
+        if selectedRelease?.tiktokIPA == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
         guard let identity else { return T("Добавь сертификат во вкладке «Сертификат»") }
         if identity.isExpired { return T("Профиль истёк — импортируй новый") }
         return nil
@@ -452,7 +457,7 @@ final class PatcherModel: ObservableObject {
 
     var exportBlocker: String? {
         if selectedRelease == nil { return T("Нет релиза мода") }
-        if selectedRelease?.tiktokIPA == nil { return T("На сервере пока нет TikTok для этой версии") }
+        if selectedRelease?.tiktokIPA == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
         return nil
     }
 
@@ -462,10 +467,12 @@ final class PatcherModel: ObservableObject {
     /// The server has the TikTok IPA for the selected mod.
     var tiktokAsset: GHAsset? { selectedRelease?.tiktokIPA }
 
-    /// The server's TikTok for the selected mod is already on this iPhone (1.2.0: the only TikTok the patcher uses).
+    /// Either the server's TikTok or a user-picked local TikTok.ipa is ready on this iPhone.
     var hasTikTokForSelected: Bool {
-        guard let r = selectedRelease, let a = r.tiktokIPA else { return false }
-        return hasServerTikTok(for: r, asset: a)
+        if let r = selectedRelease, let a = r.tiktokIPA {
+            return hasServerTikTok(for: r, asset: a)
+        }
+        return hasLocalTikTok
     }
 
     /// The same tag, or the same build under another number (a public release made from a beta keeps its CLD_BUILD).
@@ -900,11 +907,12 @@ final class PatcherModel: ObservableObject {
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("work", isDirectory: true)
         do {
-            // 0. The TikTok IPA comes only from the server (1.2.0). A missing file, another version, or a file once
-            //    picked by hand (1.0.x) is replaced by the server's copy for this mod: on a mod update for a new
-            //    TikTok the new file is simply downloaded.
-            guard let a = release.tiktokIPA else { throw PatchError.failed(T("На сервере пока нет TikTok для этой версии")) }
-            if !hasServerTikTok(for: release, asset: a) { try await fetchTikTok(release, a) }
+            // 0. Use TikTok IPA from the release if hosted, otherwise use the user's local TikTok.ipa from Files.
+            if let a = release.tiktokIPA {
+                if !hasServerTikTok(for: release, asset: a) { try await fetchTikTok(release, a) }
+            } else if !hasLocalTikTok {
+                throw PatchError.failed(T("Сначала выбери расшифрованный TikTok.ipa"))
+            }
             BuildLog.add("TikTok \(tiktok?.version ?? "?") ready")
             try Task.checkCancellation()
             // 1. Mod package (a few MB): cached per release, verified, unpacked.
