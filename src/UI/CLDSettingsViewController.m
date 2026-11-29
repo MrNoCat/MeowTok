@@ -1212,7 +1212,6 @@ static AVAudioPlayer *gMeow;
         CLDL(@"Шрифт"):             @[@"textformat", CLDL(@"семейство и размер")],
         CLDL(@"Смифно"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры, аварийка")],
         CLDL(@"Скрытие интерфейса"): @[@"eye.slash.circle.fill", CLDL(@"Tako, вкладки сверху")],
-        CLDL(@"Пожертвования"):      @[@"heart.fill", CLDL(@"поддержать создателя и разработчика")],
         CLDL(@"Мои бейджи"):        @[@"star.circle.fill", CLDL(@"бейджи и градиент ника")],
         CLDL(@"Мой ник"):           @[@"textformat.abc", CLDL(@"цвет ника — видят все")],
         CLDL(@"Разделы"):           @[@"ellipsis.circle.fill", CLDL(@"логи и отчёт для разработчика")],
@@ -1330,7 +1329,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     // печати, Иконка приложения, Регион, Скрытие интерфейса) are no longer tiles of their own.
     // 2.1.32: the reference's order of categories (Оформление, Профиль, Лента и видео, Чаты …)
     return @[@"Оформление", @"Профиль", @"Лента и видео", @"Чаты", @"Огонёк", @"Приватность", @"Мои бейджи", @"Смифно",
-             @"Пожертвования", @"Настройки мода"];
+             @"Настройки мода"];
 }
 - (NSString *)tileKeyFor:(NSString *)section {
     for (NSString *k in CLDTileDefaultOrder()) if ([CLDL(k) isEqualToString:section]) return k;
@@ -2940,24 +2939,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         alarmRow,
     ]];
 
-    CLDRowView *donNote = [[CLDRowView alloc] initWithSymbol:@"seal.fill"
-                                                       title:CLDL(@"Донат от 200 ₽ — бейдж саппорта")
-                                                    subtitle:CLDL(@"в комментарии к донату укажи свой юзернейм в TikTok")
-                                                    trailing:CLDTrailingNone];
-    donNote.detail = CLDL(@"Бейдж саппорта выдаётся при пожертвовании от 200 ₽. Чтобы мы знали, кому его выдать, в поле комментария при донате напиши свой точный юзернейм в TikTok (например @имя) — по нему выдаём бейдж вручную.");
-    [self addSection:CLDL(@"Пожертвования") rows:@[
-        [self groupRow:CLDL(@"Кому задонатить")],
-        [self linkRow:@"heart.fill" title:CLDL(@"Небесный — создатель") subtitle:CLDL(@"нажми, чтобы поддержать")
-                  tap:^{ [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://pay.cloudtips.ru/p/acf818f8"] options:@{} completionHandler:nil]; }],
-        // 0.82 (owner): the author whose feature ideas and some of the designs meowtok took.
-        [self linkRow:@"lightbulb.fill" title:CLDL(@"Нарезанный — идеи и дизайн") subtitle:CLDL(@"нажми, чтобы поддержать")
-                  tap:^{ [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://yoomoney.ru/to/4100118196133693"] options:@{} completionHandler:nil]; }],
-        [self linkRow:@"hammer.fill" title:CLDL(@"scrt — разработчик") subtitle:CLDL(@"нажми, чтобы поддержать")
-                  tap:^{ [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://pay.cloudtips.ru/p/1f4e54c0"] options:@{} completionHandler:nil]; }],
-        [self groupRow:CLDL(@"Бейдж саппорта")],
-        donNote,
-    ]];
-
     [self addSection:CLDL(@"Разделы") rows:@[
         // 2.1.7 (owner: «добавь встроенный редактор A/B-флагов»): its own row (it was only inside «Дополнительно»).
         [self linkRow:@"flag.2.crossed" title:CLDL(@"Флаги TikTok") subtitle:CLDL(@"редактор A/B-флагов: скрытые функции TikTok") tap:^{ CLDShowFlagsEditor(ws); }],
@@ -2991,12 +2972,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     l.textAlignment = NSTextAlignmentCenter;
     l.font = [t bodyFontOfSize:11 weight:UIFontWeightMedium];
     l.textColor = t.textMuted;
-    l.text = [NSString stringWithFormat:@"MeowTok — %@ (%@) · TikTok %@ · сделал @m3owmeres\nИспользует код SkyTok — © @nebeesny (GPL-3.0)",
+    l.text = [NSString stringWithFormat:@"MeowTok — %@ (%@) · TikTok %@ · сделал @m3owmeres",
               CLDUpdateName(), CLDVersionString(), CLD_TIKTOK_VERSION];
     l.alpha = 0.9;
     if (t.design == CLDDesignMaterial) {   // 2.1.24: two quiet lines under the last list, as in the reference
         l.font = [t bodyFontOfSize:12 weight:UIFontWeightRegular];
-        l.text = [NSString stringWithFormat:@"MeowTok — %@ (%@) · TikTok %@\nСделал @m3owmeres · Использует код SkyTok — © @nebeesny", CLDUpdateName(), CLDVersionString(), CLD_TIKTOK_VERSION];
+        l.text = [NSString stringWithFormat:@"MeowTok — %@ (%@) · TikTok %@\nСделал @m3owmeres", CLDUpdateName(), CLDVersionString(), CLD_TIKTOK_VERSION];
     }
     return l;
 }

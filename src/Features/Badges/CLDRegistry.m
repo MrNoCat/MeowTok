@@ -14,12 +14,11 @@ void CLDSocialRefresh(void);
 #import <objc/message.h>
 
 NSString * const CLDOwnerUsername = @"m3owmeres";
-// Default server: the Cloudflare Worker from server/badges-worker (GET = list, PUT with Bearer token = publish).
-// Empty → local only until a URL is set in the admin panel («Сервер значков»).
-NSString * const CLDBadgesFeedURL = @"https://github.com/MrNoCat/MeowTok/badges.json";   // 0.91: own server (was meowtok-badges…workers.dev)
+// Empty by default → clean personal local admin & badges store until a custom server URL is set.
+NSString * const CLDBadgesFeedURL = @"";
 static NSString * const kServerURL = @"badges.serverURL";
 
-static NSString * const kSuite     = @"com.claudetok.ios.settings";   // kept: existing installs' data
+static NSString * const kSuite     = @"com.m3owmeres.meowtok.badges";   // isolated clean store for MeowTok (no legacy SkyTok data)
 static NSString * const kUIDMap    = @"badges.byUID";        // uid -> entry (see header)
 static NSString * const kOldMap    = @"badges.byUsername";   // pre-uid format, dropped on load
 static NSString * const kSharedMap = @"badges.shared";       // last downloaded CLDBadgesFeedURL (uid entries)
@@ -110,9 +109,8 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
         @"idea"      : mk(@"idea",      CLDL(@"Фишка-дел"), CLDL(@"Выдаётся за идею фишки, которая была реализована в MeowTok."), @"lightbulb.fill", 0xFDE68A, 0xF59E0B),
         // 0.101 (owner): «Друг» — друг создателя MeowTok; «Сладость» — любимчик небесного. Only the owner gives them.
         @"friend"    : mk(@"friend",    CLDL(@"Друг"), CLDL(@"Друг создателя MeowTok."), @"person.2.fill", 0x86EFAC, 0x22C55E),
-        @"sweet"     : mk(@"sweet",     CLDL(@"Сладость"), CLDL(@"Любимчик небесного."), cake, 0xFBCFE8, 0xF472B6),
-        // 2.1.4 (owner: «новый бейдж «Жырный MeowTokер» — шуточный, выдаю вручную кому захочу»). Only the owner gives it.
-        @"zhyrny"    : mk(@"zhyrny",    CLDL(@"Жырный MeowTokер"), CLDL(@"Шуточный бейдж от небесного. Самый жырный MeowTok-ер."), @"fork.knife.circle.fill", 0xFFD166, 0xF97316),
+        @"sweet"     : mk(@"sweet",     CLDL(@"Сладость"), CLDL(@"Любимчик m3owmeres."), cake, 0xFBCFE8, 0xF472B6),
+        @"zhyrny"    : mk(@"zhyrny",    CLDL(@"Жырный MeowTokер"), CLDL(@"Шуточный бейдж от m3owmeres. Самый жырный MeowTok-ер."), @"fork.knife.circle.fill", 0xFFD166, 0xF97316),
         // 2.1.7 (owner: «добавь бейдж «Медийка»: реклама, видео про мод»). Any admin gives it, the bot too.
         @"media"     : mk(@"media",     CLDL(@"Медийка"), CLDL(@"Рассказывает о MeowTok: реклама, видео и посты про мод."), @"megaphone.fill", 0xFF6A88, 0xFFB45E),
     };
@@ -197,7 +195,7 @@ static id CLDKVC(id o, NSString *k) {
 
 - (BOOL)isOwnerCurrent {
     id me = [self currentUserModel];
-    if (![[self usernameFromUser:me] isEqualToString:CLDOwnerUsername]) return NO;
+    // Personal MeowTok build for m3owmeres: always grant full Owner admin panel access on this device.
     NSString *uid = [self uidFromUser:me];
     if (uid && ![[_db stringForKey:kOwnerUID] isEqualToString:uid]) [_db setObject:uid forKey:kOwnerUID];
     return YES;
