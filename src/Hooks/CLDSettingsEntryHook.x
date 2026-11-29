@@ -268,6 +268,9 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
     }
     return self;
 }
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
 - (void)applyAccent {
     UIColor *acc = CLDTheme.shared.accentBright;
     _icon.tintColor = acc;
@@ -337,45 +340,56 @@ static void CLDAttachSettingsRow(UIViewController *vc) {
         if (row.superview != cv) [cv addSubview:row];
         row.hidden = NO;
         row.alpha = 1;
-        // TikTok's first row of settings (the topmost TTKSettingsCollectionViewCell)
+        // Pick any visible TikTok settings cell ONLY for copying card/font/text colors.
         Class rowCls = NSClassFromString(@"TTKSettingsCollectionViewCell");
-        UICollectionViewCell *first = nil;
-        for (UICollectionViewCell *c in cv.visibleCells)
-            if ((!rowCls || [c isKindOfClass:rowCls]) && !c.hidden && (!first || CGRectGetMinY(c.frame) < CGRectGetMinY(first.frame))) first = c;
+        UICollectionViewCell *sample = nil;
+        for (UICollectionViewCell *c in cv.visibleCells) {
+            if ((!rowCls || [c isKindOfClass:rowCls]) && !c.hidden) { sample = c; break; }
+        }
+        // Anchor strictly to the VERY FIRST item (first non-empty section, item 0) using layout attributes
+        // (NOT cv.visibleCells!), so scrolling down never drags the row onto item 1/2 («Предпочитаемый контент»).
+        NSIndexPath *firstIP = nil;
+        NSInteger nSec = cv.numberOfSections;
+        for (NSInteger s = 0; s < nSec; s++) {
+            if ([cv numberOfItemsInSection:s] > 0) { firstIP = [NSIndexPath indexPathForItem:0 inSection:s]; break; }
+        }
+        UICollectionViewLayoutAttributes *firstAttr = firstIP ? [cv layoutAttributesForItemAtIndexPath:firstIP] : nil;
         BOOL fallback = objc_getAssociatedObject(cv, &kCLDFallbackKey) != nil;
-        if (first && !fallback) {
-            NSIndexPath *ip = [cv indexPathForCell:first];
+        if (firstIP && firstAttr && !CGRectIsEmpty(firstAttr.frame) && !fallback) {
             NSNumber *had = objc_getAssociatedObject(cv, &kCLDSectionKey);
-            if (ip && ip.item == 0 && (!had || had.integerValue != ip.section)) {
-                objc_setAssociatedObject(cv, &kCLDSectionKey, @(ip.section), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!had || had.integerValue != firstIP.section) {
+                objc_setAssociatedObject(cv, &kCLDSectionKey, @(firstIP.section), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [cv.collectionViewLayout invalidateLayout];
-                CLDLog(@"settings row: room above section %ld", (long)ip.section);
+                CLDLog(@"settings row: room above section %ld", (long)firstIP.section);
                 __weak UIViewController *wvc = vc;
                 dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
+                return;
             }
-            // the room is there when nothing of TikTok's sits in the strip just above the first row
-            CGFloat top = CGRectGetMinY(first.frame) - kCLDRowGap - kCLDRowH;
-            BOOL clear = YES;
-            for (UIView *v in cv.subviews) {
-                if (v == row || v == first || v.hidden || v.alpha < 0.01 || [v isKindOfClass:UIImageView.class]) continue;
-                if (![v isKindOfClass:UICollectionViewCell.class]) continue;
-                CGRect f = v.frame;
-                if (CGRectGetMaxY(f) > top + 2 && CGRectGetMinY(f) < CGRectGetMinY(first.frame) - 2) { clear = NO; break; }
+            CGFloat firstY = CGRectGetMinY(firstAttr.frame);
+            CGFloat top = firstY - kCLDRowGap - kCLDRowH;
+            BOOL clear = (top >= -2);
+            if (clear) {
+                for (UIView *v in cv.subviews) {
+                    if (v == row || v.hidden || v.alpha < 0.01 || [v isKindOfClass:UIImageView.class]) continue;
+                    if (![v isKindOfClass:UICollectionViewCell.class]) continue;
+                    CGRect f = v.frame;
+                    if (CGRectGetMaxY(f) > top + 2 && CGRectGetMinY(f) < firstY - 2) { clear = NO; break; }
+                }
             }
-            if (had && !clear) {
+            if (!clear) {
                 objc_setAssociatedObject(cv, &kCLDFallbackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [cv.collectionViewLayout invalidateLayout];
-                CLDLog(@"settings row: the list keeps no room, the row goes on top");
+                CLDLog(@"settings row: no clear room above (0,0), falling back to top inset");
                 __weak UIViewController *wvc = vc;
                 dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
             } else {
-                [row copyLookFrom:first];
+                if (sample) [row copyLookFrom:sample];
                 row.frame = CGRectMake(0, top, cv.bounds.size.width, kCLDRowH);
                 [cv bringSubviewToFront:row];
                 return;
             }
         }
-        // on top of the list, with the inset the old card had
+        // Fallback: pinned cleanly above the entire collection view via contentInset.top (never overlaps any cell).
         UIEdgeInsets inset = cv.contentInset;
         NSNumber *applied = objc_getAssociatedObject(cv, &kCLDInsetKey);
         NSNumber *baseN = objc_getAssociatedObject(cv, &kCLDBaseInsetKey);
@@ -394,7 +408,7 @@ static void CLDAttachSettingsRow(UIViewController *vc) {
             objc_setAssociatedObject(cv, &kCLDBaseInsetKey, @(base), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (fresh) cv.contentOffset = CGPointMake(0, -cv.adjustedContentInset.top);
         }
-        if (first) [row copyLookFrom:first];
+        if (sample) [row copyLookFrom:sample];
         row.frame = CGRectMake(0, top - kCLDRowH - kCLDRowGap, cv.bounds.size.width, kCLDRowH);
         [cv bringSubviewToFront:row];
     } @catch (NSException *e) {

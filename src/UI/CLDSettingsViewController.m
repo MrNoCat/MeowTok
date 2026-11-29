@@ -35,6 +35,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <PhotosUI/PhotosUI.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 UIImage *CLDAvatarFramePreview(NSInteger kind);
 NSString *CLDCrashReportText(NSUInteger maxFiles);
 BOOL CLDTikTokGlassOn(void);   // CLDTikTokGlass.x
@@ -644,11 +645,22 @@ static NSString *CLDHexOfColor(UIColor *c) {
         return;
     }
     [CLDSettings.shared setObject:hex forKey:key];
-    if ([key isEqualToString:@"accent.custom"]) CLDSettings.shared.accent = CLDAccentCustom;
+    if ([key isEqualToString:@"accent.custom"]) {
+        if ([CLDSettings.shared boolForKey:@"feature.mood"]) {
+            [CLDSettings.shared setBool:NO forKey:@"feature.mood"];
+            CLDThemeSetLiveAccent(nil);
+        }
+        CLDSettings.shared.accent = CLDAccentCustom;
+    }
     [CLDSettings.shared flush];
     CLDLog(@"colour %@ = %@", key, hex);
-    [self rebuild];
     [self applyChrome];
+    [self rebuild];
+    for (UIViewController *vc in self.navigationController.viewControllers) {
+        if (vc != self && [vc isKindOfClass:CLDSettingsViewController.class]) {
+            [(CLDSettingsViewController *)vc applyChrome];
+        }
+    }
 }
 - (NSArray<NSString *> *)fontFamilyNames {
     NSMutableArray *a = [@[CLDL(@"Системный"), CLDL(@"Скруглённый"), CLDL(@"С засечками"), CLDL(@"Моноширинный")] mutableCopy];
@@ -1575,11 +1587,33 @@ static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
 }
 extern void CLDBundleIdentityBypass(BOOL on);
 static void CLDSetAppIcon(NSString *target, void (^completion)(NSError *e)) {
+    // Keep atomic process-wide Bundle ID bypass active across the ENTIRE async XPC call to SpringBoard/lsd
+    // (critical on SideInstaller / SideStore / Sideloadly where the installed Bundle ID differs from TikTok's).
     CLDBundleIdentityBypass(YES);
-    [UIApplication.sharedApplication setAlternateIconName:target completionHandler:^(NSError *e) {
+    __block BOOL done = NO;
+    void (^finish)(NSError *) = ^(NSError *e) {
+        if (done) return;
+        done = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CLDBundleIdentityBypass(NO);
+        });
         if (completion) completion(e);
-    }];
-    CLDBundleIdentityBypass(NO);
+    };
+    UIApplication *app = UIApplication.sharedApplication;
+    SEL silentSel = NSSelectorFromString(@"_setAlternateIconName:completionHandler:");
+    if ([app respondsToSelector:silentSel]) {
+        ((void (*)(id, SEL, NSString *, void (^)(NSError *)))objc_msgSend)(app, silentSel, target, ^(NSError *e) {
+            if (e) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [app setAlternateIconName:target completionHandler:finish];
+                });
+            } else {
+                finish(nil);
+            }
+        });
+    } else {
+        [app setAlternateIconName:target completionHandler:finish];
+    }
 }
 
 - (CLDRowView *)iconTilesRow {
@@ -1607,6 +1641,11 @@ static void CLDSetAppIcon(NSString *target, void (^completion)(NSError *e)) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (e) {
                     CLDLog(@"app icon: %@", e);
+                    [ws rebuild];
+                    NSString *why = e.localizedDescription.length ? e.localizedDescription : CLDL(@"iOS отклонила смену иконки.");
+                    [CLDSheet showActionsFrom:ws title:CLDL(@"Не удалось сменить иконку")
+                                     subtitle:[NSString stringWithFormat:@"%@\n%@", why, CLDL(@"Если установщик не поддерживает смену иконки, используй «Своё изображение» ниже.")]
+                                      actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
                 } else {
                     [CLDSettings.shared setObject:ident forKey:@"app.icon"];
                     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
@@ -2513,8 +2552,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Язык") options:@[CLDL(@"Как в TikTok"), @"English", @"Русский", @"Українська", @"Беларуская"] swatches:nil
                              selected:at == NSNotFound ? 0 : (NSInteger)at onPick:^(NSInteger i) {
                 [CLDSettings.shared setObject:codes[(NSUInteger)i] forKey:@"app.language"];
-                ws.title = ws.page ? [ws tileNameFor:ws.page] : CLDL(@"Настройки мода");
-                ws.search.placeholder = CLDL(@"Поиск функций");
+                ws.title = ws.page ? @"" : @"MeowTok";
+                ws.search.placeholder = CLDL(@"Поиск по настройкам");
                 [ws rebuild];
             }];
         }],
@@ -3542,7 +3581,9 @@ static NSString *CLDFold(NSString *s) {
 - (NSArray<NSString *> *)appIconNames { return @[CLDL(@"Стандартная"), CLDL(@"Король"), CLDL(@"Ночной"), CLDL(@"Взгляд")]; }
 
 - (NSString *)currentIconID {
+    CLDBundleIdentityBypass(YES);
     NSString *cur = UIApplication.sharedApplication.alternateIconName;
+    CLDBundleIdentityBypass(NO);
     if ([[self appIconIDs] containsObject:cur ?: @""] && cur.length) return cur;
     id saved = [CLDSettings.shared objectForKey:@"app.icon"];   // what we set last
     return [saved isKindOfClass:NSString.class] ? saved : @"";
@@ -3555,7 +3596,10 @@ static NSString *CLDFold(NSString *s) {
 }
 
 - (void)pickAppIcon {
-    if (!UIApplication.sharedApplication.supportsAlternateIcons) {
+    CLDBundleIdentityBypass(YES);
+    BOOL supported = UIApplication.sharedApplication.supportsAlternateIcons;
+    CLDBundleIdentityBypass(NO);
+    if (!supported) {
         [CLDSheet showActionsFrom:self title:CLDL(@"Иконки недоступны") subtitle:CLDL(@"В этой установке нет альтернативных иконок. Обнови Meow Patcher до 1.0.1 и пропатчи TikTok заново (или поставь готовый IPA).")
                           actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
         return;

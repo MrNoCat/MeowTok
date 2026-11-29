@@ -91,11 +91,23 @@ static BOOL CLDHoldsPicture(UIView *v, int depth) {
     }
     return NO;
 }
+static BOOL CLDChatIsDark(UIView *root) {
+    for (UIView *u = root; u; u = u.superview) {
+        UIColor *bg = u.backgroundColor;
+        if (!bg) continue;
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if ([bg getRed:&r green:&g blue:&b alpha:&a] && a > 0.7) {
+            return (0.299 * r + 0.587 * g + 0.114 * b) < 0.5;
+        }
+    }
+    return root.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+}
+
 static void CLDChatLookApply(UIViewController *vc) {
     UIView *root = vc.view;
     if (!root.window) return;
     CLDTheme *t = CLDTheme.shared;
-    BOOL dark = root.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    BOOL dark = CLDChatIsDark(root);
     // 2.1.16 (owner: «новый вид чатов работает, но сделай элементы менее прозрачными»): solid surfaces, the accent mixed in
     CGFloat ar = 0, ag = 0, ab = 0, aa = 1;
     [t.accentBright getRed:&ar green:&ag blue:&ab alpha:&aa];

@@ -4,6 +4,7 @@
 // Only the main bundle is mapped; framework/extension bundle identities stay intact.
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <stdatomic.h>
 #import "CLDRebind.h"
 #import "CLDLogger.h"
 
@@ -12,14 +13,26 @@ static NSBundle *gIdentityBundle;
 static CFBundleRef gIdentityCFBundle;
 static CFDictionaryRef gIdentityCFInfo;
 static NSString *gInstalledBundleID;
-static __thread BOOL gBypassIdentity = NO;
+// Process-wide atomic refcount (not __thread!): UIKit's setAlternateIconName:completionHandler:
+// reads bundleIdentifier/infoDictionary on internal background XPC queues after returning.
+static _Atomic int gBypassIdentityCount = 0;
+static inline BOOL CLDIdentityBypassed(void) {
+    return atomic_load_explicit(&gBypassIdentityCount, memory_order_relaxed) > 0;
+}
 static CFStringRef (*gBundleIdentifier)(CFBundleRef) = CFBundleGetIdentifier;
 static CFTypeRef (*gBundleValue)(CFBundleRef, CFStringRef) = CFBundleGetValueForInfoDictionaryKey;
 static CFDictionaryRef (*gBundleInfo)(CFBundleRef) = CFBundleGetInfoDictionary;
 
 NSString *CLDInstalledBundleID(void) { return gInstalledBundleID; }
 BOOL CLDBundleIdentityActive(void) { return gIdentityBundle != nil; }
-void CLDBundleIdentityBypass(BOOL on) { gBypassIdentity = on; }
+void CLDBundleIdentityBypass(BOOL on) {
+    if (on) {
+        atomic_fetch_add_explicit(&gBypassIdentityCount, 1, memory_order_relaxed);
+    } else {
+        int prev = atomic_fetch_sub_explicit(&gBypassIdentityCount, 1, memory_order_relaxed);
+        if (prev <= 0) atomic_store_explicit(&gBypassIdentityCount, 0, memory_order_relaxed);
+    }
+}
 
 static NSDictionary *CLDIdentityInfo(NSDictionary *info) {
     if (!info) return nil;
@@ -32,37 +45,37 @@ static NSDictionary *CLDIdentityInfo(NSDictionary *info) {
 }
 
 static CFStringRef CLDGetBundleIdentifier(CFBundleRef bundle) {
-    if (!gBypassIdentity && bundle == gIdentityCFBundle) return (__bridge CFStringRef)CLDOriginalBundleID;
+    if (!CLDIdentityBypassed() && bundle == gIdentityCFBundle) return (__bridge CFStringRef)CLDOriginalBundleID;
     return gBundleIdentifier(bundle);
 }
 static CFTypeRef CLDGetBundleValue(CFBundleRef bundle, CFStringRef key) {
-    if (!gBypassIdentity && bundle == gIdentityCFBundle && key && CFEqual(key, CFSTR("CFBundleIdentifier")))
+    if (!CLDIdentityBypassed() && bundle == gIdentityCFBundle && key && CFEqual(key, CFSTR("CFBundleIdentifier")))
         return (__bridge CFStringRef)CLDOriginalBundleID;
     return gBundleValue(bundle, key);
 }
 static CFDictionaryRef CLDGetBundleInfo(CFBundleRef bundle) {
     // Get-rule result: retained for process lifetime, never return a temporary autoreleased copy.
-    if (!gBypassIdentity && bundle == gIdentityCFBundle && gIdentityCFInfo) return gIdentityCFInfo;
+    if (!CLDIdentityBypassed() && bundle == gIdentityCFBundle && gIdentityCFInfo) return gIdentityCFInfo;
     return gBundleInfo(bundle);
 }
 
 %group CLDBundleIdentity
 %hook NSBundle
 - (NSString *)bundleIdentifier {
-    if (!gBypassIdentity && self == gIdentityBundle) return CLDOriginalBundleID;
+    if (!CLDIdentityBypassed() && self == gIdentityBundle) return CLDOriginalBundleID;
     return %orig;
 }
 - (id)objectForInfoDictionaryKey:(NSString *)key {
-    if (!gBypassIdentity && self == gIdentityBundle && [key isEqualToString:@"CFBundleIdentifier"]) return CLDOriginalBundleID;
+    if (!CLDIdentityBypassed() && self == gIdentityBundle && [key isEqualToString:@"CFBundleIdentifier"]) return CLDOriginalBundleID;
     return %orig;
 }
 - (NSDictionary *)infoDictionary {
     NSDictionary *info = %orig;
-    return (!gBypassIdentity && self == gIdentityBundle) ? CLDIdentityInfo(info) : info;
+    return (!CLDIdentityBypassed() && self == gIdentityBundle) ? CLDIdentityInfo(info) : info;
 }
 - (NSDictionary *)localizedInfoDictionary {
     NSDictionary *info = %orig;
-    return (!gBypassIdentity && self == gIdentityBundle && info) ? CLDIdentityInfo(info) : info;
+    return (!CLDIdentityBypassed() && self == gIdentityBundle && info) ? CLDIdentityInfo(info) : info;
 }
 %end
 %end

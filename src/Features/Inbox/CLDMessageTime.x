@@ -122,6 +122,19 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
     return !CGRectIsNull(bubble) && CGRectGetMidX(bubble) > cell.bounds.size.width / 2;
 }
 
+static BOOL CLDMsgViewIsDark(UIView *v) {
+    for (UIView *u = v; u; u = u.superview) {
+        UIColor *bg = u.backgroundColor;
+        if (!bg) continue;
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if ([bg getRed:&r green:&g blue:&b alpha:&a] && a > 0.7) {
+            CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            return lum < 0.5;
+        }
+    }
+    return v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+}
+
 %hook AWEIMMessageBaseCellView
 - (void)layoutSubviews {
     %orig;
@@ -134,31 +147,33 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
         if (!l) {
             l = [UILabel new];
             l.userInteractionEnabled = NO;
-            l.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular];
+            l.textAlignment = NSTextAlignmentCenter;
+            l.layer.cornerCurve = kCACornerCurveContinuous;
+            l.clipsToBounds = YES;
             objc_setAssociatedObject(me, kTimeKey, l, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (l.superview != me) [me addSubview:l];
         l.hidden = NO;
         NSString *text = CLDTimeText(t);
         if (![l.text isEqualToString:text]) l.text = text;
-        BOOL dark = me.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-        l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
-        l.alpha = 0.65;
+        BOOL dark = CLDMsgViewIsDark(me);
         CGFloat W = me.bounds.size.width, H = me.bounds.size.height;
         UIView *bv = CLDMainBubble(me);
         CGRect bubble = bv ? [bv convertRect:bv.bounds toView:me] : CLDBubbleIn(me, l);
         if (CGRectIsNull(bubble)) bubble = CLDContentIn(me, l);
-        // the foot of the message: its bubble and everything TikTok hangs under it.
-        // 2.1.47 (owner: «надпись прочитано её перекрывает, возьми прям всё из маргиТ, положение»): «Прочитано» is
-        // TikTok's under-cell view (laid out below the bubble's own under-views), which was not looked at, so the time
-        // went over it. The reference puts the time in the room it adds BELOW all of the row's content: here the lowest
-        // visible thing under the bubble (the named under-views, then any other piece of the row) is the foot.
-        CGFloat foot = CGRectIsNull(bubble) ? H - kTimeLine : CGRectGetMaxY(bubble);
+
+        // Track bubble foot and any under-cell status («Просмотрено» / reactions).
+        CGFloat bubbleMaxY = CGRectIsNull(bubble) ? H - kTimeLine : CGRectGetMaxY(bubble);
+        CGFloat foot = bubbleMaxY;
+        CGRect statusRect = CGRectNull;
         for (NSString *k in @[@"underBubbleView", @"emojiReplyView", @"bigAImojiReactionView", @"underCellView"]) {
             UIView *u = CLDSafeKV(me, k);
             if (![u isKindOfClass:UIView.class] || u.hidden || u.alpha < 0.05 || ![u isDescendantOfView:me] || u.bounds.size.height < 1) continue;
             CGRect f = [u convertRect:u.bounds toView:me];
-            if (CGRectGetMinY(f) >= foot - 4) foot = MAX(foot, CGRectGetMaxY(f));
+            if (CGRectGetMinY(f) >= bubbleMaxY - 4) {
+                foot = MAX(foot, CGRectGetMaxY(f));
+                if ([k isEqualToString:@"underCellView"] && f.size.height <= 28) statusRect = f;
+            }
         }
         if (!CGRectIsNull(bubble)) {
             NSMutableArray<UIView *> *level = [NSMutableArray arrayWithArray:me.subviews];
@@ -167,25 +182,67 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
                 for (UIView *v in level) {
                     if (v == l || v.hidden || v.alpha < 0.05) continue;
                     CGRect f = [v convertRect:v.bounds toView:me];
-                    if (f.size.height >= H - kTimeLine - 1) { [next addObjectsFromArray:v.subviews]; continue; }   // a row-tall box
+                    if (f.size.height >= H - kTimeLine - 1) { [next addObjectsFromArray:v.subviews]; continue; }
                     if (f.size.height < 6 || f.size.width < 6) continue;
-                    if (CGRectGetMinY(f) >= CGRectGetMaxY(bubble) - 2 && CGRectGetMaxY(f) <= H - 1) foot = MAX(foot, CGRectGetMaxY(f));
+                    if (CGRectGetMinY(f) >= bubbleMaxY - 2 && CGRectGetMaxY(f) <= H - 1) {
+                        foot = MAX(foot, CGRectGetMaxY(f));
+                        if (CGRectIsNull(statusRect) && [v isKindOfClass:UILabel.class] && f.size.height <= 24) statusRect = f;
+                    }
                 }
                 level = next;
             }
         }
-        if (foot > H - kTimeLine + 2) {
-            static int told;
-            if (told++ < 3) CLDLog(@"message time: the row's content reaches %.0f of %.0f, the time goes at the foot", foot, H);
-        }
-        CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
+
         BOOL mine = CLDSentByMe(msg, me, bubble);
-        CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : mine ? CGRectGetMaxX(bubble) - ts.width - 2 : CGRectGetMinX(bubble) + 2;
-        // Keep a clean 6 pt gap below the video/bubble and below «Просмотрено» / reactions.
-        CGFloat y = MIN(foot + 6, H - ts.height - 3);
-        if (y < foot + 4 && foot + 4 + ts.height <= H) y = foot + 4;
-        CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
-        if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        l.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular];
+        CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
+
+        // Case 1: Clean vertical room below bubble + status/reactions -> plain muted timestamp below.
+        if (foot + 4 + ts.height <= H - 1) {
+            l.backgroundColor = UIColor.clearColor;
+            l.layer.cornerRadius = 0;
+            l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
+            l.alpha = 0.65;
+            CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : (mine ? CGRectGetMaxX(bubble) - ts.width - 2 : CGRectGetMinX(bubble) + 2);
+            CGFloat y = foot + 4;
+            CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
+            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        }
+        // Case 2: «Просмотрено» sits at the bottom with horizontal space beside it -> align cleanly on the same line.
+        else if (!CGRectIsNull(statusRect) && statusRect.origin.x > ts.width + 18) {
+            l.backgroundColor = UIColor.clearColor;
+            l.layer.cornerRadius = 0;
+            l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
+            l.alpha = 0.65;
+            CGFloat x = statusRect.origin.x - ts.width - 8;
+            CGFloat y = CGRectGetMidY(statusRect) - ts.height / 2.0;
+            CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
+            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        }
+        // Case 3: Media / sticker / video reaches the bottom of the cell -> Telegram-style translucent pill in bottom-right corner
+        // (avoids colliding with bottom-left video author text or sticker artwork).
+        else if (!CGRectIsNull(bubble) && bubble.size.width >= ts.width + 20 && bubble.size.height >= 40) {
+            l.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+            CGSize pts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
+            CGFloat bw = pts.width + 10, bh = pts.height + 4;
+            l.backgroundColor = [UIColor colorWithWhite:0 alpha:0.58];
+            l.layer.cornerRadius = bh / 2.0;
+            l.textColor = UIColor.whiteColor;
+            l.alpha = 0.95;
+            CGFloat x = CGRectGetMaxX(bubble) - bw - 6;
+            CGFloat y = CGRectGetMaxY(bubble) - bh - 6;
+            CGRect f = CGRectMake(MAX(4, MIN(W - bw - 4, x)), MAX(2, round(y)), bw, bh);
+            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        } else {
+            l.backgroundColor = UIColor.clearColor;
+            l.layer.cornerRadius = 0;
+            l.textColor = dark ? UIColor.whiteColor : [UIColor colorWithRed:0x16 / 255.0 green:0x18 / 255.0 blue:0x23 / 255.0 alpha:1];
+            l.alpha = 0.65;
+            CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : (mine ? CGRectGetMaxX(bubble) - ts.width - 2 : CGRectGetMinX(bubble) + 2);
+            CGFloat y = MAX(2, H - ts.height - 2);
+            CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
+            if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
+        }
         if (me.subviews.lastObject != l) [me bringSubviewToFront:l];
     } @catch (__unused NSException *e) {}
 }

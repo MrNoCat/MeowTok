@@ -62,7 +62,7 @@ static void CLDShowMeowSplash(void) {
     w.rootViewController = vc;
 
     CAGradientLayer *grad = [CAGradientLayer layer];
-    grad.frame = UIScreen.mainScreen.bounds;
+    grad.frame = vc.view.bounds.size.width > 0 ? vc.view.bounds : UIScreen.mainScreen.bounds;
     grad.colors = @[ (id)topBg.CGColor, (id)midBg.CGColor, (id)botBg.CGColor ];
     grad.locations = @[ @0.0, @0.50, @1.0 ];
     grad.startPoint = CGPointMake(0.35, 0.0);
@@ -83,7 +83,11 @@ static void CLDShowMeowSplash(void) {
     logoWrap.layer.shadowOffset = CGSizeMake(0, 12);
     [vc.view addSubview:logoWrap];
 
-    UIImageView *logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"cld_logo"]];
+    id iconId = [CLDSettings.shared objectForKey:@"app.icon"];
+    UIImage *iconImg = ([iconId isKindOfClass:NSString.class] && [(NSString *)iconId length])
+        ? [UIImage imageNamed:[@"cld_icon_" stringByAppendingString:(NSString *)iconId]]
+        : nil;
+    UIImageView *logo = [[UIImageView alloc] initWithImage:iconImg ?: [UIImage imageNamed:@"cld_logo"]];
     logo.translatesAutoresizingMaskIntoConstraints = NO;
     logo.contentMode = UIViewContentModeScaleAspectFill;
     logo.clipsToBounds = YES;

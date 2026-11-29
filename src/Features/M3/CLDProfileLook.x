@@ -199,6 +199,15 @@ static void CLDBioPlate(id comp, UIView *header) {
         if (under) [header insertSubview:plate belowSubview:under]; else [header insertSubview:plate atIndex:0];
     }
     BOOL dark = header.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+    for (UIView *u = header; u; u = u.superview) {
+        UIColor *bg = u.backgroundColor;
+        if (!bg) continue;
+        CGFloat br = 0, bgc = 0, bb = 0, ba = 0;
+        if ([bg getRed:&br green:&bgc blue:&bb alpha:&ba] && ba > 0.7) {
+            dark = (0.299 * br + 0.587 * bgc + 0.114 * bb) < 0.5;
+            break;
+        }
+    }
     plate.frame = f;
     plate.layer.cornerRadius = 24;
     // A Material 3 surface: a little lighter than the page (darker in the light theme), a breath of the accent.

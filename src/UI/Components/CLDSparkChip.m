@@ -36,6 +36,9 @@
     }
     return self;
 }
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
 
 - (void)setSoft:(BOOL)soft { _soft = soft; [self applyTheme]; }
 - (void)setShapeKind:(NSInteger)k { _shapeKind = k; [self setNeedsLayout]; }
