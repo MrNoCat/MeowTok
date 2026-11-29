@@ -111,18 +111,7 @@ jobs:
           cp build/info-additions.plist dist/mod-stage/Info-additions.plist
           if [ -f build/appicon.png ]; then
             cp build/appicon.png dist/mod-stage/icon.png
-            python3 - <<'PY'
-          from PIL import Image, ImageDraw
-          src = Image.open('build/appicon.png').convert('RGBA')
-          src.convert('RGB').resize((180, 180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')
-          for sz, suffix in [(120, ''), (240, '@2x'), (360, '@3x')]:
-              im = src.resize((sz, sz), Image.LANCZOS)
-              mask = Image.new('L', (sz, sz), 0)
-              ImageDraw.Draw(mask).rounded_rectangle([0, 0, sz - 1, sz - 1], radius=int(sz * 0.25), fill=255)
-              out = Image.new('RGBA', (sz, sz), (0, 0, 0, 0))
-              out.paste(im, (0, 0), mask)
-              out.save(f'dist/mod-stage/Bundle/meow_launch{suffix}.png')
-          PY
+            python3 -c "from PIL import Image; Image.open('build/appicon.png').convert('RGB').resize((180,180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')"
           fi
           curl -fsSL -o dist/mod-stage/Bundle/cld_nunito.ttf \
             "https://github.com/google/fonts/raw/main/ofl/nunito/Nunito%5Bwght%5D.ttf" || true
@@ -187,10 +176,10 @@ jobs:
           MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by @m3owmeres)
 
           Что нового:
-          • Исправлено расположение пункта «Настройки MeowTok» в настройках TikTok — больше не съезжает поверх «Предпочитаемый контент» при прокрутке и смене темы
-          • Исправлена смена иконки приложения на рабочем столе (включая установки через SideInstaller / SideStore / Sideloadly): атомарный обход Bundle ID на всех XPC-потоках + тихий вызов без конфликта модальных окон
-          • Исправлено отображение времени сообщений и «Просмотрено» в чатах: время больше не наезжает на стикеры, видео и подпись «Просмотрено» (на медиа рисуется аккуратная полупрозрачная плашка в правом нижнем углу)
-          • Доп. исправления UI и кода: светлая тема через «Экран» в чатах и профиле, синхронизация кастомного акцента между экранами, заголовок при смене языка, отображение выбранной иконки на экране запуска и очистка наблюдателей в dealloc
+          • Исправлено время сообщений в чатах: больше не улетает влево при зажатии сообщения (скрывается в превью меню реакций и сверяется со стороной отправителя)
+          • Исправлена кнопка «Назад» в ЛС: уменьшен кружок и сдвинут чуть левее, больше не наезжает на аватарку собеседника
+          • Видео и звук больше не запускаются на фоне, пока показывается экран запуска MeowTok — воспроизведение стартует ровно в момент его скрытия
+          • Убран лишний значок на чёрном системном Launch Screen: сразу с первого кадра открывается градиентный экран запуска MeowTok
           NOTES
 
       - name: Publish GitHub Release

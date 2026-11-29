@@ -38,8 +38,8 @@ static NSString *CLDTimeText(NSTimeInterval t) {
 }
 
 // The message's bubble in the row: TikTok's «…Bubble…» view if there is one (the biggest), else the biggest box that is
-// neither the row's own width nor an avatar-sized square.
-static CGRect CLDBubbleIn(UIView *row, UIView *skip) {
+// neither the row's own width nor an avatar-sized square, matching the sender side (`mine`).
+static CGRect CLDBubbleIn(UIView *row, UIView *skip, BOOL hasSide, BOOL mine) {
     CGFloat W = row.bounds.size.width;
     CGRect named = CGRectNull, any = CGRectNull;
     CGFloat namedArea = 0, anyArea = 0;
@@ -53,9 +53,10 @@ static CGRect CLDBubbleIn(UIView *row, UIView *skip) {
             CGRect f = [v convertRect:v.bounds toView:row];
             BOOL wide = f.size.width >= W - 2;
             BOOL avatarish = fabs(z.width - z.height) < 2 && z.width <= 56;
+            BOOL sideOK = !hasSide || (mine ? CGRectGetMidX(f) >= W * 0.35 : CGRectGetMidX(f) <= W * 0.72);
             CGFloat area = z.width * z.height;
-            if (!wide && [NSStringFromClass(v.class) containsString:@"Bubble"] && area > namedArea) { namedArea = area; named = f; }
-            if (!wide && !avatarish && d <= 2 && area > anyArea) { anyArea = area; any = f; }
+            if (!wide && sideOK && [NSStringFromClass(v.class) containsString:@"Bubble"] && area > namedArea) { namedArea = area; named = f; }
+            if (!wide && !avatarish && sideOK && d <= 2 && area > anyArea) { anyArea = area; any = f; }
             [next addObjectsFromArray:v.subviews];
         }
         level = next;
@@ -135,12 +136,21 @@ static BOOL CLDMsgViewIsDark(UIView *v) {
     return v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
 }
 
+static BOOL CLDInChatList(UIView *v) {
+    for (UIView *u = v.superview; u; u = u.superview) {
+        if ([u isKindOfClass:UICollectionView.class] || [u isKindOfClass:UITableView.class]) return YES;
+    }
+    return NO;
+}
+
 %hook AWEIMMessageBaseCellView
 - (void)layoutSubviews {
     %orig;
     @try {
         UIView *me = (UIView *)self;
         UILabel *l = objc_getAssociatedObject(me, kTimeKey);
+        // Hide timestamp when the cell is lifted/cloned into a long-press reaction preview overlay.
+        if (!CLDInChatList(me)) { l.hidden = YES; return; }
         id msg = CLDTimeOn() && gTaller && CLDIsPersonMessage(self) ? CLDSafeKV(self, @"message") : nil;
         NSTimeInterval t = msg ? CLDMessageTime(msg) : 0;
         if (t <= 0) { l.hidden = YES; return; }
@@ -158,8 +168,16 @@ static BOOL CLDMsgViewIsDark(UIView *v) {
         if (![l.text isEqualToString:text]) l.text = text;
         BOOL dark = CLDMsgViewIsDark(me);
         CGFloat W = me.bounds.size.width, H = me.bounds.size.height;
+        id fromMeVal = CLDSafeKV(msg, @"sendFromMe");
+        BOOL hasSide = [fromMeVal respondsToSelector:@selector(boolValue)];
+        BOOL mineHint = hasSide ? [fromMeVal boolValue] : NO;
         UIView *bv = CLDMainBubble(me);
-        CGRect bubble = bv ? [bv convertRect:bv.bounds toView:me] : CLDBubbleIn(me, l);
+        CGRect bubble = CGRectNull;
+        if (bv && bv.bounds.size.width >= 24 && bv.bounds.size.height >= 18) {
+            CGRect bf = [bv convertRect:bv.bounds toView:me];
+            if (!hasSide || (mineHint ? CGRectGetMidX(bf) >= W * 0.30 : CGRectGetMidX(bf) <= W * 0.75)) bubble = bf;
+        }
+        if (CGRectIsNull(bubble)) bubble = CLDBubbleIn(me, l, hasSide, mineHint);
         if (CGRectIsNull(bubble)) bubble = CLDContentIn(me, l);
 
         // Track bubble foot and any under-cell status («Просмотрено» / reactions).

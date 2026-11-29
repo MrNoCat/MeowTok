@@ -1,7 +1,11 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
-// MeowTok dynamic accent splash screen: shows the MeowTok cat-crown icon, title, and a
-// vibrant gradient background matching the user's currently selected accent color on every launch.
+// MeowTok dynamic accent splash screen: shows the MeowTok icon, title, and a vibrant gradient
+// background matching the user's selected accent color from the very first frame, while cleanly
+// holding video playback until the splash finishes fading out.
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import "CLDTheme.h"
 #import "CLDVersion.h"
 
@@ -9,6 +13,28 @@ BOOL CLDModDisabled(void);
 
 static UIWindow *gSplashWindow = nil;
 static BOOL gSplashShown = NO;
+static BOOL gSplashActive = YES;
+static NSHashTable *gDeferredEngines = nil;
+static NSHashTable<AVPlayer *> *gDeferredAVPlayers = nil;
+
+static void CLDReleaseSplashPlayback(void) {
+    if (!gSplashActive) return;
+    gSplashActive = NO;
+    NSArray *engines = gDeferredEngines.allObjects;
+    gDeferredEngines = nil;
+    for (id eng in engines) {
+        @try {
+            if ([eng respondsToSelector:@selector(play)]) {
+                ((void (*)(id, SEL))objc_msgSend)(eng, @selector(play));
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    NSArray<AVPlayer *> *players = gDeferredAVPlayers.allObjects;
+    gDeferredAVPlayers = nil;
+    for (AVPlayer *p in players) {
+        @try { [p play]; } @catch (__unused NSException *e) {}
+    }
+}
 
 static UIColor *CLDSplashTone(UIColor *accent, CGFloat satMul, CGFloat bright) {
     CGFloat h = 0, s = 0, b = 0, a = 1;
@@ -30,13 +56,15 @@ static BOOL CLDSplashIsBright(UIColor *c) {
     return NO;
 }
 
-static void CLDShowMeowSplash(void) {
+static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
     if (gSplashShown || CLDModDisabled()) return;
-    UIWindowScene *scene = nil;
-    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if ([s isKindOfClass:UIWindowScene.class]) {
-            scene = (UIWindowScene *)s;
-            if (s.activationState == UISceneActivationStateForegroundActive) break;
+    UIWindowScene *scene = preferredScene;
+    if (!scene) {
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if ([s isKindOfClass:UIWindowScene.class]) {
+                scene = (UIWindowScene *)s;
+                if (s.activationState == UISceneActivationStateForegroundActive) break;
+            }
         }
     }
     if (!scene) return;
@@ -152,23 +180,24 @@ static void CLDShowMeowSplash(void) {
         [sub.topAnchor constraintEqualToAnchor:titleRow.bottomAnchor constant:6],
     ]];
 
-    logoWrap.transform = CGAffineTransformMakeScale(0.84, 0.84);
+    logoWrap.transform = CGAffineTransformMakeScale(0.90, 0.90);
     titleRow.alpha = 0;
     sub.alpha = 0;
 
     w.hidden = NO;
     gSplashWindow = w;
 
-    [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.3 options:0 animations:^{
+    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.80 initialSpringVelocity:0.35 options:0 animations:^{
         logoWrap.transform = CGAffineTransformIdentity;
         titleRow.alpha = 1;
         sub.alpha = 1;
     } completion:nil];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLDReleaseSplashPlayback();
+        [UIView animateWithDuration:0.30 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             w.alpha = 0;
-            vc.view.transform = CGAffineTransformMakeScale(1.06, 1.06);
+            vc.view.transform = CGAffineTransformMakeScale(1.05, 1.05);
         } completion:^(__unused BOOL f) {
             w.hidden = YES;
             if (gSplashWindow == w) gSplashWindow = nil;
@@ -176,9 +205,23 @@ static void CLDShowMeowSplash(void) {
     });
 }
 
+static void CLDShowMeowSplash(void) {
+    CLDShowMeowSplashInScene(nil);
+}
+
+%hook UIWindow
+- (void)makeKeyAndVisible {
+    %orig;
+    UIWindow *selfWin = (UIWindow *)self;
+    if (!gSplashShown && selfWin != gSplashWindow && selfWin.windowScene) {
+        CLDShowMeowSplashInScene(selfWin.windowScene);
+    }
+}
+%end
+
 %hook AWESplashFakeLaunchScreenView
 - (UIImage *)logoImage {
-    return [UIImage imageNamed:@"cld_logo"] ?: %orig;
+    return nil;
 }
 - (void)didMoveToWindow {
     %orig;
@@ -187,17 +230,54 @@ static void CLDShowMeowSplash(void) {
         UIColor *acc = CLDTheme.shared.accentBright;
         if (acc) v.backgroundColor = CLDSplashTone(acc, 0.92, 0.64);
         for (UIView *sub in v.subviews) sub.hidden = YES;
-        CLDShowMeowSplash();
+        CLDShowMeowSplashInScene(v.window.windowScene);
     }
 }
 %end
 
+%group SplashPlayer
+%hook TTVideoEngine
+- (void)play {
+    if (gSplashActive) {
+        id me = (id)self;
+        if (!gDeferredEngines) gDeferredEngines = [NSHashTable weakObjectsHashTable];
+        [gDeferredEngines addObject:me];
+        SEL prepSel = NSSelectorFromString(@"prepareToPlay");
+        if ([me respondsToSelector:prepSel]) {
+            @try { ((void (*)(id, SEL))objc_msgSend)(me, prepSel); } @catch (__unused NSException *e) {}
+        }
+        return;
+    }
+    %orig;
+}
+%end
+%end
+
+%hook AVPlayer
+- (void)play {
+    if (gSplashActive) {
+        if (!gDeferredAVPlayers) gDeferredAVPlayers = [NSHashTable weakObjectsHashTable];
+        [gDeferredAVPlayers addObject:(AVPlayer *)self];
+        return;
+    }
+    %orig;
+}
+%end
+
 %ctor {
-    if (CLDModDisabled()) return;
+    if (CLDModDisabled()) {
+        gSplashActive = NO;
+        return;
+    }
     %init;
+    if (objc_getClass("TTVideoEngine")) %init(SplashPlayer);
     void (^trigger)(NSNotification *) = ^(__unused NSNotification *n) { CLDShowMeowSplash(); };
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
     [NSNotificationCenter.defaultCenter addObserverForName:UISceneWillConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
     dispatch_async(dispatch_get_main_queue(), ^{ CLDShowMeowSplash(); });
+    // Hard safety guard so video playback can never remain paused even if scene activation is delayed.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLDReleaseSplashPlayback();
+    });
 }
