@@ -19,6 +19,11 @@
 	<key>UILaunchStoryboardName</key>
 	<string></string>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIImageName</key>
+		<string>meow_launch_full</string>
+		<key>UIImageRespectsSafeAreaInsets</key>
+		<false/>
+	</dict>
 </dict>
 </plist>

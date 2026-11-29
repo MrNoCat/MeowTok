@@ -23,9 +23,11 @@ static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
 - (void)place;
 @end
 
+extern NSArray<NSArray *> *CLDSponsorCurrentBlocks(double *outDuration);
+
 @implementation CLDSeekWaveView {
     CAShapeLayer *_rest, *_wave;
-    CALayer *_clip, *_restClip, *_knob;
+    CALayer *_clip, *_restClip, *_knob, *_sponsorMarks;
     CGSize _builtFor;
     CFTimeInterval _lastAt;   // when the fraction last moved
 }
@@ -39,22 +41,51 @@ static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
         _restClip.masksToBounds = YES;
         _wave = [CAShapeLayer layer];
         for (CAShapeLayer *l in @[_rest, _wave]) { l.fillColor = UIColor.clearColor.CGColor; l.lineCap = kCALineCapRound; }
+        _sponsorMarks = [CALayer layer];
         _knob = [CALayer layer];
         _knob.cornerCurve = kCACornerCurveContinuous;
         [_restClip addSublayer:_rest];
         [self.layer addSublayer:_restClip];
         [self.layer addSublayer:_clip];
         [_clip addSublayer:_wave];
+        [self.layer addSublayer:_sponsorMarks];
         [self.layer addSublayer:_knob];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldRefreshWave) name:CLDSettingsDidChangeNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldRefreshWave) name:@"CLDAdaptiveDidChangeNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldUpdateSponsorMarks) name:@"CLDSponsorBlocksDidUpdateNotification" object:nil];
     }
     return self;
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)cldUpdateSponsorMarks {
+    CGSize s = self.bounds.size;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _sponsorMarks.frame = self.bounds;
+    for (CALayer *sub in [_sponsorMarks.sublayers copy]) [sub removeFromSuperlayer];
+    double dur = 0;
+    NSArray<NSArray *> *blocks = CLDSponsorCurrentBlocks(&dur);
+    if (blocks.count && dur > 0 && s.width > 10 && ![self.superview isKindOfClass:NSClassFromString(@"CLDSeekWavePreviewHost")]) {
+        CGFloat h = 4.0, y = (s.height - h) / 2.0;
+        for (NSArray *b in blocks) {
+            double st = MAX(0, MIN(dur, [b[0] doubleValue]));
+            double en = MAX(st, MIN(dur, [b[1] doubleValue]));
+            CGFloat x1 = (CGFloat)(st / dur) * s.width;
+            CGFloat x2 = (CGFloat)(en / dur) * s.width;
+            CGFloat w = MAX(5.0, x2 - x1);
+            CALayer *seg = [CALayer layer];
+            seg.frame = CGRectMake(x1, y, MIN(w, s.width - x1), h);
+            seg.cornerRadius = h / 2.0;
+            seg.backgroundColor = [UIColor colorWithRed:1.0 green:0.76 blue:0.18 alpha:0.92].CGColor;
+            [_sponsorMarks addSublayer:seg];
+        }
+    }
+    [CATransaction commit];
+}
 - (void)cldRefreshWave {
     _builtFor = CGSizeZero;
     [self rebuild];
+    [self cldUpdateSponsorMarks];
 }
 
 static UIColor *CLDSeekWaveColor(void) {
@@ -186,7 +217,10 @@ static UIColor *CLDSeekWaveColor(void) {
     [super layoutSubviews];
     CGSize was = _builtFor;
     [self rebuild];
-    if (!CGSizeEqualToSize(was, _builtFor)) [self place];
+    if (!CGSizeEqualToSize(was, _builtFor)) {
+        [self place];
+        [self cldUpdateSponsorMarks];
+    }
 }
 @end
 

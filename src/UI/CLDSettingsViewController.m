@@ -63,7 +63,10 @@ NSArray<NSString *> *CLDTopTabsKnown(void);
 UIView *CLDTopTabsPreview(void);
 UIView *CLDTakoPreview(void);
 NSString *CLDCommentBGSet(NSURL *src);               // CLDCommentBackground.x (2.1.4)
-NSArray<NSString *> *CLDSponsorIDs(void);             // CLDSponsorSkip.x (2.1.4)
+NSArray<NSString *> *CLDSponsorIDs(void);             // CLDSponsorSkip.x (SponsorBlock Pro)
+BOOL CLDSponsorEnabled(NSString *sid);
+NSString *CLDSponsorStatsSummary(void);
+void CLDSponsorResetStats(void);
 BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases);   // CLDSponsorSpeech.m (2.1.7)
 NSString *CLDSponsorName(NSString *sid);
 void CLDShowFlagsEditor(UIViewController *from);      // CLDFlagsEditor.m (2.1.4)
@@ -2626,25 +2629,37 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"rays" title:CLDL(@"Ambient-режим") subtitle:CLDL(@"чёрные поля вокруг видео светятся его цветами, как в YouTube") key:@"video.ambient"],
         // 2.1.6 (owner: «анти-HDR: HDR-видео показывается как обычное, без бешеной яркости»).
         [self toggleRow:@"sun.max.trianglebadge.exclamationmark" title:CLDL(@"Анти-HDR") subtitle:CLDL(@"HDR-видео как обычные, без слепящей яркости") key:@"video.antiHDR"],
-        [self fn:[self toggleRow:@"forward.end.alt" title:CLDL(@"Пропуск спонсоров") subtitle:CLDL(@"рекламные вставки в видео пропускаются сами, по звуку") key:@"sponsor.skip"]
+        [self fn:[self toggleRow:@"forward.end.alt" title:CLDL(@"SponsorBlock") subtitle:CLDL(@"умный пропуск рекламы, интеграций, VPN и призывов") key:@"sponsor.skip"]
              key:@"sponsor.skip" options:@[
-            [self groupRow:CLDL(@"Спонсоры")],
-            [self valueRow:@"list.bullet.rectangle" title:CLDL(@"Какие спонсоры") value:[self sponsorsSummary] tap:^{ [ws pickSponsors]; }],
+            [self groupRow:CLDL(@"Режим и метки")],
+            [self choiceRow:@"bolt.fill" title:CLDL(@"Режим работы") key:@"sponsor.mode" labels:@[CLDL(@"Автопропуск"), CLDL(@"Кнопка «Пропустить»")]],
+            [self toggleRow:@"rectangle.split.3x1" title:CLDL(@"Метки на полосе перемотки")
+                   subtitle:CLDL(@"показывает рекламные отрезки жёлтым на волне перемотки") key:@"sponsor.markers"],
+            [self groupRow:CLDL(@"Категории и спонсоры")],
+            [self valueRow:@"list.bullet.rectangle" title:CLDL(@"Категории рекламы") value:[self sponsorsSummary] tap:^{ [ws pickSponsors]; }],
             [self linkRow:@"text.badge.plus" title:CLDL(@"Свои спонсоры") subtitle:CLDL(@"названия других рекламных вставок") tap:^{ [ws editSponsorWords]; }],
-            // 2.1.7 (owner: «добавь к нему так же пропуск по фразам»).
-            [self groupRow:CLDL(@"Фразы")],
+            [self groupRow:CLDL(@"Фразы и речь")],
             [self linkRow:@"text.quote" title:CLDL(@"Фразы для пропуска") subtitle:[self sponsorPhrasesSummary] tap:^{ [ws editSponsorPhrases]; }],
             [self toggleRow:@"waveform" title:CLDL(@"Слушать речь")
-                   subtitle:CLDSponsorSpeechPossible([self sponsorPhrases]) ? CLDL(@"фразы ищутся и в речи видео, на самом телефоне, без интернета")
+                   subtitle:CLDSponsorSpeechPossible([self sponsorPhrases]) ? CLDL(@"ищет спонсоров и фразы прямо в речи видео, без интернета")
                                                                             : CLDL(@"на этом телефоне нет распознавания речи без интернета")
                         key:@"sponsor.speech"],
-            [self valueRow:@"goforward" title:CLDL(@"Пропуск после фразы") value:[NSString stringWithFormat:CLDL(@"%ld с"), (long)[self sponsorPhraseStep]] tap:^{
-                NSArray<NSNumber *> *steps = @[@10, @15, @20, @30];
+            [self valueRow:@"goforward" title:CLDL(@"Шаг пропуска по фразе") value:[NSString stringWithFormat:CLDL(@"%ld с"), (long)[self sponsorPhraseStep]] tap:^{
+                NSArray<NSNumber *> *steps = @[@5, @10, @15, @20, @30];
                 NSMutableArray *names = [NSMutableArray array];
                 for (NSNumber *n in steps) [names addObject:[NSString stringWithFormat:CLDL(@"%ld с"), (long)n.integerValue]];
                 NSUInteger sel = [steps indexOfObject:@([ws sponsorPhraseStep])];
-                [CLDSheet showOptionsFrom:ws title:CLDL(@"Пропуск после фразы") options:names swatches:nil selected:sel == NSNotFound ? 1 : (NSInteger)sel onPick:^(NSInteger i) {
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Шаг пропуска по фразе") options:names swatches:nil selected:sel == NSNotFound ? 2 : (NSInteger)sel onPick:^(NSInteger i) {
                     [CLDSettings.shared setInteger:steps[(NSUInteger)i].integerValue forKey:@"sponsor.phraseSkip"];
+                    [ws rebuild];
+                }];
+            }],
+            [self groupRow:CLDL(@"Статистика")],
+            [self valueRow:@"chart.bar.fill" title:CLDL(@"Сэкономлено времени") value:CLDSponsorStatsSummary() tap:^{
+                [CLDSheet showActionsFrom:ws title:CLDL(@"Статистика SponsorBlock")
+                                 subtitle:CLDSponsorStatsSummary()
+                                  actions:@[CLDL(@"Сбросить статистику")] symbols:@[@"trash"] destructive:0 onPick:^(__unused NSInteger i) {
+                    CLDSponsorResetStats();
                     [ws rebuild];
                 }];
             }],
@@ -4477,20 +4492,20 @@ static BOOL CLDHasAlpha(UIImage *img) {
 // 2.1.4: «Пропуск спонсоров» — which sponsors are skipped (each on by default) and the user's own words.
 - (NSString *)sponsorsSummary {
     NSUInteger on = 0;
-    for (NSString *sid in CLDSponsorIDs()) if (![[CLDSettings.shared objectForKey:[@"sponsor.off." stringByAppendingString:sid]] boolValue]) on++;
+    for (NSString *sid in CLDSponsorIDs()) if (CLDSponsorEnabled(sid)) on++;
     id extra = [CLDSettings.shared objectForKey:@"sponsor.extra"];
     NSUInteger ex = [extra isKindOfClass:NSArray.class] ? [extra count] : 0;
-    return ex ? [NSString stringWithFormat:CLDL(@"%lu + %lu своих"), (unsigned long)on, (unsigned long)ex] : [NSString stringWithFormat:@"%lu", (unsigned long)on];
+    return ex ? [NSString stringWithFormat:CLDL(@"%lu + %lu своих"), (unsigned long)on, (unsigned long)ex] : [NSString stringWithFormat:@"%lu/%lu", (unsigned long)on, (unsigned long)CLDSponsorIDs().count];
 }
 - (void)pickSponsors {
     NSArray<NSString *> *ids = CLDSponsorIDs();
     NSMutableArray *names = [NSMutableArray array], *states = [NSMutableArray array];
     for (NSString *sid in ids) {
         [names addObject:CLDSponsorName(sid)];
-        [states addObject:@(![[CLDSettings.shared objectForKey:[@"sponsor.off." stringByAppendingString:sid]] boolValue])];
+        [states addObject:@(CLDSponsorEnabled(sid))];
     }
     __weak typeof(self) ws = self;
-    [CLDSheet showSwitchListFrom:self title:CLDL(@"Какие спонсоры") subtitle:CLDL(@"узнаются по звуку вставки, свои названия по субтитрам TikTok")
+    [CLDSheet showSwitchListFrom:self title:CLDL(@"Категории рекламы") subtitle:CLDL(@"работают по субтитрам, звуку вставки и распознаванию речи")
                            items:names states:states emptyText:@"" onToggle:^(NSInteger i, BOOL on) {
         [CLDSettings.shared setBool:!on forKey:[@"sponsor.off." stringByAppendingString:ids[(NSUInteger)i]]];
         [ws rebuild];

@@ -111,7 +111,48 @@ jobs:
           cp build/info-additions.plist dist/mod-stage/Info-additions.plist
           if [ -f build/appicon.png ]; then
             cp build/appicon.png dist/mod-stage/icon.png
-            python3 -c "from PIL import Image; Image.open('build/appicon.png').convert('RGB').resize((180,180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')"
+            python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFilter
+          src = Image.open('build/appicon.png').convert('RGBA')
+          src.convert('RGB').resize((180, 180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')
+          # Full-screen edge-to-edge MeowTok launch screen (eliminates iOS black Launch Screen completely).
+          def make_launch(w, h, scale, path):
+              top_c, mid_c, bot_c = (139, 92, 246), (91, 54, 184), (36, 20, 77)
+              strip = Image.new('RGB', (1, h))
+              px = strip.load()
+              for y in range(h):
+                  t = y / max(1, h - 1)
+                  if t < 0.5:
+                      k = t * 2.0
+                      c = tuple(int(top_c[i] + (mid_c[i] - top_c[i]) * k) for i in range(3))
+                  else:
+                      k = (t - 0.5) * 2.0
+                      c = tuple(int(mid_c[i] + (bot_c[i] - mid_c[i]) * k) for i in range(3))
+                  px[0, y] = c
+              bg = strip.resize((w, h), Image.BILINEAR).convert('RGBA')
+              cx, cy = w // 2, h // 2 - int(42 * scale)
+              glow_r = int(86 * scale)
+              glow = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+              ImageDraw.Draw(glow).ellipse([cx - glow_r, cy - glow_r, cx + glow_r, cy + glow_r], fill=(255, 255, 255, 48))
+              glow = glow.filter(ImageFilter.GaussianBlur(radius=int(18 * scale)))
+              bg = Image.alpha_composite(bg, glow)
+              sz = int(120 * scale)
+              icon = src.resize((sz, sz), Image.LANCZOS)
+              mask = Image.new('L', (sz, sz), 0)
+              rad = int(30 * scale)
+              ImageDraw.Draw(mask).rounded_rectangle([0, 0, sz - 1, sz - 1], radius=rad, fill=255)
+              bg.paste(icon, (cx - sz // 2, cy - sz // 2), mask)
+              border = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+              bw = max(2, int(2.5 * scale))
+              ImageDraw.Draw(border).rounded_rectangle(
+                  [cx - sz // 2, cy - sz // 2, cx - sz // 2 + sz - 1, cy - sz // 2 + sz - 1],
+                  radius=rad, outline=(255, 255, 255, 145), width=bw
+              )
+              bg = Image.alpha_composite(bg, border)
+              bg.convert('RGB').save(path, 'PNG', optimize=True)
+          make_launch(1320, 2868, 3, 'dist/mod-stage/Bundle/meow_launch_full@3x.png')
+          make_launch(880, 1912, 2, 'dist/mod-stage/Bundle/meow_launch_full@2x.png')
+          PY
           fi
           curl -fsSL -o dist/mod-stage/Bundle/cld_nunito.ttf \
             "https://github.com/google/fonts/raw/main/ofl/nunito/Nunito%5Bwght%5D.ttf" || true
@@ -176,10 +217,8 @@ jobs:
           MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by @m3owmeres)
 
           Что нового:
-          • Исправлено время сообщений в чатах: больше не улетает влево при зажатии сообщения (скрывается в превью меню реакций и сверяется со стороной отправителя)
-          • Исправлена кнопка «Назад» в ЛС: уменьшен кружок и сдвинут чуть левее, больше не наезжает на аватарку собеседника
-          • Видео и звук больше не запускаются на фоне, пока показывается экран запуска MeowTok — воспроизведение стартует ровно в момент его скрытия
-          • Убран лишний значок на чёрном системном Launch Screen: сразу с первого кадра открывается градиентный экран запуска MeowTok
+          • Полностью убран чёрный системный Launch Screen: теперь с 0-й миллисекунды на весь экран открывается фирменный градиентный запуск MeowTok с плавным переходом в твой выбранный акцент
+          • Улучшенный SponsorBlock Pro: 8 категорий рекламы (включая VPN, кейсы/донат, ставки/казино, умный авто-детектор любых интеграций и призывы «подпишись / ТГК»), выбор режима (Автопропуск / Кнопка «Пропустить»), жёлтые метки рекламных отрезков на волнистой полосе перемотки, расширенное распознавание речи и счётчик сэкономленного времени
           NOTES
 
       - name: Publish GitHub Release

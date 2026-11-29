@@ -180,15 +180,15 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
         [sub.topAnchor constraintEqualToAnchor:titleRow.bottomAnchor constant:6],
     ]];
 
-    logoWrap.transform = CGAffineTransformMakeScale(0.90, 0.90);
+    logoWrap.transform = CGAffineTransformIdentity;
     titleRow.alpha = 0;
     sub.alpha = 0;
-
+    w.alpha = 0;
     w.hidden = NO;
     gSplashWindow = w;
 
-    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.80 initialSpringVelocity:0.35 options:0 animations:^{
-        logoWrap.transform = CGAffineTransformIdentity;
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        w.alpha = 1;
         titleRow.alpha = 1;
         sub.alpha = 1;
     } completion:nil];

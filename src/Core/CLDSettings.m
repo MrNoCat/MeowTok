@@ -139,6 +139,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
     if (CLDFeatureKey(key) && !CLDGuardOK()) return NO;
     if (CLDAlwaysOn(key)) return YES;
     id v = [self cachedObjectForKey:key];
+    if (!v && [key isEqualToString:@"sponsor.markers"]) return YES;
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
 - (BOOL)boolForKey:(NSString *)key {
