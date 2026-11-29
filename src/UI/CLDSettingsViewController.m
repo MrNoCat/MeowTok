@@ -1602,12 +1602,30 @@ static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
                                                           chosen:(NSInteger)[[self appIconIDs] indexOfObject:[self currentIconID]] tile:CGSizeMake(80, 96)];
     tiles.onPick = ^(NSInteger i) {
         NSString *ident = [ws appIconIDs][i];
-        [UIApplication.sharedApplication setAlternateIconName:(ident.length ? ident : nil) completionHandler:^(NSError *e) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (e) CLDLog(@"app icon: %@", e);
-                else [CLDSettings.shared setObject:ident forKey:@"app.icon"];
-            });
-        }];
+        NSString *target = ident.length ? ident : nil;
+        void (^applyIcon)(BOOL) = nil;
+        __block void (^applyIconBlock)(BOOL);
+        applyIconBlock = ^(BOOL canRetry) {
+            [UIApplication.sharedApplication setAlternateIconName:target completionHandler:^(NSError *e) {
+                if (e && canRetry) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        applyIconBlock(NO);
+                    });
+                    return;
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (e) {
+                        CLDLog(@"app icon: %@", e);
+                    } else {
+                        [CLDSettings.shared setObject:ident forKey:@"app.icon"];
+                        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+                        [ws rebuild];
+                    }
+                });
+            }];
+        };
+        applyIcon = applyIconBlock;
+        applyIcon(YES);
     };
     return [self tilesRow:@"app.badge" title:CLDL(@"Иконка") choice:tiles];
 }
@@ -3389,7 +3407,7 @@ static NSString *CLDFold(NSString *s) {
 
 // Alternate icons bundled by repack.sh (CFBundleAlternateIcons); nil = the main icon.
 - (NSArray<NSString *> *)appIconIDs { return @[@"", @"apple", @"chat", @"sky", @"skyv2", @"stilllife", @"nyamno", @"konata", @"skt6", @"glass", @"skyyou"]; }
-- (NSArray<NSString *> *)appIconNames { return @[CLDL(@"Стандартная"), @"Apple", CLDL(@"Чат meowtok"), @"Sky TikTok", @"Sky TikTok V2", @"Still Life", CLDL(@"НямноTok!"), CLDL(@"Коната"), @"SKT 6", @"Liquid Glass", @"MeowTok You"]; }
+- (NSArray<NSString *> *)appIconNames { return @[CLDL(@"Стандартная"), @"Apple", CLDL(@"Чат"), @"Meow", @"Meow V2", @"Still Life", CLDL(@"НямноTok!"), CLDL(@"Коната"), @"MT 6", @"Liquid Glass", @"MeowTok You"]; }
 
 - (NSString *)currentIconID {
     NSString *cur = UIApplication.sharedApplication.alternateIconName;
