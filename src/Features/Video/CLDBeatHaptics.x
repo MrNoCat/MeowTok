@@ -29,7 +29,6 @@ static NSString *gCurrentKey;        // the sound of the video on screen
 static double gCurrentDuration = 0;  // its length, s
 static double gLastT = -1;
 static NSUInteger gNext = 0;
-static UIImpactFeedbackGenerator *gTap;
 
 static CLDBeatTrack *CLDAnalyse(NSURL *file) {
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:file options:nil];
@@ -126,6 +125,30 @@ static void CLDBeatPrepare(id aweme) {
     }] resume];
 }
 
+static UIImpactFeedbackGenerator *gTapLight, *gTapMed, *gTapHeavy;
+static CFTimeInterval gLastFireAt = 0;
+
+static void CLDFireBeat(double power) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - gLastFireAt < 0.22) return;   // prevent jittery double-taps
+    if (power < 0.30) return;
+    gLastFireAt = now;
+    UIImpactFeedbackGenerator *gen = nil;
+    if (power >= 0.75) {
+        if (!gTapHeavy) gTapHeavy = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
+        gen = gTapHeavy;
+    } else if (power >= 0.48) {
+        if (!gTapMed) gTapMed = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        gen = gTapMed;
+    } else {
+        if (!gTapLight) gTapLight = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        gen = gTapLight;
+    }
+    [gen impactOccurredWithIntensity:MIN(1.0, MAX(0.35, power))];
+    [gen prepare];
+}
+
 // Called with the play position (s) of the video on screen.
 static void CLDBeatTick(double t) {
     if (!CLDBeatOn() || !gCurrentKey) return;
@@ -137,13 +160,14 @@ static void CLDBeatTick(double t) {
         gLastT = t;
         return;
     }
+    double bestPower = 0;
     while (gNext < bt.times.count && bt.times[gNext].doubleValue <= t) {
-        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-            if (!gTap) gTap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-            [gTap impactOccurredWithIntensity:MAX(0.35, bt.power[gNext].doubleValue)];
+        if (t - bt.times[gNext].doubleValue <= 0.25) {
+            bestPower = MAX(bestPower, bt.power[gNext].doubleValue);
         }
         gNext++;
     }
+    if (bestPower > 0) CLDFireBeat(bestPower);
     gLastT = t;
 }
 
@@ -180,10 +204,7 @@ void CLDBeatAudioRun(BOOL on, void (^onBeat)(double power));
 static void CLDBeatLiveSync(void) {
     CLDBeatAudioRun(CLDBeatOn(), ^(double power) {
         gLiveBeatAt = CACurrentMediaTime();
-        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-        if (!gTap) { gTap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]; [gTap prepare]; }
-        [gTap impactOccurredWithIntensity:power];
-        [gTap prepare];
+        CLDFireBeat(power);
     });
 }
 

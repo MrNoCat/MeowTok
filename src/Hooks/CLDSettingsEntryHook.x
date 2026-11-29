@@ -262,8 +262,20 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
         self.accessibilityLabel = _title.text;
         self.accessibilityTraits = UIAccessibilityTraitButton;
         [self addTarget:self action:@selector(cldTap) forControlEvents:UIControlEventTouchUpInside];
+        [self applyAccent];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyAccent) name:CLDSettingsDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyAccent) name:@"CLDAdaptiveDidChangeNotification" object:nil];
     }
     return self;
+}
+- (void)applyAccent {
+    UIColor *acc = CLDTheme.shared.accentBright;
+    _icon.tintColor = acc;
+    _chev.tintColor = [acc colorWithAlphaComponent:0.85];
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self applyAccent];
 }
 // TikTok's first row: its card (TUXCellContentView), its words (TUXLabel) and its icon, as samples.
 - (void)copyLookFrom:(UIView *)cell {
@@ -287,8 +299,7 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
     _card.layer.cornerRadius = r > 1 ? r : 12;
     if (label) { _title.font = label.font; _title.textColor = label.textColor; }
     else { _title.font = [UIFont systemFontOfSize:16]; _title.textColor = UIColor.labelColor; }
-    _icon.tintColor = img.tintColor ?: _title.textColor;
-    _chev.tintColor = disc.tintColor ?: UIColor.secondaryLabelColor;
+    [self applyAccent];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];

@@ -62,7 +62,7 @@ static void CLDSpStartRequest(void) {
     if (!gOn || !gRec.isAvailable) return;
     SFSpeechAudioBufferRecognitionRequest *req = [SFSpeechAudioBufferRecognitionRequest new];
     req.shouldReportPartialResults = YES;
-    req.requiresOnDeviceRecognition = YES;
+    req.requiresOnDeviceRecognition = gRec.supportsOnDeviceRecognition;
     if ([req respondsToSelector:NSSelectorFromString(@"setAddsPunctuation:")]) [req setValue:@NO forKey:@"addsPunctuation"];   // iOS 16+
     gReq = req;
     gReqAt = CFAbsoluteTimeGetCurrent();

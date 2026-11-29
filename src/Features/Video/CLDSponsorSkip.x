@@ -136,7 +136,14 @@ static NSArray<NSArray *> *CLDFindBlocks(NSArray<CLDCue *> *cues) {
             if (c.start - e > 4 || c.end - s > 45) break;
             if (CLDCueSponsor(c.text, extra) || CLDAdTalk(c.text)) e = c.end; else break;
         }
-        if (e - s >= 2.5) [blocks addObject:@[@(s), @(e), sid]];
+        NSInteger skipSec = [CLDSettings.shared integerForKey:@"sponsor.phraseSkip"];
+        if (skipSec <= 0) skipSec = 10;
+        if (e - s < (double)skipSec && [CLDSponsorPhrases() count] > 0) {
+            for (NSString *ph in CLDSponsorPhrases()) {
+                if ([CLDFold(sid) isEqualToString:CLDFold(ph)]) { e = MAX(e, s + (double)skipSec); break; }
+            }
+        }
+        if (e - s >= 0.8) [blocks addObject:@[@(s), @(e), sid]];
         i = j - 1;
     }
     return blocks;
