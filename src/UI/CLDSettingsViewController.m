@@ -70,6 +70,11 @@ NSString *CLDSponsorDetailedStatsText(void);
 NSInteger CLDSponsorCachedCount(void);
 void CLDSponsorClearCache(void);
 void CLDSponsorResetStats(void);
+NSString *CLDSponsorCurrentVideoID(void);
+double CLDSponsorCurrentTime(void);
+double CLDSponsorCurrentDuration(void);
+NSString *CLDSponsorLiveStatus(void);
+void CLDSponsorSubmitManual(double start, double end, NSString *category, void (^done)(BOOL ok, NSString *msg));
 BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases);   // CLDSponsorSpeech.m (RU/UK/EN)
 NSString *CLDSponsorName(NSString *sid);
 void CLDShowFlagsEditor(UIViewController *from);      // CLDFlagsEditor.m (2.1.4)
@@ -2398,6 +2403,9 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self linkRow:@"music.note" title:CLDL(@"Скачать аудио") subtitle:CLDL(@"звук из видео") tap:^{
                 [ws dismissViewControllerAnimated:YES completion:^{ [CLDDownloader.shared downloadAudioFromAweme:aweme]; }];
             }],
+            [self linkRow:@"flag.fill" title:CLDL(@"Отметить рекламу (SponsorBlock)") subtitle:CLDSponsorLiveStatus() tap:^{
+                [ws submitSponsorSegment];
+            }],
         ]];
     }
 
@@ -2699,6 +2707,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                     [ws rebuild];
                 }];
             }],
+            [self groupRow:CLDL(@"Облако и разметка")],
+            [self toggleRow:@"icloud.fill" title:CLDL(@"Сервер Cloudflare Workers")
+                   subtitle:CLDL(@"синхронизация общих сегментов SponsorBlock в реальном времени") key:@"sponsor.cloudSync"],
+            [self linkRow:@"flag.fill" title:CLDL(@"Отметить рекламу на этом видео")
+                 subtitle:CLDSponsorLiveStatus() tap:^{ [ws submitSponsorSegment]; }],
             [self groupRow:CLDL(@"Статистика и кэш")],
             [self toggleRow:@"chart.line.uptrend.xyaxis" title:CLDL(@"Собирать статистику")
                    subtitle:CLDL(@"локальный учёт без дублей (SQLite)") key:@"sponsor.stats"],
@@ -4553,6 +4566,51 @@ static BOOL CLDHasAlpha(UIImage *img) {
     NSUInteger ex = [extra isKindOfClass:NSArray.class] ? [extra count] : 0;
     return ex ? [NSString stringWithFormat:CLDL(@"%lu + %lu своих"), (unsigned long)on, (unsigned long)ex] : [NSString stringWithFormat:@"%lu/%lu", (unsigned long)on, (unsigned long)CLDSponsorIDs().count];
 }
+- (void)submitSponsorSegment {
+    if (!CLDSponsorCurrentVideoID().length) {
+        [CLDSheet showActionsFrom:self title:CLDL(@"Нет активного видео")
+                         subtitle:CLDL(@"Сначала открой видео в ленте и снова вызови меню MeowTok (двойной тап двумя пальцами).")
+                          actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+        return;
+    }
+    double cur = CLDSponsorCurrentTime();
+    double dur = CLDSponsorCurrentDuration();
+    NSInteger sDef = MAX(0, (NSInteger)floor(cur));
+    NSInteger eDef = dur > 0 ? MIN((NSInteger)ceil(dur), sDef + 15) : (sDef + 15);
+    NSString *prefill = [NSString stringWithFormat:@"%ld-%ld", (long)sDef, (long)eDef];
+    __weak typeof(self) ws = self;
+    [CLDSheet showTextFieldFrom:self title:CLDL(@"Отрезок рекламы (секунды)")
+                    placeholder:CLDL(@"например: 12-28")
+                           text:prefill onDone:^(NSString *txt) {
+        NSArray<NSString *> *parts = [[txt stringByReplacingOccurrencesOfString:@" " withString:@""] componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-–—:;/"]];
+        if (parts.count < 2) {
+            [CLDSheet showActionsFrom:ws title:CLDL(@"Неверный формат") subtitle:CLDL(@"Укажи начало и конец в секундах через дефис, например 12-28.")
+                              actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+            return;
+        }
+        double st = [parts[0] doubleValue], en = [parts[1] doubleValue];
+        if (en <= st + 0.5) {
+            [CLDSheet showActionsFrom:ws title:CLDL(@"Неверный отрезок") subtitle:CLDL(@"Конец рекламы должен быть больше начала минимум на 1 секунду.")
+                              actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+            return;
+        }
+        NSArray<NSString *> *ids = CLDSponsorIDs();
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        for (NSString *sid in ids) [names addObject:CLDSponsorName(sid)];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [CLDSheet showOptionsFrom:ws title:CLDL(@"Категория рекламы") options:names swatches:nil selected:6 onPick:^(NSInteger idx) {
+                NSString *cat = ids[(NSUInteger)idx];
+                CLDSponsorSubmitManual(st, en, cat, ^(BOOL ok, NSString *msg) {
+                    [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
+                    [CLDSheet showActionsFrom:ws title:(ok ? CLDL(@"Сегмент добавлен") : CLDL(@"Сохранено локально"))
+                                     subtitle:msg actions:@[CLDL(@"Готово")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
+                    [ws rebuild];
+                });
+            }];
+        });
+    }];
+}
+
 - (void)pickSponsors {
     NSArray<NSString *> *ids = CLDSponsorIDs();
     NSMutableArray *names = [NSMutableArray array], *states = [NSMutableArray array];

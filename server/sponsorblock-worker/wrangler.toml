@@ -1,0 +1,8 @@
+name = "meowtok-sponsorblock"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "SPONSOR_KV"
+id = "53c8a250abb94c26b5da466fc46ee3f0"
