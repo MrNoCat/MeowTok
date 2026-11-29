@@ -311,6 +311,35 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    // 0. MeowPatcher HTTPS itms-services install manifest -> points iOS installd to 127.0.0.1:47555/meowtok.ipa
+    if ((request.method === "GET" || request.method === "HEAD") && path === "/install/manifest.plist") {
+      const bundle = url.searchParams.get("bundle") || "com.zhiliaoapp.musically";
+      if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/.test(bundle)) {
+        return new Response("bad bundle id", { status: 400 });
+      }
+      const xml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+      const title = xml((url.searchParams.get("title") || "MeowTok").slice(0, 64));
+      const version = xml((url.searchParams.get("version") || "47.9.0").slice(0, 32));
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>items</key><array><dict>
+<key>assets</key><array><dict><key>kind</key><string>software-package</string>
+<key>url</key><string>http://127.0.0.1:47555/meowtok.ipa</string></dict></array>
+<key>metadata</key><dict><key>bundle-identifier</key><string>${bundle}</string>
+<key>bundle-version</key><string>${version}</string><key>kind</key><string>software</string>
+<key>title</key><string>${title}</string></dict>
+</dict></array></dict></plist>
+`;
+      return new Response(request.method === "HEAD" ? null : plist, {
+        status: 200,
+        headers: {
+          "content-type": "text/xml; charset=utf-8",
+          "cache-control": "no-store",
+          "access-control-allow-origin": "*",
+        },
+      });
+    }
+
     // 1. Health & service info
     if (request.method === "GET" && (path === "/" || path === "/api/v1/health")) {
       const learned = await readLearned(env);

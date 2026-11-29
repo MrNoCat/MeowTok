@@ -107,7 +107,7 @@ struct BetaView: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(r.title).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
-                    Text([Format.date(r.publishedAt), r.patcherVersion.map { "Meow Patcher \($0)" }]
+                    Text([Format.date(r.publishedAt), r.patcherVersion.map { "MeowPatcher \($0)" }]
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(Font2.rounded(12)).foregroundColor(Palette.muted)
                 }

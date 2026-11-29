@@ -22,7 +22,7 @@ enum AppPaths {
     static let builtDir = storage.appendingPathComponent("Built", isDirectory: true)
     static let buildLog = storage.appendingPathComponent("build-log.txt")
 
-    /// Patcher 1.2.1 and older wrote into Documents (shown in «Файлы → На iPhone → Meow Patcher»).
+    /// Patcher 1.2.1 and older wrote into Documents (shown in «Файлы → На iPhone → MeowPatcher»).
     static func migrateFromDocuments() {
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]

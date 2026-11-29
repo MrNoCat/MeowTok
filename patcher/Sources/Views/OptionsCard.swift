@@ -46,16 +46,23 @@ struct OptionsCard: View {
     }
 
     private func field(_ title: String, text: Binding<String>, placeholder: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(title).font(Font2.rounded(12, .semibold)).foregroundColor(Palette.muted)
             TextField(placeholder, text: text)
-                .font(Font2.rounded(16))
+                .font(Font2.rounded(15.5, .medium))
                 .foregroundColor(Palette.text)
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.surface2))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Palette.surface2)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Palette.accent.opacity(0.24), lineWidth: 1)
+                        )
+                )
         }
     }
 

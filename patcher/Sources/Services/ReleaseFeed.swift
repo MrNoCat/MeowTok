@@ -19,15 +19,17 @@ enum ReleaseSource {
             return u
         }
         if base.contains("api.github.com/") {
-            return URL(string: "\(base)/releases")!
+            return URL(string: "\(base)/releases?per_page=15")!
         }
         return URL(string: "\(base)/releases.json")!
     }
 
-    /// Static itms-services manifest. iOS only accepts a manifest over trusted HTTPS;
-    /// the IPA it points to is served by LocalServer on 127.0.0.1.
+    /// Trusted HTTPS manifest endpoint for on-device itms-services install; points iOS installd to LocalServer on 127.0.0.1.
+    static let defaultManifestBase = "https://meowtok-sponsorblock.egorillarionov69.workers.dev"
+
     static func manifestURL(bundleID: String, title: String, version: String) -> URL {
-        var c = URLComponents(string: "\(base)/install/manifest.plist")!
+        let hostBase = base.contains("api.github.com/") ? defaultManifestBase : base
+        var c = URLComponents(string: "\(hostBase)/install/manifest.plist")!
         c.queryItems = [URLQueryItem(name: "bundle", value: bundleID),
                         URLQueryItem(name: "title", value: title),
                         URLQueryItem(name: "version", value: version)]
@@ -77,7 +79,7 @@ struct GHRelease: Decodable, Identifiable, Hashable {
         }
     }
 
-    /// A newer build of Meow Patcher, if the release carries one.
+    /// A newer build of MeowPatcher, if the release carries one.
     var patcherIPA: GHAsset? {
         assets.first { $0.name.lowercased().hasPrefix("meowpatcher") && $0.name.lowercased().hasSuffix(".ipa") }
     }
@@ -108,7 +110,13 @@ struct GHRelease: Decodable, Identifiable, Hashable {
         return hex
     }
 
-    var patcherVersion: String? { field("patcher") }
+    var patcherVersion: String? {
+        if let f = field("patcher"), !f.isEmpty { return f }
+        guard let name = patcherIPA?.name else { return nil }
+        let re = try? NSRegularExpression(pattern: "(\\d+\\.\\d+(?:\\.\\d+)?)")
+        let m = re?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name))
+        return m.flatMap { Range($0.range(at: 1), in: name) }.map { String(name[$0]) }
+    }
     var tiktokVersion: String? { field("tiktok") }
 
     var statusVersion: String { displayVersion.flatMap { $0.isEmpty ? nil : $0 } ?? baseVersion }

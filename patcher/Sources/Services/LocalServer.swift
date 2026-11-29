@@ -88,10 +88,13 @@ final class LocalServer {
         if let range = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
             let spec = range.split(separator: "=").last.map(String.init) ?? ""
             let ab = spec.split(separator: "-", omittingEmptySubsequences: false).map { Int64($0.trimmingCharacters(in: .whitespaces)) }
-            if ab.count == 2, let a = ab[0], a < fileSize {
-                start = a
-                if let b = ab[1] { end = min(b, fileSize - 1) }
-                partial = start <= end
+            if ab.count == 2, let a = ab[0], a >= 0, a < fileSize {
+                let candidateEnd = ab[1].map { min($0, fileSize - 1) } ?? (fileSize - 1)
+                if a <= candidateEnd {
+                    start = a
+                    end = candidateEnd
+                    partial = true
+                }
             }
         }
         let length = end - start + 1

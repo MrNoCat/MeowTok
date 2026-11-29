@@ -430,7 +430,7 @@ final class PatcherModel: ObservableObject {
         return VersionOrder.isNewer(latest.version, than: versionOf(tag: last.tag))
     }
 
-    /// A newer Meow Patcher in the releases than this running build.
+    /// A newer MeowPatcher in the releases than this running build.
     var patcherUpdate: GHRelease? {
         let mine = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         return releases.first { r in r.patcherVersion.map { VersionOrder.isNewer($0, than: mine) } ?? false }
@@ -439,7 +439,7 @@ final class PatcherModel: ObservableObject {
     var keepsTikTokID: Bool { options.bundleID == tiktokBundleID }
 
     /// TikTok version the selected mod was built for.
-    var modTarget: String { selectedRelease?.tiktokVersion ?? "47.5.0" }
+    var modTarget: String { selectedRelease?.tiktokVersion ?? "47.9.0" }
 
     /// True when the user picked a local decrypted TikTok.ipa via Files.
     var hasLocalTikTok: Bool {
@@ -507,7 +507,7 @@ final class PatcherModel: ObservableObject {
         }
         guard let now = latest else { return }
         if let upd = patcherUpdate {
-            updateCheckResult = T("Есть новый Meow Patcher %@ — баннер вверху.", upd.patcherVersion ?? "")
+            updateCheckResult = T("Есть новый MeowPatcher %@ — баннер вверху.", upd.patcherVersion ?? "")
         } else if now.tagName != before && before != nil {
             updateCheckResult = T("Вышла новая версия: %@. Нажми «Собрать и установить».", now.title)
         } else if updateAvailable {
@@ -672,7 +672,9 @@ final class PatcherModel: ObservableObject {
     }
 
     func setCustomIcon(_ data: Data) throws {
-        guard let image = UIImage(data: data) else { throw PatchError.failed(T("Не удалось прочитать картинку.")) }
+        guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
+            throw PatchError.failed(T("Не удалось прочитать картинку."))
+        }
         // Square-crop and render a 1024² opaque PNG: iOS icons must be square and without alpha.
         let side = min(image.size.width, image.size.height)
         let fmt = UIGraphicsImageRendererFormat()

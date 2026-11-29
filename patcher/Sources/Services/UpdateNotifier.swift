@@ -67,7 +67,7 @@ enum UpdateNotifier {
         if let baseline {
             if latest.tagName != baseline, VersionOrder.isNewer(latest.version, than: tagVersion(baseline)) {
                 await post(id: "mod-\(latest.tagName)", title: T("Вышла %@", latest.title),
-                           body: T("Обнови — открой Meow Patcher и нажми «Обновить»."))
+                           body: T("Обнови — открой MeowPatcher и нажми «Обновить»."))
             }
         }
         // First run with nothing to compare against: remember silently instead of notifying about an old build.
@@ -76,7 +76,7 @@ enum UpdateNotifier {
         let mine = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         if let p = newestPatcher(releases), VersionOrder.isNewer(p, than: mine),
            p != d.string(forKey: seenPatcherKey) {
-            await post(id: "patcher-\(p)", title: T("Вышел Meow Patcher %@", p),
+            await post(id: "patcher-\(p)", title: T("Вышел MeowPatcher %@", p),
                        body: T("Скачай новый IPA патчера и переподпиши."))
             d.set(p, forKey: seenPatcherKey)
         }

@@ -25,7 +25,7 @@ enum BuildLog {
             .volumeAvailableCapacityForImportantUsage ?? -1
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         let thermal = ProcessInfo.processInfo.thermalState.rawValue
-        add("=== \(what) · Meow Patcher \(v) · iOS \(UIDevice.current.systemVersion) · free \(free / 1_000_000) MB"
+        add("=== \(what) · MeowPatcher \(v) · iOS \(UIDevice.current.systemVersion) · free \(free / 1_000_000) MB"
             + " · lowPower \(lowPower) · thermal \(thermal)")
     }
 

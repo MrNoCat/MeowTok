@@ -41,14 +41,23 @@ struct SigningView: View {
             }
             VStack(spacing: 0) {
                 info(T("Команда"), id.provision.teamID)
+                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info("App ID", id.provision.appID)
+                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info(T("Профиль"), id.provision.name)
+                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info(T("Действует до"), Format.date(id.provision.expires),
-                     tint: id.daysLeft < 7 ? Palette.warning : nil)
+                     tint: id.daysLeft < 7 ? Palette.warning : Palette.success)
+                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info(T("Устройства"), id.provision.deviceCount.map(String.init) ?? T("все (enterprise)"))
+                Divider().background(Color.white.opacity(0.06)).padding(.leading, 14)
                 info(T("Тип"), id.provision.isDevelopment ? "Development" : "Distribution")
             }
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.surface2))
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Palette.surface2)
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Palette.accent.opacity(0.16), lineWidth: 1))
+            )
             HStack {
                 Button(T("Заменить")) {
                     Haptics.tap()
@@ -78,14 +87,18 @@ struct SigningView: View {
             Text(T("Импорт сертификата")).font(Font2.rounded(18, .semibold)).foregroundColor(Palette.text)
             pickRow(icon: "doc.badge.ellipsis", title: model.pendingP12?.name ?? T("Файл .p12"), done: model.pendingP12 != nil) { model.requestImport(.p12) }
             HStack(spacing: 12) {
-                SparkIcon(systemName: "lock.fill", size: 34)
+                SquircleIcon(systemName: "lock.fill", size: 34)
                 SecureField(T("Пароль от .p12 (если есть)"), text: $password)
-                    .font(Font2.rounded(16))
+                    .font(Font2.rounded(15.5))
                     .foregroundColor(Palette.text)
                     .textContentType(.password)
             }
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.surface2))
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Palette.surface2)
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.accent.opacity(0.22), lineWidth: 1))
+            )
             pickRow(icon: "doc.text.fill", title: model.pendingProvision?.name ?? T("Профиль .mobileprovision"), done: model.pendingProvision != nil) { model.requestImport(.provision) }
 
             if let error {

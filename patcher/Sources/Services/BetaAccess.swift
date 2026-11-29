@@ -63,7 +63,7 @@ enum BetaAccess {
     static var token: String? { read("token").map { String(decoding: $0, as: UTF8.self) } }
 
     /// 1.3.4 (owner 27.11: «убери токены беты, теперь она автоматически выдаётся всем, у кого есть саппорт»): what opens
-    /// the beta channel — the owner's own token if this phone still keeps it, else the Meow Patcher account session.
+    /// the beta channel — the owner's own token if this phone still keeps it, else the MeowPatcher account session.
     static var credential: String? { token ?? AccountAPI.session.map { "session:" + $0 } }
 
     static func saveToken(_ t: String) { write("token", Data(t.utf8)) }

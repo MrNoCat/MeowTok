@@ -214,13 +214,14 @@ jobs:
       - name: Prepare clean release notes
         run: |
           cat > release_notes.txt <<'NOTES'
-          MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by @m3owmeres)
+          MeowTok ${{ env.MOD_VER }} & MeowPatcher ${{ env.PATCHER_VER }} (by @m3owmeres)
 
           Что нового:
-          • Пропуск рекламы Rubup, Musor Drop и Natria VPN теперь срабатывает ДО её появления на экране (как в YouTube SponsorBlock):
-            - Добавлен быстрый фоновый pre-scan аудиодорожки ролика (CLDSponsorAudioPreScanURL): сразу при открытии видео сканируется облегчённый поток в фоне через AVAssetReader + vDSP, находится точное начало (0.0 с) и конец баннера с опережением −0.20 с, рисуется зелёный/бирюзовый сегмент на шкале и видео перескакивает рекламу заранее (результат также сохраняется в SQLite и синхронизируется с Cloudflare)
-            - Исправлено смещение начала сегмента в субтитрах (CLDAnalyzeCues): если перед названием спонсора (рулетка кейсов, баннер без речи) была пауза в субтитрах ≥ 1.4 с, начало пропуска автоматически сдвигается к реальному появлению баннера
-            - Уточнён расчёт позиции в живом аудио-фоллбеке (+0.256 с FFT-окна) и увеличено опережение автопропуска до 0.30 с, чтобы перемотка срабатывала до показа первого кадра рекламы
+          • Большое обновление MeowPatcher 1.0.7:
+            - Новое название приложения: MeowPatcher и новая фирменная иконка (кот с неоновым гаечным ключом и короной)
+            - Обновлённый UI в стиле MeowTok: двойное фиолетовое студийное свечение, Bento-плитки быстрого доступа на главном экране (Сертификат + TikTok IPA), скруглённые squircle-бейджи иконок, градиентные кнопки с мягким свечением, акцентные капсулы и обводки карточек
+            - Починена прямая установка на iPhone (itms-services): добавлен рабочий HTTPS manifest.plist на Cloudflare Worker вместо 404 с api.github.com
+            - Исправлены баги MeowPatcher: убраны лишние 404-запросы в api.github.com (экономия лимита GitHub API), исправлена утечка URLSession и гонка отмены в Downloader, исправлена валидация HTTP Range в LocalServer, добавлен надёжный показ DocumentPicker при закрытии шторок, починено определение новой версии MeowPatcher из имени IPA и обновлён таргет TikTok до 47.9.0
           NOTES
 
       - name: Publish GitHub Release
@@ -228,7 +229,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.MOD_VER) }}
-          name: "MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }}"
+          name: "MeowTok ${{ env.MOD_VER }} & MeowPatcher ${{ env.PATCHER_VER }}"
           body_path: release_notes.txt
           files: dist/*
 

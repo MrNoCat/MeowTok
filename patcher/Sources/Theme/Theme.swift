@@ -65,25 +65,36 @@ struct Spark: Shape {
 struct Card: ViewModifier {
     var padding: CGFloat = 18
     var fill: Color = Palette.surface
+    var highlighted = false
 
     func body(content: Content) -> some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(fill)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        highlighted ? Palette.sky.opacity(0.45) : Palette.accent.opacity(0.22),
+                                        Color.white.opacity(0.05),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
                     )
             )
     }
 }
 
 extension View {
-    func card(padding: CGFloat = 18, fill: Color = Palette.surface) -> some View {
-        modifier(Card(padding: padding, fill: fill))
+    func card(padding: CGFloat = 18, fill: Color = Palette.surface, highlighted: Bool = false) -> some View {
+        modifier(Card(padding: padding, fill: fill, highlighted: highlighted))
     }
 }
 
@@ -92,13 +103,21 @@ struct PrimaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Font2.rounded(17, .semibold))
+            .font(Font2.rounded(17, .bold))
             .foregroundColor(enabled ? Palette.onSky : Palette.muted)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
-            .background(Capsule().fill(enabled ? Palette.sky : Palette.surface2))
+            .background(
+                Capsule()
+                    .fill(
+                        enabled
+                            ? LinearGradient(colors: [Palette.sky, Palette.accent], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            : LinearGradient(colors: [Palette.surface2, Palette.surface2], startPoint: .leading, endPoint: .trailing)
+                    )
+                    .shadow(color: enabled ? Palette.accent.opacity(0.35) : .clear, radius: 14, x: 0, y: 6)
+            )
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(.spring(response: 0.28, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 
@@ -107,13 +126,17 @@ struct SecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Font2.rounded(15, .semibold))
+            .font(Font2.rounded(14.5, .semibold))
             .foregroundColor(tint)
-            .padding(.vertical, 11)
-            .padding(.horizontal, 16)
-            .background(Capsule().fill(tint.opacity(0.12)))
+            .padding(.vertical, 10)
+            .padding(.horizontal, 15)
+            .background(
+                Capsule()
+                    .fill(tint.opacity(0.13))
+                    .overlay(Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 1))
+            )
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(.spring(response: 0.28, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 
@@ -130,20 +153,50 @@ struct Pill: View {
         .foregroundColor(tint)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Capsule().fill(tint.opacity(0.14)))
+        .background(
+            Capsule()
+                .fill(tint.opacity(0.15))
+                .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.8))
+        )
     }
 }
 
-/// Icon in a spark chip, like the rows of the mod's settings screen.
+/// MeowTok-style rounded squircle icon badge with soft accent tint and subtle border.
+struct SquircleIcon: View {
+    let systemName: String
+    var size: CGFloat = 38
+    var tint: Color = Palette.sky
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                .fill(tint.opacity(0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                        .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+                )
+            Image(systemName: systemName)
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundColor(tint)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// Icon in a signature MeowTok squircle/spark chip.
 struct SparkIcon: View {
     let systemName: String
     var size: CGFloat = 38
 
     var body: some View {
         ZStack {
-            Spark().fill(Palette.sky)
+            RoundedRectangle(cornerRadius: size * 0.31, style: .continuous)
+                .fill(
+                    LinearGradient(colors: [Palette.sky, Palette.accent], startPoint: .topLeading, endPoint: .bottomTrailing)
+                )
+                .shadow(color: Palette.accent.opacity(0.28), radius: 6, x: 0, y: 2)
             Image(systemName: systemName)
-                .font(.system(size: size * 0.42, weight: .semibold))
+                .font(.system(size: size * 0.44, weight: .bold))
                 .foregroundColor(Palette.onSky)
         }
         .frame(width: size, height: size)
@@ -154,8 +207,10 @@ struct Backdrop: View {
     var body: some View {
         ZStack {
             Palette.bg
-            RadialGradient(colors: [Palette.accent.opacity(0.28), .clear],
-                           center: .init(x: 0.5, y: -0.05), startRadius: 10, endRadius: 420)
+            RadialGradient(colors: [Palette.accent.opacity(0.32), Palette.accent.opacity(0.06), .clear],
+                           center: .init(x: 0.25, y: -0.04), startRadius: 10, endRadius: 430)
+            RadialGradient(colors: [Palette.sky.opacity(0.14), .clear],
+                           center: .init(x: 0.88, y: 0.12), startRadius: 10, endRadius: 340)
         }
         .ignoresSafeArea()
     }
@@ -216,7 +271,7 @@ enum Format {
 }
 
 enum Brand {
-    /// The logo ships as loose Logo@2x/@3x.png (no asset catalog: actool doesn't run on Linux).
-    /// SwiftUI's Image("Logo") only searches asset catalogs and rendered nothing; UIImage(named:) finds loose files.
+    /// MeowTok product icon (Logo@2x/@3x.png) & MeowPatcher's own cat-wrench icon (PatcherIcon@2x/@3x.png).
     static var logo: Image { Image(uiImage: UIImage(named: "Logo") ?? UIImage()) }
+    static var patcherIcon: Image { Image(uiImage: UIImage(named: "PatcherIcon") ?? UIImage(named: "AppIcon60x60") ?? UIImage(named: "Logo") ?? UIImage()) }
 }

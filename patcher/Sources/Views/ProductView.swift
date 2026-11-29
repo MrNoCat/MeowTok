@@ -32,7 +32,7 @@ struct PatcherUpdateBanner: View {
             HStack(spacing: 12) {
                 SparkIcon(systemName: "arrow.up.circle.fill", size: 34)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(T("Новый Meow Patcher %@", release.patcherVersion ?? "")).font(Font2.rounded(16, .semibold)).foregroundColor(Palette.text)
+                    Text(T("Новый MeowPatcher %@", release.patcherVersion ?? "")).font(Font2.rounded(16, .semibold)).foregroundColor(Palette.text)
                     Text(T("Скачай IPA и переподпиши")).font(Font2.rounded(13)).foregroundColor(Palette.muted)
                 }
                 Spacer()
@@ -131,10 +131,16 @@ struct ProductView: View {
     }
 
     private var hero: some View {
-        HStack(alignment: .top, spacing: 16) {
-            ProductIcon(product: product, size: 96)
+        HStack(alignment: .center, spacing: 16) {
+            ProductIcon(product: product, size: 88)
+                .shadow(color: Palette.accent.opacity(0.36), radius: 14, x: 0, y: 4)
             VStack(alignment: .leading, spacing: 6) {
-                Text(product.name).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
+                HStack(spacing: 6) {
+                    Text(product.name).font(Font2.rounded(27, .heavy)).foregroundColor(Palette.text)
+                    if product.verified == true {
+                        Image(systemName: "checkmark.seal.fill").font(.system(size: 18)).foregroundColor(Palette.sky)
+                    }
+                }
                 Button {
                     if author != nil { Haptics.selection(); showAuthor = true }
                 } label: {
@@ -143,26 +149,29 @@ struct ProductView: View {
                         if let a = author {
                             NickText(text: a.nick, style: a.style, size: 15)
                         } else {
-                            Text(product.author.name).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.text)
+                            Text(product.author.name).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.muted)
                         }
                         if let b = author?.style?.badges, !b.isEmpty { BadgeRow(badges: b, size: 16, limit: 4) }
                     }
-                    .frame(minHeight: 32)
+                    .frame(minHeight: 28)
                 }
                 .buttonStyle(.plain)
                 HStack(spacing: 6) {
                     let r = account.reviews[product.id]?.summary ?? product.rating ?? .empty
                     if r.count > 0 {
-                        Image(systemName: "star.fill").font(.system(size: 12)).foregroundColor(Palette.warning)
-                        Text("\(Format.rating(r.avg)) · \(r.count)").font(Font2.rounded(14, .medium)).foregroundColor(Palette.muted)
+                        Pill(text: "\(Format.rating(r.avg)) · \(r.count)", icon: "star.fill", tint: Palette.warning)
                     }
                     if isMeowTok, let v = model.selectedRelease?.baseVersion {
-                        Text(v).font(Font2.rounded(14, .medium)).foregroundColor(Palette.muted)
+                        Pill(text: "v\(v)", icon: "sparkles", tint: Palette.sky)
+                    }
+                    if isMeowTok {
+                        Pill(text: "TikTok \(model.modTarget)", tint: Palette.accent)
                     }
                 }
             }
             Spacer(minLength: 0)
         }
+        .card(padding: 16, highlighted: true)
     }
 
     // MARK: Download
@@ -373,10 +382,12 @@ struct DownloadSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(T("Как установить")).font(Font2.rounded(22, .bold)).foregroundColor(Palette.text)
+                        Text(T("Как установить")).font(Font2.rounded(22, .heavy)).foregroundColor(Palette.text)
                         Spacer()
-                        Button { dismiss() } label: {
-                            Image(systemName: "xmark.circle.fill").font(.system(size: 26)).foregroundColor(Palette.muted)
+                        Button { Haptics.selection(); dismiss() } label: {
+                            Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundColor(Palette.muted)
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(Palette.surface2))
                         }
                         .accessibilityLabel(T("Закрыть"))
                     }

@@ -4,8 +4,8 @@ import Foundation
 import SwiftUI
 import UIKit
 
-// 1.3.0 (owner 24.11): an account in Meow Patcher is the TikTok account MeowTok is logged in with. The patcher opens
-// meowtok://patcher-login?code=…, the mod asks «Войти в Meow Patcher как @handle?» and sends the profile to the server,
+// 1.3.0 (owner 24.11): an account in MeowPatcher is the TikTok account MeowTok is logged in with. The patcher opens
+// meowtok://patcher-login?code=…, the mod asks «Войти в MeowPatcher как @handle?» and sends the profile to the server,
 // then opens meowpatcher://login?code=… and the patcher takes the session (server/vps/accounts.mjs).
 
 struct BadgeInfo: Codable, Equatable, Identifiable {
@@ -162,17 +162,22 @@ enum AccountAPI {
 
     static func decode<T: Decodable>(_ t: T.Type, _ data: Data) throws -> T { try JSONDecoder().decode(t, from: data) }
 
+    static var isGitHubOnly: Bool { base.contains("api.github.com/") }
+
     static func products() async throws -> [Product] {
+        if isGitHubOnly { return [.meowtok] }
         let (d, _) = try await call("GET", "/products.json")
         return try decode([Product].self, d)
     }
 
     static func reviews(_ product: String) async throws -> ReviewsPage {
+        if isGitHubOnly { return ReviewsPage(summary: .empty, items: []) }
         let (d, _) = try await call("GET", "/reviews/\(product).json")
         return try decode(ReviewsPage.self, d)
     }
 
     static func user(_ uid: String) async throws -> PublicUser? {
+        if isGitHubOnly { return nil }
         let (d, code) = try await call("GET", "/u/\(uid).json")
         return code == 200 ? try decode(PublicUser.self, d) : nil
     }

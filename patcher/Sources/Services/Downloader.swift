@@ -17,9 +17,10 @@ enum DownloadError: LocalizedError {
     }
 }
 
-/// URLSession download with byte progress, async/await and cancellation.
+/// URLSession download with byte progress, async/await and cancellation (leak-free & thread-safe).
 final class Downloader: NSObject, URLSessionDownloadDelegate {
     private var session: URLSession!
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
     private var destination: URL?
     private var onProgress: ((Int64, Int64) -> Void)?
@@ -38,6 +39,7 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
                   progress: @escaping (Int64, Int64) -> Void) async throws -> URL {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
+                lock.lock()
                 self.continuation = c
                 self.destination = dest
                 self.onProgress = progress
@@ -45,10 +47,15 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
                 headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
                 let t = self.session.downloadTask(with: req)
                 self.task = t
+                lock.unlock()
                 t.resume()
             }
         } onCancel: { [weak self] in
-            self?.task?.cancel()
+            guard let self else { return }
+            self.lock.lock()
+            let t = self.task
+            self.lock.unlock()
+            t?.cancel()
         }
     }
 
@@ -62,7 +69,10 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let dest = destination else { return }
+        lock.lock()
+        let dest = destination
+        lock.unlock()
+        guard let dest else { return }
         if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
             finish(.failure(DownloadError.http(http.statusCode)))
             return
@@ -87,9 +97,13 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
     }
 
     private func finish(_ result: Result<URL, Error>) {
+        lock.lock()
         let c = continuation
         continuation = nil
         task = nil
+        onProgress = nil
+        lock.unlock()
+        session.finishTasksAndInvalidate()
         c?.resume(with: result)
     }
 }

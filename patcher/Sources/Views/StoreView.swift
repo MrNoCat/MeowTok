@@ -13,18 +13,24 @@ struct ScreenHeader<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button { dismiss() } label: {
-                Image(systemName: "arrow.left").font(.system(size: 20, weight: .semibold)).foregroundColor(Palette.text)
-                    .frame(width: 44, height: 44)
+        HStack(spacing: 10) {
+            Button { Haptics.selection(); dismiss() } label: {
+                Image(systemName: "arrow.left").font(.system(size: 18, weight: .bold)).foregroundColor(Palette.text)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Circle()
+                            .fill(Palette.surface2)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                    )
             }
             .accessibilityLabel(T("Назад"))
             Text(title).font(Font2.rounded(24, .bold)).foregroundColor(Palette.text).lineLimit(1)
             Spacer()
             trailing()
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 4)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 }
 
@@ -80,8 +86,9 @@ struct StoreView: View {
         VStack(spacing: 0) {
             topBar
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 14) {
                     if let upd = model.patcherUpdate { PatcherUpdateBanner(release: upd) }
+                    if !searching { bentoQuickGrid }
                     ForEach(shown) { p in
                         NavigationLink(tag: p.id, selection: $product) {
                             ProductView(product: p).navigationBarHidden(true)
@@ -91,6 +98,7 @@ struct StoreView: View {
                     if shown.isEmpty {
                         Text(T("Ничего не нашлось.")).font(Font2.rounded(15)).foregroundColor(Palette.muted).padding(.top, 24)
                     }
+                    TelegramCard().padding(.top, 4)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -110,64 +118,150 @@ struct StoreView: View {
         }
     }
 
+    /// MeowTok-style Bento quick-status row: 1-tap access to Certificate & TikTok IPA status.
+    private var bentoQuickGrid: some View {
+        HStack(spacing: 12) {
+            Button {
+                Haptics.selection()
+                route = .signing
+            } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        SquircleIcon(
+                            systemName: "checkmark.seal.fill",
+                            size: 36,
+                            tint: model.identity != nil ? (model.identity!.isExpired ? Palette.warning : Palette.success) : Palette.sky
+                        )
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundColor(Palette.muted)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(T("Сертификат")).font(Font2.rounded(15, .bold)).foregroundColor(Palette.text).lineLimit(1)
+                        Text(model.identity.map { $0.provision.teamName } ?? T("Не добавлен"))
+                            .font(Font2.rounded(12.5, .medium))
+                            .foregroundColor(model.identity != nil ? Palette.success : Palette.muted)
+                            .lineLimit(1)
+                    }
+                }
+                .card(padding: 14)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Haptics.selection()
+                model.requestImport(.tiktok)
+            } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        SquircleIcon(
+                            systemName: model.tiktok != nil ? "checkmark.circle.fill" : "doc.badge.plus",
+                            size: 36,
+                            tint: model.tiktok != nil ? Palette.success : Palette.accent
+                        )
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundColor(Palette.muted)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("TikTok IPA").font(Font2.rounded(15, .bold)).foregroundColor(Palette.text).lineLimit(1)
+                        Text(model.tiktok.map { $0.version ?? $0.name } ?? (model.tiktokAsset != nil ? model.modTarget : T("Выбрать")))
+                            .font(Font2.rounded(12.5, .medium))
+                            .foregroundColor(model.tiktok != nil ? Palette.success : Palette.muted)
+                            .lineLimit(1)
+                    }
+                }
+                .card(padding: 14)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.phase.isBusy)
+        }
+    }
+
     private var topBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             if searching {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundColor(Palette.muted)
+                    Image(systemName: "magnifyingglass").foregroundColor(Palette.sky)
                     TextField(T("Поиск"), text: $query)
-                        .font(Font2.rounded(17)).foregroundColor(Palette.text)
+                        .font(Font2.rounded(16)).foregroundColor(Palette.text)
                         .focused($searchFocused)
                         .disableAutocorrection(true)
                     Button {
                         query = ""
                         withAnimation(.spring(response: 0.3)) { searching = false }
                     } label: {
-                        Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).foregroundColor(Palette.muted)
-                            .frame(width: 44, height: 44)
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 18)).foregroundColor(Palette.muted)
+                            .frame(width: 40, height: 40)
                     }
                     .accessibilityLabel(T("Закрыть поиск"))
                 }
                 .padding(.leading, 14)
-                .background(Capsule().fill(Palette.surface2))
+                .background(
+                    Capsule()
+                        .fill(Palette.surface2)
+                        .overlay(Capsule().strokeBorder(Palette.accent.opacity(0.35), lineWidth: 1))
+                )
                 .transition(.opacity)
             } else {
-                Text("Meow Patcher").font(Font2.rounded(26, .heavy)).foregroundColor(Palette.text)
+                HStack(spacing: 10) {
+                    Brand.patcherIcon.resizable().scaledToFill()
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Palette.sky.opacity(0.38), lineWidth: 1)
+                        )
+                        .shadow(color: Palette.accent.opacity(0.35), radius: 8, x: 0, y: 2)
+                    Text("MeowPatcher").font(Font2.rounded(24, .heavy)).foregroundColor(Palette.text)
+                }
                 Spacer()
-                if model.isLoadingFeed { ProgressView().tint(Palette.sky).padding(.trailing, 4) }
+                if model.isLoadingFeed { ProgressView().tint(Palette.sky).padding(.trailing, 2) }
                 barButton("magnifyingglass", T("Поиск")) {
                     withAnimation(.spring(response: 0.3)) { searching = true }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { searchFocused = true }
                 }
-                Button { route = .account } label: {
+                Button { Haptics.selection(); route = .account } label: {
                     Group {
                         if let u = account.user {
                             AvatarView(path: u.avatar, size: 30, fallback: u.handle)
                         } else {
-                            Image(systemName: "person.crop.circle.fill").font(.system(size: 24)).foregroundColor(Palette.text)
+                            Image(systemName: "person.crop.circle.fill").font(.system(size: 20)).foregroundColor(Palette.text)
                         }
                     }
-                    .frame(width: 46, height: 46)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Circle()
+                            .fill(Palette.surface2)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                    )
                 }
                 .accessibilityLabel(T("Аккаунт"))
-                Button { route = .settings } label: {
-                    Image(systemName: "gearshape.fill").font(.system(size: 20, weight: .semibold)).foregroundColor(Palette.text)
-                        .frame(width: 46, height: 46)
-                        .background(Circle().fill(Palette.surface2))
+                Button { Haptics.selection(); route = .settings } label: {
+                    Image(systemName: "gearshape.fill").font(.system(size: 18, weight: .semibold)).foregroundColor(Palette.sky)
+                        .frame(width: 40, height: 40)
+                        .background(
+                            Circle()
+                                .fill(Palette.surface2)
+                                .overlay(Circle().strokeBorder(Palette.accent.opacity(0.24), lineWidth: 1))
+                        )
                 }
                 .accessibilityLabel(T("Настройки"))
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 6)
+        .padding(.top, 8)
         .padding(.bottom, 6)
-        .frame(minHeight: 58)
+        .frame(minHeight: 56)
     }
 
     private func barButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundColor(Palette.text)
-                .frame(width: 46, height: 46)
+        Button { Haptics.selection(); action() } label: {
+            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundColor(Palette.text)
+                .frame(width: 40, height: 40)
+                .background(
+                    Circle()
+                        .fill(Palette.surface2)
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                )
         }
         .accessibilityLabel(label)
     }
@@ -190,10 +284,14 @@ struct Chip: View {
     var filled = false
 
     var body: some View {
-        Text(text).font(Font2.rounded(14, .medium))
-            .foregroundColor(filled ? Palette.text : Palette.text.opacity(0.85))
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Capsule().fill(filled ? Palette.accent.opacity(0.45) : Palette.surface2))
+        Text(text).font(Font2.rounded(12.5, .semibold))
+            .foregroundColor(filled ? Palette.onSky : Palette.sky)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(filled ? Palette.sky : Palette.accent.opacity(0.16))
+                    .overlay(Capsule().strokeBorder(Palette.sky.opacity(filled ? 0 : 0.25), lineWidth: 0.8))
+            )
     }
 }
 
@@ -204,29 +302,30 @@ struct ProductCard: View {
     private var isMeowTok: Bool { product.kind == "meowtok" }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            ProductIcon(product: product, size: 76)
+        HStack(alignment: .center, spacing: 14) {
+            ProductIcon(product: product, size: 74)
+                .shadow(color: Palette.accent.opacity(0.28), radius: 10, x: 0, y: 3)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(product.name).font(Font2.rounded(22, .heavy)).foregroundColor(Palette.text).lineLimit(1)
+                    Text(product.name).font(Font2.rounded(21, .heavy)).foregroundColor(Palette.text).lineLimit(1)
                     if product.verified == true {
-                        Image(systemName: "checkmark.seal.fill").font(.system(size: 17)).foregroundColor(Palette.accent)
+                        Image(systemName: "checkmark.seal.fill").font(.system(size: 16)).foregroundColor(Palette.sky)
                             .accessibilityLabel(T("Проверено"))
                     }
                 }
-                Text(product.author.name).font(Font2.rounded(15)).foregroundColor(Palette.muted).lineLimit(1)
-                Text(product.localizedDescription).font(Font2.rounded(15)).foregroundColor(Palette.text.opacity(0.9))
+                Text(product.author.name).font(Font2.rounded(13.5, .medium)).foregroundColor(Palette.muted).lineLimit(1)
+                Text(product.localizedDescription).font(Font2.rounded(14)).foregroundColor(Palette.text.opacity(0.86))
                     .lineLimit(2)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     if let r = product.rating, r.count > 0 {
                         HStack(spacing: 3) {
-                            Image(systemName: "star.fill").font(.system(size: 13)).foregroundColor(Palette.warning)
-                            Text(Format.rating(r.avg)).font(Font2.rounded(15, .medium)).foregroundColor(Palette.text)
+                            Image(systemName: "star.fill").font(.system(size: 12)).foregroundColor(Palette.warning)
+                            Text(Format.rating(r.avg)).font(Font2.rounded(13.5, .semibold)).foregroundColor(Palette.text)
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(T("Оценка %@ из 5", Format.rating(r.avg)))
                     }
-                    if isMeowTok, let v = model.latest?.baseVersion { Chip(text: v) }
+                    if isMeowTok, let v = model.latest?.baseVersion { Chip(text: "v\(v)") }
                     if isMeowTok && model.updateAvailable {
                         Chip(text: T("обновление"), filled: true)
                     } else if isMeowTok && model.lastInstall != nil {
@@ -235,11 +334,10 @@ struct ProductCard: View {
                 }
                 .padding(.top, 4)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundColor(Palette.muted)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Palette.surface))
+        .card(padding: 16, highlighted: isMeowTok && model.updateAvailable)
         .contentShape(Rectangle())
     }
 }
@@ -247,18 +345,16 @@ struct ProductCard: View {
 struct TelegramCard: View {
     var body: some View {
         Link(destination: URL(string: "https://t.me/MeowTok_Mod")!) {
-            HStack(spacing: 16) {
-                Image(systemName: "paperplane.fill").font(.system(size: 22, weight: .semibold)).foregroundColor(Palette.onSky)
-                    .frame(width: 56, height: 56).background(Circle().fill(Palette.sky))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(T("Канал в Telegram")).font(Font2.rounded(18, .bold)).foregroundColor(Palette.text)
-                    Text(T("Новости и обновления: @m3owmeres")).font(Font2.rounded(15)).foregroundColor(Palette.text.opacity(0.85))
+            HStack(spacing: 14) {
+                SparkIcon(systemName: "paperplane.fill", size: 46)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(T("Канал в Telegram")).font(Font2.rounded(16.5, .bold)).foregroundColor(Palette.text)
+                    Text(T("Новости и обновления: @m3owmeres")).font(Font2.rounded(13.5)).foregroundColor(Palette.muted)
                 }
                 Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").font(.system(size: 14, weight: .bold)).foregroundColor(Palette.sky)
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Palette.accent.opacity(0.28)))
+            .card(padding: 15, fill: Palette.accent.opacity(0.16), highlighted: true)
         }
     }
 }

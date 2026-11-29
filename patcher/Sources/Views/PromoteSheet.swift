@@ -139,7 +139,7 @@ struct PromoteSheet: View {
                 Text(T("%@ со списком изменений станет доступна всем %@. Сервер выложит её сам, патчер можно закрыть.",
                        displayTitle, Format.dateTime(at)))
             } else {
-                Text(T("%@ со списком изменений станет доступна всем в Meow Patcher.", displayTitle))
+                Text(T("%@ со списком изменений станет доступна всем в MeowPatcher.", displayTitle))
             }
         }
     }

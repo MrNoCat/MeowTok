@@ -16,8 +16,7 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.allowsMultipleSelection = false
         picker.delegate = self
-        guard let top = Self.topViewController() else { return }
-        top.present(picker, animated: true)
+        presentReliably(picker)
     }
 
     /// "Сохранить в…": the user picks a folder (Files, iCloud Drive, another app's folder) and iOS copies the
@@ -27,7 +26,18 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         self.onCancel = onCancel
         let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
         picker.delegate = self
+        presentReliably(picker)
+    }
+
+    private func presentReliably(_ picker: UIViewController, attempt: Int = 0) {
         guard let top = Self.topViewController() else { return }
+        if top.isBeingDismissed || top.isBeingPresented {
+            guard attempt < 6 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.presentReliably(picker, attempt: attempt + 1)
+            }
+            return
+        }
         top.present(picker, animated: true)
     }
 

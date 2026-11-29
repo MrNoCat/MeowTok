@@ -84,10 +84,16 @@ struct SettingsView: View {
 
                     SettingsSection(T("О приложении"))
                     HStack(spacing: 14) {
-                        RowIcon(name: "info.circle")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Meow Patcher \(Self.appVersion)").font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
-                            Text("@m3owmeres · \(ReleaseSource.slug)").font(Font2.rounded(14)).foregroundColor(Palette.muted)
+                        Brand.patcherIcon.resizable().scaledToFill()
+                            .frame(width: 46, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(Palette.sky.opacity(0.32), lineWidth: 1)
+                            )
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("MeowPatcher \(Self.appVersion)").font(Font2.rounded(17, .bold)).foregroundColor(Palette.text)
+                            Text("@m3owmeres · \(ReleaseSource.slug)").font(Font2.rounded(13.5)).foregroundColor(Palette.muted)
                         }
                         Spacer()
                     }
@@ -130,32 +136,48 @@ struct SettingsSection: View {
     init(_ title: String) { self.title = title }
 
     var body: some View {
-        Text(title).font(Font2.rounded(15, .semibold)).foregroundColor(Palette.sky)
+        Text(title).font(Font2.rounded(13, .bold)).foregroundColor(Palette.sky)
+            .textCase(.uppercase)
             .padding(.horizontal, 8).padding(.top, 18).padding(.bottom, 4)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
+/// MeowTok-style rounded squircle icon badge for settings rows.
 struct RowIcon: View {
     let name: String
+    var tint: Color = Palette.sky
 
     var body: some View {
-        Image(systemName: name).font(.system(size: 18, weight: .semibold)).foregroundColor(Palette.text)
-            .frame(width: 44, height: 44)
-            .background(Circle().fill(Palette.surface2))
+        Image(systemName: name).font(.system(size: 17, weight: .semibold)).foregroundColor(tint)
+            .frame(width: 40, height: 40)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(tint.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(tint.opacity(0.22), lineWidth: 1)
+                    )
+            )
             .accessibilityHidden(true)
     }
 }
 
 extension View {
-    /// Rows of one group sit 3 pt apart; the group's outer corners are rounder than the inner ones.
+    /// Rows of one group sit 3 pt apart; the group's outer corners are rounder than the inner ones,
+    /// with a subtle MeowTok accent-tinted border.
     func settingsRowBackground(first: Bool, last: Bool) -> some View {
-        padding(.horizontal, 16).padding(.vertical, 14)
-            .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
+        padding(.horizontal, 15).padding(.vertical, 13)
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
             .background(
-                UnevenRect(top: first ? 26 : 8, bottom: last ? 26 : 8).fill(Palette.surface)
+                UnevenRect(top: first ? 24 : 8, bottom: last ? 24 : 8)
+                    .fill(Palette.surface)
+                    .overlay(
+                        UnevenRect(top: first ? 24 : 8, bottom: last ? 24 : 8)
+                            .stroke(Palette.accent.opacity(0.14), lineWidth: 0.9)
+                    )
             )
-            .padding(.bottom, last ? 0 : -3)
+            .padding(.bottom, last ? 0 : -2)
     }
 }
 
@@ -294,12 +316,17 @@ struct AccountView: View {
 
     private var signedOut: some View {
         VStack(spacing: 14) {
-            Brand.logo.resizable().scaledToFill()
-                .frame(width: 112, height: 112)
-                .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-                .padding(.top, 36)
+            Brand.patcherIcon.resizable().scaledToFill()
+                .frame(width: 108, height: 108)
+                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .strokeBorder(Palette.sky.opacity(0.35), lineWidth: 1.2)
+                )
+                .shadow(color: Palette.accent.opacity(0.38), radius: 18, x: 0, y: 6)
+                .padding(.top, 32)
                 .accessibilityHidden(true)
-            Text(T("Аккаунт Meow Patcher")).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
+            Text(T("Аккаунт MeowPatcher")).font(Font2.rounded(28, .bold)).foregroundColor(Palette.text)
                 .multilineTextAlignment(.center)
             Text(T("Оценки, отзывы и Telegram в профиле."))
                 .font(Font2.rounded(16)).foregroundColor(Palette.muted).multilineTextAlignment(.center)
