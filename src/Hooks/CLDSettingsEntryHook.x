@@ -325,56 +325,18 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
 }
 %end
 
-%hook TTKSettingsViewController
-
-- (void)traitCollectionDidChange:(UITraitCollection *)previous {
-    %orig;
-    UIViewController *vc = (UIViewController *)self;
-    if (!previous || previous.userInterfaceStyle == vc.traitCollection.userInterfaceStyle) return;
+static void CLDAttachSettingsRow(UIViewController *vc) {
+    if (!vc || ![vc respondsToSelector:@selector(collectionView)]) return;
     @try {
-        UICollectionView *cv = [self collectionView];
-        if (![cv isKindOfClass:UICollectionView.class]) return;
-        // Reset cached inset/section state on theme change so the MeowTok row re-attaches cleanly
-        // with the new light/dark card & text colours instead of disappearing.
-        [[cv viewWithTag:kCLDRowTag] removeFromSuperview];
-        objc_setAssociatedObject(cv, &kCLDSectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(cv, &kCLDFallbackKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        NSNumber *baseN = objc_getAssociatedObject(cv, &kCLDBaseInsetKey);
-        if (baseN) {
-            UIEdgeInsets in = cv.contentInset;
-            in.top = baseN.doubleValue;
-            cv.contentInset = in;
-        }
-        objc_setAssociatedObject(cv, &kCLDInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(cv, &kCLDBaseInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [cv.collectionViewLayout invalidateLayout];
-        __weak UIView *wv = self.view;
-        dispatch_async(dispatch_get_main_queue(), ^{ [wv setNeedsLayout]; [wv layoutIfNeeded]; });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [wv setNeedsLayout];
-            [wv layoutIfNeeded];
-        });
-    } @catch (__unused NSException *e) {}
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    __weak UIView *wv = self.view;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [wv setNeedsLayout];
-        [wv layoutIfNeeded];
-    });
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    @try {
-        UICollectionView *cv = [self collectionView];
-        if (![cv isKindOfClass:UICollectionView.class]) return;
+        UICollectionView *cv = [(id)vc collectionView];
+        if (![cv isKindOfClass:UICollectionView.class] || cv.bounds.size.width < 10) return;
         [[cv viewWithTag:kCLDBannerTag] removeFromSuperview];   // the old card
         CLDEntryRow *row = (CLDEntryRow *)[cv viewWithTag:kCLDRowTag];
         BOOL fresh = row == nil;
         if (fresh) { row = [CLDEntryRow new]; row.tag = kCLDRowTag; [cv addSubview:row]; }
+        if (row.superview != cv) [cv addSubview:row];
+        row.hidden = NO;
+        row.alpha = 1;
         // TikTok's first row of settings (the topmost TTKSettingsCollectionViewCell)
         Class rowCls = NSClassFromString(@"TTKSettingsCollectionViewCell");
         UICollectionViewCell *first = nil;
@@ -388,9 +350,8 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
                 objc_setAssociatedObject(cv, &kCLDSectionKey, @(ip.section), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [cv.collectionViewLayout invalidateLayout];
                 CLDLog(@"settings row: room above section %ld", (long)ip.section);
-                __weak UIView *wv = self.view;
-                dispatch_async(dispatch_get_main_queue(), ^{ [wv setNeedsLayout]; [wv layoutIfNeeded]; });
-                return;   // the next pass lays the list out with the room
+                __weak UIViewController *wvc = vc;
+                dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
             }
             // the room is there when nothing of TikTok's sits in the strip just above the first row
             CGFloat top = CGRectGetMinY(first.frame) - kCLDRowGap - kCLDRowH;
@@ -405,8 +366,8 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
                 objc_setAssociatedObject(cv, &kCLDFallbackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [cv.collectionViewLayout invalidateLayout];
                 CLDLog(@"settings row: the list keeps no room, the row goes on top");
-                __weak UIView *wv = self.view;
-                dispatch_async(dispatch_get_main_queue(), ^{ [wv setNeedsLayout]; });
+                __weak UIViewController *wvc = vc;
+                dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
             } else {
                 [row copyLookFrom:first];
                 row.frame = CGRectMake(0, top, cv.bounds.size.width, kCLDRowH);
@@ -439,6 +400,42 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
     } @catch (NSException *e) {
         CLDLog(@"settings row failed: %@", e.reason);
     }
+}
+
+%hook TTKSettingsViewController
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    if (!previous || previous.userInterfaceStyle == vc.traitCollection.userInterfaceStyle) return;
+    __weak UIViewController *wvc = vc;
+    dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLDAttachSettingsRow(wvc);
+    });
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    __weak UIViewController *wvc = (UIViewController *)self;
+    CLDAttachSettingsRow(wvc);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLDAttachSettingsRow(wvc);
+    });
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    __weak UIViewController *wvc = (UIViewController *)self;
+    CLDAttachSettingsRow(wvc);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLDAttachSettingsRow(wvc);
+    });
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    CLDAttachSettingsRow((UIViewController *)self);
 }
 
 %end

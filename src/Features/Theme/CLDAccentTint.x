@@ -350,20 +350,10 @@ static NSUInteger CLDResyncTree(UIView *v, int depth) {
             if (dark) { v.layer.backgroundColor = dark.CGColor; fixed++; }
         }
     }
-    if (v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark && v.layer.backgroundColor &&
-        v.bounds.size.width >= UIScreen.mainScreen.bounds.size.width * 0.85 && v.bounds.size.height >= 60) {
-        CGColorRef cg = v.layer.backgroundColor;
-        if (CGColorSpaceGetModel(CGColorGetColorSpace(cg)) == kCGColorSpaceModelRGB && CGColorGetNumberOfComponents(cg) >= 4) {
-            const CGFloat *p = CGColorGetComponents(cg);
-            CGFloat h, sat, val;
-            CLDRGBtoHSB(p[0], p[1], p[2], &h, &sat, &val);
-            if (val >= 0.85 && sat <= 0.2 && p[3] > 0.9) {
-                UIColor *dark = gSurf && gSat != 0 ? CLDDarkSurface([UIColor colorWithRed:0 green:0 blue:0 alpha:1]) : UIColor.blackColor;
-                v.layer.backgroundColor = dark.CGColor;
-                fixed++;
-            }
-        }
-    }
+    // NOTE: Do NOT overwrite static light/white backgrounds with dark brown when traitCollection is Dark!
+    // When iOS is in Dark Mode and the user switches TikTok's in-app «Экран» (Display) to Light Mode,
+    // TikTok's views keep traitCollection.userInterfaceStyle == Dark while painting light backgrounds & black text.
+    // Overwriting light views with dark brown broke Settings, Inbox, and Profile in TikTok's Light Mode.
     // Reverse case (Dark -> Light theme switch): a page-sized dark accent background left behind
     // on a LIGHT chrome view makes black light-mode text unreadable. Restore a clean light tone.
     if (v.window && v.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight && v.layer.backgroundColor &&
