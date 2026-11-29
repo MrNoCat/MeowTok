@@ -236,11 +236,16 @@ static void CLDLookApply(id comp) {
 }
 %end
 
+static BOOL gApplyingLook = NO;
 %hook TTKProfileHeaderView
 - (void)layoutSubviews {
     %orig;
+    if (gApplyingLook) return;
     CLDHeaderParts *p = objc_getAssociatedObject(self, kPartsKey);
-    if (p.comp) CLDLookApply(p.comp);
+    if (!p.comp) return;
+    gApplyingLook = YES;
+    @try { CLDLookApply(p.comp); } @catch (__unused NSException *e) {}
+    gApplyingLook = NO;
 }
 %end
 
@@ -328,10 +333,15 @@ static void CLDGridGuard(UIViewController *vc) {
     CLDLog(@"profile grid: the first row was %.0f pt under the header, inset raised", diff);
 }
 
+static const void *kGridPendingKey = &kGridPendingKey;
 static void CLDGridGuardSoon(UIViewController *vc) {
+    if (!vc || objc_getAssociatedObject(vc, kGridPendingKey)) return;
+    objc_setAssociatedObject(vc, kGridPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIViewController *w = vc;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        @try { if (w) CLDGridGuard(w); } @catch (__unused NSException *e) {}
+        if (!w) return;
+        objc_setAssociatedObject(w, kGridPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try { CLDGridGuard(w); } @catch (__unused NSException *e) {}
     });
 }
 

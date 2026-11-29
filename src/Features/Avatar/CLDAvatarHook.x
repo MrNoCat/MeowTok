@@ -1895,6 +1895,8 @@ static BOOL CLDShareSheetAvatar(UIImageView *iv) {
     %orig;
     if (!CLDHooksOn()) return;
     if (objc_getAssociatedObject(self, kMineImgKey)) { CLDShapeAvatarEx((UIView *)self, nil, YES); return; }
+    CGSize sz = ((UIView *)self).bounds.size;
+    if (sz.width < 24 || sz.width > 120 || fabs(sz.width - sz.height) > 2) return;
     @try { if (CLDShareSheetAvatar((UIImageView *)self)) CLDShapeAvatarEx((UIView *)self, nil, NO); } @catch (__unused NSException *e) {}
 }
 %end

@@ -317,7 +317,14 @@ static BOOL CLDAppearanceLight(void) {
 }
 
 - (UIFont *)bodyFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
-    return CLDModFont(size, weight) ?: [UIFont systemFontOfSize:size weight:weight];
+    UIFont *mod = CLDModFont(size, weight);
+    if (mod) return mod;
+    UIFont *base = [UIFont systemFontOfSize:size weight:weight];
+    if (CLDDesignNow() == CLDDesignMaterial) {
+        UIFontDescriptor *d = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+        if (d) return [UIFont fontWithDescriptor:d size:size];
+    }
+    return base;
 }
 
 #pragma mark - Hex

@@ -1367,6 +1367,9 @@ static void CLDSweepNick(UILabel *l) {
 }
 - (void)layoutSubviews {
     %orig;
+    if (!objc_getAssociatedObject(self, kNameUIDKey) &&
+        !objc_getAssociatedObject(self, kNickStyleKey) &&
+        !objc_getAssociatedObject(self, kLabelRowKey)) return;
     CLD_LABEL_HOOK_BEGIN
     @try {
         if (objc_getAssociatedObject(self, kNameUIDKey)) CLDGenericPlace((UILabel *)self);

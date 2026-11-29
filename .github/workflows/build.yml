@@ -107,9 +107,11 @@ jobs:
           cp -R "$SUBSTRATE_DIR" dist/mod-stage/Frameworks/CydiaSubstrate.framework
           echo "Bundled ElleKit from: $SUBSTRATE_DIR"
 
-          # Copy Info-additions.plist, app icon, and alternate icons
+          # Copy Info-additions.plist, app icon, Nunito font (SIL OFL 1.1), and alternate icons
           cp build/info-additions.plist dist/mod-stage/Info-additions.plist
           [ -f build/appicon.png ] && cp build/appicon.png dist/mod-stage/icon.png
+          curl -fsSL -o dist/mod-stage/Bundle/cld_nunito.ttf \
+            "https://github.com/google/fonts/raw/main/ofl/nunito/Nunito%5Bwght%5D.ttf" || true
           if [ -d build/icons ]; then
             cp build/icons/*.png dist/mod-stage/Bundle/
             python3 - dist/mod-stage/Info-merge.plist build/icons <<'PY'
