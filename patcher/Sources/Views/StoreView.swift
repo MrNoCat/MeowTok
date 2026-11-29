@@ -98,7 +98,7 @@ struct StoreView: View {
                     if shown.isEmpty {
                         Text(T("Ничего не нашлось.")).font(Font2.rounded(15)).foregroundColor(Palette.muted).padding(.top, 24)
                     }
-                    TelegramCard().padding(.top, 4)
+                    TelegramCard().id(model.language).padding(.top, 4)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -177,7 +177,7 @@ struct StoreView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             if searching {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundColor(Palette.sky)
@@ -190,7 +190,7 @@ struct StoreView: View {
                         withAnimation(.spring(response: 0.3)) { searching = false }
                     } label: {
                         Image(systemName: "xmark.circle.fill").font(.system(size: 18)).foregroundColor(Palette.muted)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 36, height: 36)
                     }
                     .accessibilityLabel(T("Закрыть поиск"))
                 }
@@ -202,19 +202,25 @@ struct StoreView: View {
                 )
                 .transition(.opacity)
             } else {
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     Brand.patcherIcon.resizable().scaledToFill()
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(Palette.sky.opacity(0.38), lineWidth: 1)
                         )
                         .shadow(color: Palette.accent.opacity(0.35), radius: 8, x: 0, y: 2)
-                    Text("MeowPatcher").font(Font2.rounded(24, .heavy)).foregroundColor(Palette.text)
+                    Text("MeowPatcher")
+                        .font(Font2.rounded(20, .heavy))
+                        .foregroundColor(Palette.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .allowsTightening(true)
+                        .layoutPriority(1)
                 }
-                Spacer()
-                if model.isLoadingFeed { ProgressView().tint(Palette.sky).padding(.trailing, 2) }
+                Spacer(minLength: 4)
+                if model.isLoadingFeed { ProgressView().tint(Palette.sky).scaleEffect(0.85).padding(.trailing, 2) }
                 barButton("magnifyingglass", T("Поиск")) {
                     withAnimation(.spring(response: 0.3)) { searching = true }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { searchFocused = true }
@@ -222,12 +228,12 @@ struct StoreView: View {
                 Button { Haptics.selection(); route = .account } label: {
                     Group {
                         if let u = account.user {
-                            AvatarView(path: u.avatar, size: 30, fallback: u.handle)
+                            AvatarView(path: u.avatar, size: 28, fallback: u.handle)
                         } else {
-                            Image(systemName: "person.crop.circle.fill").font(.system(size: 20)).foregroundColor(Palette.text)
+                            Image(systemName: "person.crop.circle.fill").font(.system(size: 18)).foregroundColor(Palette.text)
                         }
                     }
-                    .frame(width: 40, height: 40)
+                    .frame(width: 36, height: 36)
                     .background(
                         Circle()
                             .fill(Palette.surface2)
@@ -236,8 +242,8 @@ struct StoreView: View {
                 }
                 .accessibilityLabel(T("Аккаунт"))
                 Button { Haptics.selection(); route = .settings } label: {
-                    Image(systemName: "gearshape.fill").font(.system(size: 18, weight: .semibold)).foregroundColor(Palette.sky)
-                        .frame(width: 40, height: 40)
+                    Image(systemName: "gearshape.fill").font(.system(size: 16.5, weight: .semibold)).foregroundColor(Palette.sky)
+                        .frame(width: 36, height: 36)
                         .background(
                             Circle()
                                 .fill(Palette.surface2)
@@ -250,13 +256,13 @@ struct StoreView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
-        .frame(minHeight: 56)
+        .frame(minHeight: 52)
     }
 
     private func barButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button { Haptics.selection(); action() } label: {
-            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundColor(Palette.text)
-                .frame(width: 40, height: 40)
+            Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundColor(Palette.text)
+                .frame(width: 36, height: 36)
                 .background(
                     Circle()
                         .fill(Palette.surface2)
