@@ -63,8 +63,13 @@ extern NSArray<NSArray *> *CLDSponsorCurrentBlocks(double *outDuration);
     [CATransaction setDisableActions:YES];
     _sponsorMarks.frame = self.bounds;
     for (CALayer *sub in [_sponsorMarks.sublayers copy]) [sub removeFromSuperlayer];
+    BOOL visibleOnScreen = self.window.isKeyWindow && !self.ghosted && !self.hidden && self.alpha > 0.05;
+    if (visibleOnScreen) {
+        CGRect onWin = [self convertRect:self.bounds toView:self.window];
+        visibleOnScreen = CGRectIntersectsRect(self.window.bounds, onWin);
+    }
     double dur = 0;
-    NSArray<NSArray *> *blocks = CLDSponsorCurrentBlocks(&dur);
+    NSArray<NSArray *> *blocks = visibleOnScreen ? CLDSponsorCurrentBlocks(&dur) : nil;
     if (blocks.count && dur > 0 && s.width > 10 && ![self.superview isKindOfClass:NSClassFromString(@"CLDSeekWavePreviewHost")]) {
         CGFloat h = 4.0, y = (s.height - h) / 2.0;
         for (NSArray *b in blocks) {
@@ -405,10 +410,14 @@ static void CLDGhostStale(UISlider *live, CLDSeekWaveView *lw) {
 static void CLDSeekWaveValue(UISlider *bar) {
     CLDSeekWaveView *w = objc_getAssociatedObject(bar, kSeekWaveKey);
     if (!w) return;
+    double prevFrac = w.fraction;
+    BOOL wasGhosted = w.ghosted;
     w.valueAt = CACurrentMediaTime();
     if (w.ghosted) { w.ghosted = NO; w.alpha = 1; }
     CLDGhostStale(bar, w);
-    w.fraction = CLDFractionOf(bar);
+    double f = CLDFractionOf(bar);
+    w.fraction = f;
+    if (wasGhosted || (f < 0.03 && prevFrac > 0.08)) [w cldUpdateSponsorMarks];
     if (bar.isTracking) CLDHideTracks(bar, YES);   // a scrub may bring TikTok's knob view back
 }
 

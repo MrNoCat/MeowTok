@@ -618,9 +618,14 @@ static NSMutableSet<NSNumber *> *gLetPlay;
 static NSMutableSet<NSNumber *> *gPrompted;
 static __weak UIViewController *gFeedVC;
 static __weak id gActiveEngine;
+static __weak id gLastSyncedEngine;
 static __weak UISlider *gActiveSlider;
 static CFTimeInterval gSkipAt = 0;
+static CFTimeInterval gLastViewSyncAt = 0;
 static NSTimer *gPollTimer;
+
+double CLDSponsorAudioLastPTS(double *outAgeSec);
+BOOL CLDSponsorAudioFromEngine(void);
 
 static double CLDEngineTime(id e, NSString *key) {
     if (!e) return -1;
@@ -1443,8 +1448,8 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
     for (CLDSponsorSegment *seg in gMergedSegments) {
         if (seg.videoID.length && gAweme.length && ![seg.videoID isEqualToString:gAweme]) continue;
         double st = seg.start, en = seg.end;
-        if (t >= st - 0.35 && t < en - 0.4 && ![gLetPlay containsObject:@(round(st))]) {
-            double to = MIN(en + 0.1, dur - 0.25);
+        if (t >= st - 0.18 && t < en - 0.25 && ![gLetPlay containsObject:@(round(st))]) {
+            double to = MIN(en + 0.1, dur - 0.20);
             if (!CLDIsSafeSkipRange(st, to, dur)) continue;
             double saved = MAX(1.0, to - t);
             BOOL useManual = (mode == 1) || (seg.confidence < thresh && !seg.verified);
@@ -1469,8 +1474,66 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
     if (!inAnyManual && gPill && gPill.manualSkip) [gPill hideNow];
 }
 
+static NSString *CLDSyncActiveVideoFromView(UIView *v) {
+    if (!v || !v.window || !v.window.isKeyWindow) return nil;
+    @try {
+        Class dl = NSClassFromString(@"CLDDownloader");
+        SEL f = NSSelectorFromString(@"findAwemeFromView:");
+        if ([dl respondsToSelector:f]) {
+            id aw = ((id (*)(id, SEL, id))objc_msgSend)(dl, f, v);
+            if (aw) {
+                NSString *aid = nil;
+                for (NSString *k in @[@"awemeId", @"awemeID", @"itemID"]) {
+                    @try { id x = [aw valueForKey:k]; if (x) { aid = [x isKindOfClass:NSString.class] ? x : [x description]; if (aid.length) break; } } @catch (__unused NSException *ex) {}
+                }
+                if (aid.length) {
+                    CLDSponsorPrepare(aw);
+                    return aid;
+                }
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+static void CLDCheckActiveEngineSwitch(id e) {
+    if (!e || e == gLastSyncedEngine) return;
+    gLastSyncedEngine = e;
+    UIView *pv = nil;
+    @try {
+        id p = [e valueForKey:@"playerView"];
+        if ([p isKindOfClass:UIView.class]) pv = (UIView *)p;
+    } @catch (__unused NSException *ex) {}
+    NSString *resolved = pv ? CLDSyncActiveVideoFromView(pv) : nil;
+    // Only clear if the playing engine switched and we could NOT resolve the new video's ID yet:
+    // prevents the previous video's green/cyan SponsorBlock bars from ever leaking onto the new video!
+    if (!resolved.length) {
+        CLDHidePillNow();
+        CLDSponsorAudioNewVideo();
+        CLDSponsorSpeechNewVideo();
+        gAweme = nil;
+        gRawSegments = nil;
+        gMergedSegments = nil;
+        gLastCues = nil;
+        gLetPlay = [NSMutableSet set];
+        gPrompted = [NSMutableSet set];
+        gIsOfficialAd = NO;
+        double d = CLDEngineTime(e, @"duration");
+        gDuration = d > 0 ? d : 0;
+        [NSNotificationCenter.defaultCenter postNotificationName:CLDSponsorBlocksDidUpdateNotification object:nil];
+    }
+}
+
 static void CLDSponsorTickSlider(UISlider *s) {
+    BOOL changed = (s != gActiveSlider);
     gActiveSlider = s;
+    if (CLDSponsorOn() && s.window.isKeyWindow) {
+        CFTimeInterval now = CACurrentMediaTime();
+        if (changed || !gAweme.length || now - gLastViewSyncAt > 0.35) {
+            gLastViewSyncAt = now;
+            CLDSyncActiveVideoFromView(s);
+        }
+    }
     double dur = CLDSponsorCurrentDuration();
     if (dur <= 0 || s.maximumValue <= s.minimumValue) return;
     double t = (s.value - s.minimumValue) / (s.maximumValue - s.minimumValue) * dur;
@@ -1478,8 +1541,11 @@ static void CLDSponsorTickSlider(UISlider *s) {
 }
 
 static void CLDSponsorPollTimerTick(void) {
-    if (!CLDSponsorOn() || gIsOfficialAd || !gMergedSegments.count) return;
+    if (!CLDSponsorOn()) return;
     id e = CLDCurrentEngine();
+    if (e) CLDCheckActiveEngineSwitch(e);
+    if (!gAweme.length && gActiveSlider.window.isKeyWindow) CLDSyncActiveVideoFromView(gActiveSlider);
+    if (gIsOfficialAd || !gMergedSegments.count) return;
     double t = CLDEngineTime(e, @"currentPlaybackTime");
     double dur = CLDSponsorCurrentDuration();
     if (dur <= 0 && e) { dur = CLDEngineTime(e, @"duration"); if (dur > 0) gDuration = dur; }
@@ -1494,11 +1560,28 @@ void CLDSponsorAudioRun(BOOL on, BOOL (^enabled)(NSString *sid), void (^onHit)(N
 
 static void CLDSponsorHeard(NSString *sid, double left, double into) {
     if (!CLDSponsorOn() || gIsOfficialAd || !CLDSponsorEnabled(sid)) return;
+    id eng = CLDCurrentEngine();
+    if (eng) CLDCheckActiveEngineSwitch(eng);
+    if (!gAweme.length && gActiveSlider.window.isKeyWindow) CLDSyncActiveVideoFromView(gActiveSlider);
     double now = CLDSponsorCurrentTime(), dur = CLDSponsorCurrentDuration();
     if (now < 0) return;
-    double start = MAX(0, now - into);
+
+    // Compensate for TTVideoEngine's audio decoder buffer lead (decoded audio arrives ~0.2-0.6 s ahead of playbackTime!)
+    // so the skip lands cleanly AFTER the Rubup/MusorDrop/NatriaVPN ad ends instead of leaving a trailing tail!
+    double ptsAge = 999.0;
+    double pts = CLDSponsorAudioLastPTS(&ptsAge);
+    double lead = 0.0;
+    if (pts > 0 && ptsAge < 0.5 && pts >= now - 0.1 && pts <= now + 2.0) {
+        lead = pts - now;
+    } else if (CLDSponsorAudioFromEngine()) {
+        lead = 0.25;
+    } else {
+        lead = 0.08;
+    }
+    double adNow = now + lead;
+    double start = MAX(0, adNow - into);
     if ([gLetPlay containsObject:@(round(start))]) return;
-    double to = now + left + 0.12;
+    double to = adNow + left + 0.08;
     for (CLDSponsorSegment *seg in gMergedSegments) {
         if (seg.start <= to && seg.end > to && seg.start >= start - 3) to = seg.end + 0.1;
     }
@@ -1518,7 +1601,10 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
         seg.language = @"ru";
         seg.confidence = builtinVerified ? 0.98 : 0.92;
         seg.verified = builtinVerified;
-        CLDAdoptSegments(gAweme, @[seg], NO);
+        // Persist verified built-in detections to local SQLite (when not full-video) so replays keep the marker
+        // AND skip instantly at 0.0 s of the ad with zero delay!
+        BOOL saveLocal = builtinVerified && CLDIsSafeSkipRange(start, to, dur);
+        CLDAdoptSegments(gAweme, @[seg], saveLocal);
     }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
     if (CLDSponsorMode() == 1) {
@@ -1586,19 +1672,21 @@ static void CLDSponsorAudioSync(void) {
 %hook TTVideoEngine
 - (void)play {
     %orig;
-    gActiveEngine = (id)self;
-    double d = CLDEngineTime(gActiveEngine, @"duration");
+    id me = (id)self;
+    gActiveEngine = me;
+    double d = CLDEngineTime(me, @"duration");
     if (d > 0) gDuration = d;
     if (CLDSponsorOn()) {
         @try {
-            UIView *pv = [gActiveEngine valueForKey:@"playerView"];
-            if ([pv isKindOfClass:UIView.class] && pv.window) {
-                Class dl = NSClassFromString(@"CLDDownloader");
-                SEL f = NSSelectorFromString(@"findAwemeFromView:");
-                if ([dl respondsToSelector:f]) {
-                    id aw = ((id (*)(id, SEL, id))objc_msgSend)(dl, f, pv);
-                    if (aw) CLDSponsorPrepare(aw);
-                }
+            UIView *pv = [me valueForKey:@"playerView"];
+            if ([pv isKindOfClass:UIView.class] && pv.window && pv.window.isKeyWindow) {
+                CLDCheckActiveEngineSwitch(me);
+            } else {
+                __weak id we = me;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    id e = we;
+                    if (e && e == CLDPlayingEngine()) CLDCheckActiveEngineSwitch(e);
+                });
             }
         } @catch (__unused NSException *e) {}
     }
@@ -1649,10 +1737,10 @@ BOOL CLDModDisabled(void);
     dispatch_async(dispatch_get_main_queue(), ^{
         CLDLoadCachedLearnedPack();
         if (CLDSponsorOn()) CLDSponsorRefreshLearned(nil);
-        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *t) {
+        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(__unused NSTimer *t) {
             @try { CLDSponsorPollTimerTick(); } @catch (__unused NSException *e) {}
         }];
-        gPollTimer.tolerance = 0.05;
+        gPollTimer.tolerance = 0.02;
 
         static NSString *was = nil;
         NSString *(^state)(void) = ^NSString *{

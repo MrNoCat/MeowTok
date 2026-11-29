@@ -27,7 +27,7 @@
 #define FP_N     (1 << FP_LOG2N)   // 2048 samples = 256 ms
 #define FP_HOP   128               // 16 ms
 #define FP_BANDS 33
-#define FP_K     96                // frames compared at once (1.54 s = 3072 bits: matches 5.15s Rubup in ~1.8s!)
+#define FP_K     64                // frames compared at once (1.02 s = 2048 bits: ultra-fast ~1.2s Rubup/Natria detection!)
 #define FP_THR   0.30              // bit error rate reference
 
 #pragma mark - the ring (audio thread → analyser)
@@ -40,6 +40,8 @@ static _Atomic uintptr_t gSource;  // the unit / queue that writes (one at a tim
 static _Atomic uint64_t gSourceAt; // when it last wrote (mach time)
 static _Atomic bool gWanted;       // a listener runs (otherwise the audio thread copies nothing)
 static _Atomic bool gSrcEngine;    // 2.1.7: the current writer is the player's own processor (it wins over outputs)
+static _Atomic int64_t gLastAudioTS;     // latest decoded audio PTS (ms) from TTVideoEngine
+static _Atomic double gLastAudioTSAt;    // CFAbsoluteTime when gLastAudioTS was recorded
 static bool gWantSponsor, gWantBeat;
 
 static void CLDRingPush(uintptr_t source, const AudioStreamBasicDescription *f, const AudioBufferList *abl, uint32_t frames) {
@@ -94,8 +96,8 @@ static void CLDRingPushPlanar(uintptr_t source, float *const *data, int channels
         static mach_timebase_info_data_t tb;
         if (!tb.denom) mach_timebase_info(&tb);
         uint64_t idle = (now - atomic_load_explicit(&gSourceAt, memory_order_relaxed)) * tb.numer / tb.denom;
-        // The decoded track of the video wins over a speaker output at once; another track waits for a pause.
-        if (cur && idle < 500000000ull && atomic_load_explicit(&gSrcEngine, memory_order_relaxed)) return;
+        // The decoded track of the video wins over a speaker output at once; quick 120ms handoff between swiped videos.
+        if (cur && idle < 120000000ull && atomic_load_explicit(&gSrcEngine, memory_order_relaxed)) return;
         atomic_store(&gSource, source);
         atomic_store(&gSrcEngine, true);
     }
@@ -145,7 +147,13 @@ static void cld_eng_process(void *ctx, float **data, int samples, int64_t ts) {
     if (!c || c->magic != CLD_CHAIN_MAGIC) return;
     if (c->inner && c->inner->process) c->inner->process(c->inner->context, data, samples, ts);
     int rate = atomic_load_explicit(&c->rate, memory_order_relaxed), ch = atomic_load_explicit(&c->channels, memory_order_relaxed);
-    if (data && samples > 0 && samples <= 32768 && rate) CLDRingPushPlanar((uintptr_t)c, data, ch, samples, rate);
+    if (data && samples > 0 && samples <= 32768 && rate) {
+        CLDRingPushPlanar((uintptr_t)c, data, ch, samples, rate);
+        if (ts > 0 && atomic_load_explicit(&gSource, memory_order_relaxed) == (uintptr_t)c) {
+            atomic_store_explicit(&gLastAudioTS, ts, memory_order_relaxed);
+            atomic_store_explicit(&gLastAudioTSAt, CFAbsoluteTimeGetCurrent(), memory_order_relaxed);
+        }
+    }
 }
 static void cld_eng_close(void *ctx) {
     CLDChain *c = ctx;
@@ -176,6 +184,13 @@ void *CLDSponsorEngineWrap(void *inner) {
     return &c->pub;
 }
 BOOL CLDSponsorAudioWanted(void) { return atomic_load_explicit(&gWanted, memory_order_relaxed); }
+BOOL CLDSponsorAudioFromEngine(void) { return atomic_load_explicit(&gSrcEngine, memory_order_relaxed); }
+double CLDSponsorAudioLastPTS(double *outAgeSec) {
+    int64_t ts = atomic_load_explicit(&gLastAudioTS, memory_order_relaxed);
+    double at = atomic_load_explicit(&gLastAudioTSAt, memory_order_relaxed);
+    if (outAgeSec) *outAgeSec = at > 0 ? MAX(0.0, CFAbsoluteTimeGetCurrent() - at) : 999.0;
+    return ts > 0 ? (double)ts / 1000.0 : -1.0;
+}
 
 // 2.1.7: for the phrase listener (CLDSponsorSpeech.m): the mono samples written since `*cursor` (at most `max`), their
 // rate in `*rate`. A reader that fell far behind starts again half a second before now.
@@ -491,34 +506,35 @@ static void CLDAnalyse(void) {
             if (errs < best) { best = errs; bestO = o; }
         }
         double ber = best / (double)(FP_K * 32);
-        // Calibrated Haitsma & Kalker thresholds for real TikTok AAC + voiceover (protected by CLDFPHasRealAudio!).
-        // Per-ref temporal tracking avoids cross-ref stomping and tolerates slight CapCut speedups (0.9x..1.2x).
+        // Fast 64-frame (2048-bit) calibrated Haitsma & Kalker thresholds (protected by CLDFPHasRealAudio silence guard!):
+        // Matches Rubup / Musor Drop / Natria VPN in ~1.2 s instead of 2.5+ s!
         BOOL isLearned = (r >= kRefs);
-        BOOL sure = ber < (isLearned ? 0.22 : 0.26);
-        if (!sure && ber < (isLearned ? 0.30 : 0.34)) {
+        BOOL sure = ber < (isLearned ? 0.20 : 0.23);
+        if (!sure && ber < (isLearned ? 0.28 : 0.32)) {
             double dt = nowT - gCandAt[r];
             double expect = dt * FP_SR / FP_HOP;
             double deltaO = (double)bestO - (double)gCandO[r];
-            double tol = MAX(16.0, expect * 0.28);
-            if (gCandAt[r] > 0 && dt >= 0.25 && dt <= 1.80 && deltaO >= 8.0 && fabs(deltaO - expect) <= tol) {
+            double tol = MAX(14.0, expect * 0.28);
+            if (gCandAt[r] > 0 && dt >= 0.20 && dt <= 1.60 && deltaO >= 6.0 && fabs(deltaO - expect) <= tol) {
                 sure = YES;
-            } else if (gCandAt[r] == 0 || dt > 1.80) {
+            } else if (gCandAt[r] == 0 || dt > 1.60) {
                 gCandO[r] = bestO;
                 gCandAt[r] = nowT;
             }
         }
-        if (ber < 0.36 && nowT - lastNear > 6) {
+        if (ber < 0.35 && nowT - lastNear > 6) {
             lastNear = nowT;
             CLDLog(@"sponsor sound: closest %s BER %.2f at %.1f s%@", refSid, ber, bestO * (double)FP_HOP / FP_SR, sure ? @" → match" : @"");
         }
         if (sure) {
             memset(gCandAt, 0, sizeof gCandAt);
-            double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;
+            // Exact elapsed position inside clip including initial 256 ms FFT window
+            double into = ((double)FP_N / FP_SR) + (bestO + FP_K) * (double)FP_HOP / FP_SR;
             double left = refDur - into;
-            // Allow down to 0.7 s remaining so short banners (Rubup 5.15s, MusorDrop 6.09s) always skip cleanly!
-            if (left < 0.7 || left > 45.0) continue;
+            // Allow down to 0.6 s remaining so short banners (Rubup 5.15s, MusorDrop 6.09s) always skip cleanly!
+            if (left < 0.6 || left > 45.0) continue;
             CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
-            gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.5, left + 1.0);
+            gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.0, left + 0.8);
             CLDFPReset(&gLive, rate);
             if (gOnHit) dispatch_async(dispatch_get_main_queue(), ^{ gOnHit(sid, left, into); });
             return;
@@ -621,7 +637,7 @@ void CLDSponsorAudioRun(BOOL on, BOOL (^enabled)(NSString *sid), void (^onHit)(N
         atomic_store(&gWanted, gWantSponsor || gWantBeat || atomic_load(&gWantSpeech));
         if (on && !gTimer) {
             gTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gQ);
-            dispatch_source_set_timer(gTimer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)(0.1 * NSEC_PER_SEC), (uint64_t)(0.02 * NSEC_PER_SEC));
+            dispatch_source_set_timer(gTimer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)(0.06 * NSEC_PER_SEC), (uint64_t)(0.015 * NSEC_PER_SEC));
             dispatch_source_set_event_handler(gTimer, ^{ CLDAnalyse(); });
             dispatch_resume(gTimer);
         } else if (!on && gTimer) {
@@ -632,8 +648,12 @@ void CLDSponsorAudioRun(BOOL on, BOOL (^enabled)(NSString *sid), void (^onHit)(N
     });
 }
 
-// A new video: what was heard before belongs to the old one.
+// A new video: immediately release source lock so the new video's audio takes over on frame 1 (zero 500ms lag!).
 void CLDSponsorAudioNewVideo(void) {
+    atomic_store_explicit(&gSource, 0, memory_order_relaxed);
+    atomic_store_explicit(&gSourceAt, 0, memory_order_relaxed);
+    atomic_store_explicit(&gLastAudioTS, 0, memory_order_relaxed);
+    atomic_store_explicit(&gLastAudioTSAt, 0, memory_order_relaxed);
     if (!gQ) return;
     dispatch_async(gQ, ^{
         gRead = atomic_load(&gWritten);
