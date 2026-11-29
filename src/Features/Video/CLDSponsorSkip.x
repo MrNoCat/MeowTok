@@ -37,7 +37,7 @@ NSString *CLDSponsorAudioCaptureFingerprint(double maxSec);
 
 static double CLDSponsorThreshold(void) {
     NSInteger pct = [CLDSettings.shared integerForKey:@"sponsor.confidence"];
-    return (pct >= 50 && pct <= 95) ? (pct / 100.0) : 0.85;
+    return (pct >= 50 && pct <= 95) ? (pct / 100.0) : 0.80;
 }
 static double CLDSponsorMaxMergeSec(void) {
     NSInteger s = [CLDSettings.shared integerForKey:@"sponsor.maxMergeSec"];
@@ -273,18 +273,19 @@ static NSInteger CLDAdSignalCount(NSString *folded) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         strong = @[
-            @"промокод", @"промо код", @"по промокоду", @"вводи промокод", @"мой промокод",
+            @"промокод", @"промо код", @"по промокоду", @"вводи промокод", @"мой промокод", @"вводи код", @"промокод на экране",
             @"спонсор ролика", @"спонсор видео", @"спонсор выпуска", @"рекламная интеграция",
             @"партнер выпуска", @"спасибо компании за сотрудничество", @"при поддержке нашего партнера",
-            @"ссылка в закреп", @"ссылка в шапке", @"ссылка в описании", @"ссылка в профиле",
+            @"ссылка в закреп", @"ссылка в шапке", @"ссылка в описании", @"ссылка в профиле", @"в закрепленном комментарии",
+            @"в закрепе", @"в шапке профиля", @"ссылка в био", @"по ссылке ниже", @"без комиссии", @"дарю бонус", @"забирай бонус",
             @"ссылку оставил в описании", @"по моей ссылке", @"переходите по ссылке", @"переходи по ссылке",
-            @"скачивайте приложение", @"скачивай приложение", @"покупайте по ссылке",
+            @"скачивайте приложение", @"скачивай приложение", @"покупайте по ссылке", @"скидка по промокоду",
             @"за промокодом", @"мій промокод", @"вводь промокод", @"спонсор відео", @"спонсор випуску",
             @"посилання в описі", @"посилання в шапці", @"посилання в профілі", @"переходь за посиланням",
-            @"завантажуй додаток", @"завантажуйте додаток", @"партнер випуску",
+            @"завантажуй додаток", @"завантажуйте додаток", @"партнер випуску", @"у закріпленому коментарі",
             @"promo code", @"use my code", @"use code", @"sponsored by", @"today's sponsor", @"this video is sponsored",
             @"link in bio", @"link in the description", @"link in description", @"click the link", @"download the app",
-            @"thanks to our sponsor", @"special discount", @"check out the link",
+            @"thanks to our sponsor", @"special discount", @"check out the link", @"pinned comment",
         ];
         medium = @[
             @"ссылк", @"посиланн", @"скидк", @"знижк", @"discount", @"бонус", @"bonus", @"бесплатн", @"безкоштовн", @"free trial",
@@ -441,9 +442,13 @@ static NSArray<CLDSponsorSegment *> *CLDAnalyzeCues(NSArray<CLDCue *> *cues, NSS
 
     NSMutableArray<CLDSponsorSegment *> *raw = [NSMutableArray array];
     for (NSUInteger i = 0; i < cues.count; i++) {
+        // ±2 cue context window (up to 6 s around current cue) catches ads whose brand & CTA are 2 sentences apart.
         NSMutableString *win = [NSMutableString stringWithString:cues[i].text ?: @""];
-        if (i > 0 && cues[i].start - cues[i - 1].end <= 2.5) [win appendFormat:@" %@", cues[i - 1].text ?: @""];
-        if (i + 1 < cues.count && cues[i + 1].start - cues[i].end <= 2.5) [win appendFormat:@" %@", cues[i + 1].text ?: @""];
+        for (NSInteger k = (NSInteger)i - 2; k <= (NSInteger)i + 2; k++) {
+            if (k < 0 || k >= (NSInteger)cues.count || k == (NSInteger)i) continue;
+            CLDCue *nb = cues[(NSUInteger)k];
+            if (fabs(nb.start - cues[i].start) <= 6.0) [win appendFormat:@" %@", nb.text ?: @""];
+        }
         double conf = 0;
         NSString *sid = CLDClassifyCue(cues[i].text, win, extra, descHint, &conf);
         if (!sid || conf < 0.65) continue;
@@ -815,7 +820,32 @@ NSArray<NSArray *> *CLDSponsorCurrentBlocks(double *outDuration) {
     return out;
 }
 
-// Extract caption URL from EVERY known TikTok 47.9.0 model path.
+// Recursively extract an HTTP URL string from NSString, NSURL, NSArray, or TikTok AWEURLModel.
+static NSString *CLDURLFromObj(id obj, int depth) {
+    if (!obj || depth > 3) return nil;
+    if ([obj isKindOfClass:NSString.class]) return [(NSString *)obj hasPrefix:@"http"] ? obj : nil;
+    if ([obj isKindOfClass:NSURL.class]) {
+        NSString *s = ((NSURL *)obj).absoluteString;
+        return [s hasPrefix:@"http"] ? s : nil;
+    }
+    if ([obj isKindOfClass:NSArray.class]) {
+        for (id it in (NSArray *)obj) {
+            NSString *u = CLDURLFromObj(it, depth + 1);
+            if (u) return u;
+        }
+        return nil;
+    }
+    for (NSString *k in @[@"url", @"captionUrl", @"subtitleUrl", @"originURLList", @"urlList", @"urlListArray"]) {
+        @try {
+            id sub = [obj valueForKey:k];
+            NSString *u = CLDURLFromObj(sub, depth + 1);
+            if (u) return u;
+        } @catch (__unused NSException *e) {}
+    }
+    return nil;
+}
+
+// Extract caption URL from EVERY known TikTok 47.9.0 model path (including originalCaptionInfo / AWEURLModel).
 static NSString *CLDExtractCaptionURL(id aweme) {
     NSMutableArray *candidates = [NSMutableArray array];
     id video = nil;
@@ -838,10 +868,18 @@ static NSString *CLDExtractCaptionURL(id aweme) {
         }
         if ([cur isKindOfClass:NSArray.class] && [cur count]) [candidates addObjectsFromArray:cur];
     }
+    for (id host in video ? @[video, aweme] : @[aweme]) {
+        for (NSString *k in @[@"originalCaptionInfo", @"originalCaptionModel", @"originalCaption"]) {
+            @try { id o = [host valueForKey:k]; if (o) [candidates addObject:o]; } @catch (__unused NSException *e) {}
+        }
+    }
     if (video) {
         @try {
-            id orig = [[video valueForKey:@"captionModel"] valueForKey:@"originalCaption"];
-            if (orig) [candidates addObject:orig];
+            id cm = [video valueForKey:@"captionModel"];
+            for (NSString *k in @[@"originalCaption", @"originalCaptionInfo", @"originalCaptionModel"]) {
+                id o = [cm valueForKey:k];
+                if (o) [candidates addObject:o];
+            }
         } @catch (__unused NSException *e) {}
     }
     if (!candidates.count) return nil;
@@ -860,20 +898,13 @@ static NSString *CLDExtractCaptionURL(id aweme) {
             } @catch (__unused NSException *e) {}
         }
     }
-    if (!pick) pick = candidates.firstObject;
-    for (NSString *k in @[@"url", @"captionUrl", @"subtitleUrl"]) {
-        @try {
-            id u = [pick valueForKey:k];
-            if ([u isKindOfClass:NSString.class] && [(NSString *)u hasPrefix:@"http"]) return u;
-        } @catch (__unused NSException *e) {}
+    if (pick) {
+        NSString *u = CLDURLFromObj(pick, 0);
+        if (u) return u;
     }
-    for (NSString *k in @[@"urlList", @"urlListArray"]) {
-        @try {
-            id l = [pick valueForKey:k];
-            if ([l isKindOfClass:NSArray.class]) {
-                for (id item in l) if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) return item;
-            }
-        } @catch (__unused NSException *e) {}
+    for (id c in candidates) {
+        NSString *u = CLDURLFromObj(c, 0);
+        if (u) return u;
     }
     return nil;
 }
@@ -1043,10 +1074,11 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]]];
     ic.tintColor = acc;
 
+    // Minimal clean text: NEVER print sponsor brand names like "Rubup" — just skip cleanly!
     UILabel *l = [UILabel new];
     l.text = manual
-        ? [NSString stringWithFormat:CLDL(@"%@ · %ld с"), labelText, (long)MAX(1, llround(savedSec))]
-        : [NSString stringWithFormat:CLDL(@"Пропущено %ld с · %@"), (long)MAX(1, llround(savedSec)), labelText];
+        ? [NSString stringWithFormat:CLDL(@"Реклама · %ld с"), (long)MAX(1, llround(savedSec))]
+        : [NSString stringWithFormat:CLDL(@"Пропущено %ld с"), (long)MAX(1, llround(savedSec))];
     l.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     l.textColor = UIColor.whiteColor;
 
@@ -1092,24 +1124,34 @@ static void CLDShowManualPill(UIView *anchor, double backTo, double skipTo, doub
 static void CLDSeek(double t) {
     if (t < 0) t = 0;
     BOOL sought = NO;
-    // Path 1: Direct TTVideoEngine seek (verified selectors in MusicallyCore 47.9.0)
+    // Path 1: Direct TTVideoEngine seek (ABI-checked float vs double argument type on arm64!)
     id e = CLDCurrentEngine();
     if (e) {
         SEL s3 = NSSelectorFromString(@"setCurrentPlaybackTime:complete:renderComplete:");
         SEL s2 = NSSelectorFromString(@"setCurrentPlaybackTime:complete:");
         SEL s1 = NSSelectorFromString(@"setCurrentPlaybackTime:");
-        @try {
-            if ([e respondsToSelector:s3]) {
-                ((void (*)(id, SEL, double, id, id))objc_msgSend)(e, s3, t, nil, nil);
-                sought = YES;
-            } else if ([e respondsToSelector:s2]) {
-                ((void (*)(id, SEL, double, id))objc_msgSend)(e, s2, t, nil);
-                sought = YES;
-            } else if ([e respondsToSelector:s1]) {
-                ((void (*)(id, SEL, double))objc_msgSend)(e, s1, t);
-                sought = YES;
-            }
-        } @catch (__unused NSException *ex) {}
+        SEL chosen = [e respondsToSelector:s3] ? s3 : [e respondsToSelector:s2] ? s2 : [e respondsToSelector:s1] ? s1 : NULL;
+        if (chosen) {
+            Method m = class_getInstanceMethod([e class], chosen);
+            char ty[8] = {0};
+            if (m) method_getArgumentType(m, 2, ty, sizeof ty);
+            BOOL isFloat = (ty[0] == 'f');
+            @try {
+                if (chosen == s3) {
+                    if (isFloat) ((void (*)(id, SEL, float, id, id))objc_msgSend)(e, s3, (float)t, nil, nil);
+                    else         ((void (*)(id, SEL, double, id, id))objc_msgSend)(e, s3, t, nil, nil);
+                    sought = YES;
+                } else if (chosen == s2) {
+                    if (isFloat) ((void (*)(id, SEL, float, id))objc_msgSend)(e, s2, (float)t, nil);
+                    else         ((void (*)(id, SEL, double, id))objc_msgSend)(e, s2, t, nil);
+                    sought = YES;
+                } else {
+                    if (isFloat) ((void (*)(id, SEL, float))objc_msgSend)(e, s1, (float)t);
+                    else         ((void (*)(id, SEL, double))objc_msgSend)(e, s1, t);
+                    sought = YES;
+                }
+            } @catch (__unused NSException *ex) {}
+        }
     }
     // Path 2: Feed VC seek (if visible and direct engine wasn't available)
     if (!sought) {
@@ -1281,6 +1323,19 @@ static void CLDSponsorAudioSync(void) {
     gActiveEngine = (id)self;
     double d = CLDEngineTime(gActiveEngine, @"duration");
     if (d > 0 && gDuration <= 0) gDuration = d;
+    if (CLDSponsorOn()) {
+        @try {
+            UIView *pv = [gActiveEngine valueForKey:@"playerView"];
+            if ([pv isKindOfClass:UIView.class] && pv.window) {
+                Class dl = NSClassFromString(@"CLDDownloader");
+                SEL f = NSSelectorFromString(@"findAwemeFromView:");
+                if ([dl respondsToSelector:f]) {
+                    id aw = ((id (*)(id, SEL, id))objc_msgSend)(dl, f, pv);
+                    if (aw) CLDSponsorPrepare(aw);
+                }
+            }
+        } @catch (__unused NSException *e) {}
+    }
 }
 %end
 %end

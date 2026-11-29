@@ -429,7 +429,8 @@ static BOOL (^gEnabledRef)(NSString *sid);
 static double gQuietUntil;
 
 static void CLDAnalyse(void) {
-    if (!atomic_load(&gRefsReady)) return;
+    BOOL builtinReady = atomic_load(&gRefsReady);
+    if (!builtinReady && gLearnedCount == 0) return;
     uint64_t w = atomic_load_explicit(&gWritten, memory_order_acquire);
     uint32_t rate = atomic_load_explicit(&gRingRate, memory_order_relaxed);
     if (!rate) return;
@@ -441,19 +442,16 @@ static void CLDAnalyse(void) {
         CLDFPFeed(&gLive, chunk, n);
         gRead += n;
     }
-    // Only the newest words matter: keep a few seconds.
-    if (gLive.fpN > 1200) { memmove(gLive.fp, gLive.fp + (gLive.fpN - 600), 600 * sizeof(uint32_t)); gLive.fpN = 600; }
+    // Keep ~19 seconds of fingerprint history (1200 frames) for live matching & capture.
+    if (gLive.fpN > 1400) { memmove(gLive.fp, gLive.fp + (gLive.fpN - 900), 900 * sizeof(uint32_t)); gLive.fpN = 900; }
     if (gLive.fpN < FP_K || CFAbsoluteTimeGetCurrent() < gQuietUntil) return;
     const uint32_t *live = gLive.fp + (gLive.fpN - FP_K);
-    // 2.1.7: two-step decision. A very close match (BER under 0.22) is the insert at once. A looser one (under 0.34:
-    // the clip under a voice, music or another mix) counts only when it is seen again 0.3–1.5 s later at the place in
-    // the clip where the first one has moved on to by then (±0.2 s) — a sound that only resembles the clip does not
-    // move along it in step. The best distance is logged now and then, so a log shows how close the feed came.
     static int candRef = -1; static size_t candO; static double candAt;
     static double lastNear;
     double nowT = CFAbsoluteTimeGetCurrent();
     int totalRefs = kRefs + gLearnedCount;
     for (int r = 0; r < totalRefs; r++) {
+        if (r < kRefs && !builtinReady) continue;
         const char *refSid = r < kRefs ? gRefs[r].sid : gLearnedRefs[r - kRefs].sid;
         uint32_t *refFP = r < kRefs ? gRefs[r].fp : gLearnedRefs[r - kRefs].fp;
         size_t refN = r < kRefs ? gRefs[r].n : gLearnedRefs[r - kRefs].n;
@@ -468,12 +466,12 @@ static void CLDAnalyse(void) {
             if (errs < best) { best = errs; bestO = o; }
         }
         double ber = best / (double)(FP_K * 32);
-        BOOL sure = ber < 0.22;
-        if (!sure && ber < 0.34) {
+        BOOL sure = ber < 0.24;
+        if (!sure && ber < 0.35) {
             double dt = nowT - candAt;
-            double expect = dt * FP_SR / FP_HOP;   // frames the clip has moved on since the candidate
-            if (candRef == r && dt >= 0.3 && dt <= 1.5 && fabs(((double)bestO - (double)candO) - expect) <= 12) sure = YES;
-            else if (candRef != r || dt > 1.5) { candRef = r; candO = bestO; candAt = nowT; }
+            double expect = dt * FP_SR / FP_HOP;
+            if (candRef == r && dt >= 0.25 && dt <= 1.6 && fabs(((double)bestO - (double)candO) - expect) <= 14) sure = YES;
+            else if (candRef != r || dt > 1.6) { candRef = r; candO = bestO; candAt = nowT; }
         }
         if (ber < 0.42 && nowT - lastNear > 5) {
             lastNear = nowT;
@@ -481,7 +479,7 @@ static void CLDAnalyse(void) {
         }
         if (sure) {
             candRef = -1;
-            double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;   // where in the clip the sound is now
+            double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;
             double left = MAX(1.5, refDur - into);
             CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
             gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.0, left + 1.5);

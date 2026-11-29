@@ -2675,12 +2675,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self toggleRow:@"arrow.triangle.merge" title:CLDL(@"Объединение сегментов")
                    subtitle:CLDL(@"склеивает близкие рекламные вставки, не задевая контент") key:@"sponsor.merge"],
             [self valueRow:@"checkmark.shield" title:CLDL(@"Порог уверенности")
-                     value:[NSString stringWithFormat:@"%ld%%", (long)([CLDSettings.shared integerForKey:@"sponsor.confidence"] >= 50 ? [CLDSettings.shared integerForKey:@"sponsor.confidence"] : 85)] tap:^{
+                     value:[NSString stringWithFormat:@"%ld%%", (long)([CLDSettings.shared integerForKey:@"sponsor.confidence"] >= 50 ? [CLDSettings.shared integerForKey:@"sponsor.confidence"] : 80)] tap:^{
                 NSArray<NSNumber *> *vals = @[@70, @80, @85, @90];
-                NSArray<NSString *> *names = @[@"70% (агрессивно)", @"80% (сбалансированно)", @"85% (рекомендуется)", @"90% (строго)"];
+                NSArray<NSString *> *names = @[@"70% (агрессивно)", @"80% (рекомендуется)", @"85% (точный)", @"90% (строго)"];
                 NSInteger cur = [CLDSettings.shared integerForKey:@"sponsor.confidence"];
-                NSUInteger sel = [vals indexOfObject:@(cur >= 50 ? cur : 85)];
-                [CLDSheet showOptionsFrom:ws title:CLDL(@"Порог уверенности автопропуска") options:names swatches:nil selected:sel == NSNotFound ? 2 : (NSInteger)sel onPick:^(NSInteger i) {
+                NSUInteger sel = [vals indexOfObject:@(cur >= 50 ? cur : 80)];
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Порог уверенности автопропуска") options:names swatches:nil selected:sel == NSNotFound ? 1 : (NSInteger)sel onPick:^(NSInteger i) {
                     [CLDSettings.shared setInteger:vals[(NSUInteger)i].integerValue forKey:@"sponsor.confidence"];
                     [ws rebuild];
                 }];

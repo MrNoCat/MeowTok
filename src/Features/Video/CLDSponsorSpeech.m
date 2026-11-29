@@ -168,5 +168,8 @@ void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NS
 // A new video: what was heard belongs to the old one.
 void CLDSponsorSpeechNewVideo(void) {
     if (!gOn) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ CLDSpStartRequest(); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [gSeen removeAllObjects];
+        CLDSpStartRequest();
+    });
 }
