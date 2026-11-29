@@ -1603,29 +1603,26 @@ static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
     tiles.onPick = ^(NSInteger i) {
         NSString *ident = [ws appIconIDs][i];
         NSString *target = ident.length ? ident : nil;
-        void (^applyIcon)(BOOL) = nil;
-        __block void (^applyIconBlock)(BOOL);
-        applyIconBlock = ^(BOOL canRetry) {
-            [UIApplication.sharedApplication setAlternateIconName:target completionHandler:^(NSError *e) {
-                if (e && canRetry) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        applyIconBlock(NO);
-                    });
-                    return;
+        void (^finish)(NSError *) = ^(NSError *e) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (e) {
+                    CLDLog(@"app icon: %@", e);
+                } else {
+                    [CLDSettings.shared setObject:ident forKey:@"app.icon"];
+                    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+                    [ws rebuild];
                 }
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (e) {
-                        CLDLog(@"app icon: %@", e);
-                    } else {
-                        [CLDSettings.shared setObject:ident forKey:@"app.icon"];
-                        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
-                        [ws rebuild];
-                    }
-                });
-            }];
+            });
         };
-        applyIcon = applyIconBlock;
-        applyIcon(YES);
+        [UIApplication.sharedApplication setAlternateIconName:target completionHandler:^(NSError *e) {
+            if (e) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [UIApplication.sharedApplication setAlternateIconName:target completionHandler:finish];
+                });
+            } else {
+                finish(nil);
+            }
+        }];
     };
     return [self tilesRow:@"app.badge" title:CLDL(@"Иконка") choice:tiles];
 }
