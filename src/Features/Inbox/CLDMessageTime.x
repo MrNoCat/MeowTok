@@ -13,7 +13,7 @@
 #import "CLDSafeKV.h"
 #import "CLDLogger.h"
 
-static const CGFloat kTimeLine = 20;
+static const CGFloat kTimeLine = 26;
 static const void *kTimeKey = &kTimeKey;
 
 static BOOL CLDTimeOn(void) { return [CLDSettings.shared boolForKey:@"chat.exactTime"]; }
@@ -180,9 +180,10 @@ static BOOL CLDSentByMe(id msg, UIView *cell, CGRect bubble) {
         }
         CGSize ts = [l sizeThatFits:CGSizeMake(200, kTimeLine)];
         BOOL mine = CLDSentByMe(msg, me, bubble);
-        CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : mine ? CGRectGetMaxX(bubble) - ts.width : CGRectGetMinX(bubble);
-        // under all of it (the reference: the label's bottom where the added room ends); never past the row
-        CGFloat y = MIN(foot + kTimeLine - ts.height - 2, H - ts.height - 1);
+        CGFloat x = CGRectIsNull(bubble) ? (mine ? W - 16 - ts.width : 16) : mine ? CGRectGetMaxX(bubble) - ts.width - 2 : CGRectGetMinX(bubble) + 2;
+        // Keep a clean 6 pt gap below the video/bubble and below «Просмотрено» / reactions.
+        CGFloat y = MIN(foot + 6, H - ts.height - 3);
+        if (y < foot + 4 && foot + 4 + ts.height <= H) y = foot + 4;
         CGRect f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
         if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
         if (me.subviews.lastObject != l) [me bringSubviewToFront:l];
