@@ -606,13 +606,13 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         NSInteger kind = 1 + (NSInteger)(h % 5);
         if (_chip.shapeKind != kind) _chip.shapeKind = kind;
         if (!_chip.soft) _chip.soft = YES;
-        _chip.glyph.hidden = YES;
+        _chip.glyph.hidden = NO;
     }
     _highlight.frame = self.bounds;
     _highlight.hidden = !_tile.hidden ? YES : NO;
     _separator.hidden = YES;
-    if (!_chip.hidden) _chip.frame = CGRectMake(pad + 1, (top - 26) / 2, 26, 26);
-    CGFloat textX = hasIcon || !_chip.hidden ? 56 : pad, rightX = W - pad;
+    if (!_chip.hidden) _chip.frame = CGRectMake(pad, (top - 38) / 2, 38, 38);
+    CGFloat textX = hasIcon ? 56 : (!_chip.hidden ? (pad + 38 + 14) : pad), rightX = W - pad;
     if (_toggle) { _toggle.frame = CGRectMake(rightX - 52, (top - 32) / 2, 52, 32); rightX -= 52 + 6; }
     if (_info) {
         _info.transform = CGAffineTransformIdentity;

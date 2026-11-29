@@ -380,6 +380,7 @@ static CGFloat CLDScreenCornerRadius(void) {
     self.scroll = [[UIScrollView alloc] init];
     self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
     self.scroll.alwaysBounceVertical = YES;
+    self.scroll.clipsToBounds = YES;
     self.scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.view addSubview:self.scroll];
 
@@ -395,7 +396,7 @@ static CGFloat CLDScreenCornerRadius(void) {
         [self.search.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
         [self.search.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
         [self.search.heightAnchor constraintEqualToConstant:self.page ? 0 : 48],
-        [self.scroll.topAnchor constraintEqualToAnchor:self.search.bottomAnchor constant:self.page ? 0 : 4],
+        [self.scroll.topAnchor constraintEqualToAnchor:self.search.bottomAnchor constant:self.page ? 0 : 10],
         [self.scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
@@ -1359,10 +1360,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         for (NSString *sec in ordered) {
             NSArray *st = [self tileStyleFor:sec];
             NSString *sym = st.firstObject, *what = st.lastObject;
-            NSString *plain = [sym hasSuffix:@".fill"] ? [sym substringToIndex:sym.length - 5] : sym;
-            if (![UIImage systemImageNamed:plain]) plain = sym;
             NSString *sub = what.length ? [[what substringToIndex:1].uppercaseString stringByAppendingString:[what substringFromIndex:1]] : nil;
-            CLDRowView *r = [[CLDRowView alloc] initWithSymbol:plain title:[self tileNameFor:sec] subtitle:sub trailing:CLDTrailingNone];
+            CLDRowView *r = [[CLDRowView alloc] initWithSymbol:sym title:[self tileNameFor:sec] subtitle:sub trailing:CLDTrailingChevron];
             __weak CLDRowView *wr = r;
             r.onTap = ^{ [ws openSection:sec from:wr]; };
             [rows addObject:r];

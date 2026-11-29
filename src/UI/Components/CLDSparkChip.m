@@ -25,7 +25,8 @@
         [self.layer addSublayer:_ring];
         _glyph = [[UIImageView alloc] init];
         _glyph.contentMode = UIViewContentModeScaleAspectFit;
-        _glyph.image = [UIImage systemImageNamed:symbol ?: @"circle"];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithWeight:UIImageSymbolWeightSemibold];
+        _glyph.image = [UIImage systemImageNamed:symbol ?: @"circle" withConfiguration:cfg] ?: [UIImage systemImageNamed:symbol ?: @"circle"];
         [self addSubview:_glyph];
         [self applyTheme];
         // 2.1.45 (owner: «формы Material 3 в меню мода часто не под цвет акцента»): the shape took the accent once, when its
@@ -85,7 +86,7 @@
     _mask.path = shape.CGPath;
     _ring.frame = self.bounds;
     _ring.path = d == CLDDesignMaterial ? nil : [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2.6, 2.6)].CGPath;
-    CGFloat g = self.bounds.size.width * (d == CLDDesignNothing ? 0.44 : d == CLDDesignMaterial ? 0.42 : 0.5);
+    CGFloat g = self.bounds.size.width * (d == CLDDesignNothing ? 0.44 : d == CLDDesignMaterial ? 0.48 : 0.5);
     _glyph.frame = CGRectMake((self.bounds.size.width - g) / 2, (self.bounds.size.height - g) / 2, g, g);
 }
 @end
