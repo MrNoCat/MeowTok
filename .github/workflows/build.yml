@@ -161,20 +161,28 @@ jobs:
           name: MeowTok-IPAs-${{ env.MOD_VER }}
           path: dist/*
 
+      - name: Prepare clean release notes
+        run: |
+          cat > release_notes.txt <<'NOTES'
+          MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by @m3owmeres)
+
+          Что нового:
+          • Пропуск спонсоров и фраз: исправлено распознавание речи и пропуск коротких фраз
+          • Вибрация в такт: исправлена точность ударов и убран дребезг
+          • Лапка в настройках TikTok теперь красится в выбранный цвет акцента
+          • Удалены «Подтверждение аккаунта» и «Аварийка», исправлена «Невесомость»
+          • Добавлены иконки разделов, стрелочки и новая аватарка-превью котика
+          • Исправлены лаги в профиле/подписках и баг со шрифтом (добавлен Nunito)
+          • Meow Patcher: чистый интерфейс без лишних баннеров и автозагрузка TikTok с GitHub
+          NOTES
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.MOD_VER) }}
-          name: "MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by m3owmeres)"
-          body: |
-            **MeowTok** и **Meow Patcher** — создатель **m3owmeres** (`@m3owmeres`).
-            Использует код SkyTok — © @nebeesny (небесный), GNU GPL v3.
-
-            ### Файлы релиза
-            - `MeowPatcher_${{ env.PATCHER_VER }}.ipa` — нативный патчер на iPhone (ставится через SideStore / AltStore / ESign / TrollStore).
-            - `meowtok-mod-${{ env.MOD_VER }}.zip` — пакет мода, который Meow Patcher вшивает в TikTok.
-            - `MeowTok_${{ env.MOD_VER }}.ipa` / `MeowTok-TrollStore_${{ env.MOD_VER }}.ipa` — готовые IPA (если при сборке указан `tiktok_ipa_url` или секрет `TIKTOK_IPA_URL`).
+          name: "MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }}"
+          body_path: release_notes.txt
           files: dist/*
 
   verify-l10n-and-patcher:

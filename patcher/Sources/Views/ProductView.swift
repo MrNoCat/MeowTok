@@ -237,21 +237,6 @@ struct ProductView: View {
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(model.phase.isBusy)
             }
-            if model.tiktok == nil && model.tiktokAsset == nil,
-               let armURL = URL(string: "https://armconverter.com/store/us/app/tiktok-videos-shop-live/id835599320?bundleId=com.zhiliaoapp.musically") {
-                Link(destination: armURL) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.down.circle")
-                        Text(T("Скачать TikTok IPA (ARMConverter)"))
-                        Spacer()
-                        Image(systemName: "arrow.up.right")
-                    }
-                    .font(Font2.rounded(13, .semibold))
-                    .foregroundColor(Palette.sky)
-                    .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.sky.opacity(0.12)))
-                }
-            }
         }
         .card(padding: 14)
     }

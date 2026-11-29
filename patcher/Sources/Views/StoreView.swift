@@ -91,7 +91,6 @@ struct StoreView: View {
                     if shown.isEmpty {
                         Text(T("Ничего не нашлось.")).font(Font2.rounded(15)).foregroundColor(Palette.muted).padding(.top, 24)
                     }
-                    TelegramCard()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)

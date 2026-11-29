@@ -88,7 +88,6 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Meow Patcher \(Self.appVersion)").font(Font2.rounded(17, .semibold)).foregroundColor(Palette.text)
                             Text("@m3owmeres · \(ReleaseSource.slug)").font(Font2.rounded(14)).foregroundColor(Palette.muted)
-                            Text("Использует код SkyTok — © @nebeesny (GPL v3)").font(Font2.rounded(12)).foregroundColor(Palette.muted.opacity(0.8))
                         }
                         Spacer()
                     }
