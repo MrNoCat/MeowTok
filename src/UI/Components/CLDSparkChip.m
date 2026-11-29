@@ -56,10 +56,11 @@
             _ring.lineWidth = 1.2;
             break;
         default:
-            self.backgroundColor = _soft ? [t.accentBright colorWithAlphaComponent:0.32] : t.accentBright;
+            // MeowTok signature squircle chip: soft tinted fill + subtle glowing accent rim.
+            self.backgroundColor = _soft ? [t.accentBright colorWithAlphaComponent:0.18] : t.accentBright;
             _glyph.tintColor     = _soft ?  t.accentBright : t.accentPillFg;
-            _ring.lineWidth = 0;
-            _ring.strokeColor = UIColor.clearColor.CGColor;
+            _ring.lineWidth = _soft ? 1.15 : 0;
+            _ring.strokeColor = _soft ? [t.accentBright colorWithAlphaComponent:0.38].CGColor : UIColor.clearColor.CGColor;
             break;
     }
     [self setNeedsLayout];
@@ -74,18 +75,19 @@
     CLDDesign d = CLDTheme.shared.design;
     UIBezierPath *shape = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2, 2)];
     if (d == CLDDesignMaterial) {
-        // 2.1.8 (owner: «в меню мода иконки разделов обрезаются, формы Material 3 обрезаются»): the shapes keep 1.5 pt
-        // off the chip's edge (a parent's clip no longer shaves the lobes), the deep four-lobe one is shallower, and the
-        // glyph below fits inside the shape's inner circle.
-        static const NSInteger lobes[] = { 8, 9, 4, 8, 6, 12 };
-        static const CGFloat amps[] = { 0.09, 0.06, 0.11, 0.08, 0.09, 0.045 };
-        NSInteger k = _shapeKind >= 0 && _shapeKind <= 5 ? _shapeKind : 0;
-        CGRect r = CGRectInset(self.bounds, 1.5, 1.5);
-        shape = k == 0 ? [CLDShapes chipSparkInRect:r] : [CLDShapes sparkPathInRect:r lobes:lobes[k] amplitude:amps[k]];
+        // MeowTok signature smooth continuous squircle (distinct from SkyTok's M3 scalloped shapes).
+        CGRect r = CGRectInset(self.bounds, 1.0, 1.0);
+        CGFloat cr = MIN(r.size.width, r.size.height) * 0.32;
+        shape = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:cr];
     }
     _mask.path = shape.CGPath;
     _ring.frame = self.bounds;
-    _ring.path = d == CLDDesignMaterial ? nil : [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2.6, 2.6)].CGPath;
+    if (d == CLDDesignMaterial) {
+        CGRect r = CGRectInset(self.bounds, 1.6, 1.6);
+        _ring.path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:MIN(r.size.width, r.size.height) * 0.30].CGPath;
+    } else {
+        _ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2.6, 2.6)].CGPath;
+    }
     CGFloat g = self.bounds.size.width * (d == CLDDesignNothing ? 0.44 : d == CLDDesignMaterial ? 0.48 : 0.5);
     _glyph.frame = CGRectMake((self.bounds.size.width - g) / 2, (self.bounds.size.height - g) / 2, g, g);
 }

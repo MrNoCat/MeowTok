@@ -144,7 +144,7 @@ static BOOL CLDAppearanceLight(void) {
     switch (CLDDesignNow()) {
         case CLDDesignGlass: return @"Liquid Glass";
         case CLDDesignNothing: return @"Nothing UI";
-        default: return @"Material 3";
+        default: return @"MeowTok";
     }
 }
 - (BOOL)nothingLight { return CLDDesignNow() == CLDDesignNothing && CLDAppearanceLight(); }

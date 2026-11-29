@@ -335,7 +335,7 @@ static CGFloat CLDScreenCornerRadius(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     if (!self.page) [CLDTileGrid resetEditing];
-    self.title = self.page ? @"" : CLDL(@"Настройки мода");   // a page has its own big title
+    self.title = self.page ? @"" : @"MeowTok";   // a page has its own big title
     self.navigationController.view.backgroundColor = CLDTheme.shared.bg;   // no white strip under the list
     // 0.84: the user's own server entry changed (nick colour, frame…): the rows that show it redraw.
     __weak typeof(self) wself = self;
@@ -945,18 +945,17 @@ static AVAudioPlayer *gMeow;
 
 - (CLDSurfaceView *)cardWithRows:(NSArray<CLDRowView *> *)rows {
     CLDTheme *t = CLDTheme.shared;
-    // 2.1.24 (owner: «меню как у эталона 1:1»): Material 3 lists as the reference draws them — no card under them; every
-    // row is a tile of its own, 2 pt apart, the list's ends with corners of 16 and the inner ones of 4.
-    BOOL m3 = t.design == CLDDesignMaterial;
-    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:m3 ? 16 : t.groupRadius];
-    card.elevated = !m3;
+    // MeowTok signature floating card: unified rounded panel with subtle accent-tinted rim & crisp hairlines.
+    BOOL meow = t.design == CLDDesignMaterial;
+    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:meow ? 22 : t.groupRadius];
+    card.elevated = NO;
     card.light = YES;   // 2.1.9: the menu's sections — Liquid Glass without a backdrop (see CLDSurfaceView)
-    card.bare = m3;
+    card.bare = NO;
     card.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIStackView *rowStack = [[UIStackView alloc] initWithArrangedSubviews:rows];
     rowStack.axis = UILayoutConstraintAxisVertical;
-    rowStack.spacing = m3 ? 2 : 0;
+    rowStack.spacing = 0;
     rowStack.translatesAutoresizingMaskIntoConstraints = NO;
     [card.contentView addSubview:rowStack];
     [NSLayoutConstraint activateConstraints:@[
@@ -968,12 +967,7 @@ static AVAudioPlayer *gMeow;
     [rows enumerateObjectsUsingBlock:^(CLDRowView *row, NSUInteger i, BOOL *stop) {
         CGFloat h = [row respondsToSelector:@selector(preferredHeight)] ? [row preferredHeight] : t.rowHeight;
         [row.heightAnchor constraintEqualToConstant:h].active = YES;
-        row.showSeparator = (i > 0) && !m3;
-        if (m3 && [row respondsToSelector:@selector(setTileFill:)]) {
-            row.tileFill = t.surface;
-            row.tileTop = i == 0 ? 16 : 4;
-            row.tileBottom = i + 1 == rows.count ? 16 : 4;
-        }
+        row.showSeparator = (i > 0);
         [row addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(rowLongPressed:)]];
     }];
     return card;
@@ -1222,17 +1216,14 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void);
     tile.isAccessibilityElement = YES;
     tile.accessibilityLabel = [self tileNameFor:section];
     tile.accessibilityTraits = UIAccessibilityTraitButton;
-    // 2.1.6: a flat tonal surface; its corners come from the block it is part of (CLDTileGrid, connected M3 list).
-    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:0];
+    // MeowTok floating Bento tile with glowing accent rim & MeowTok squircle icon chip.
+    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:t.design == CLDDesignGlass ? 28 : 22];
     card.elevated = NO;
     card.light = YES;
     card.userInteractionEnabled = NO;
     card.translatesAutoresizingMaskIntoConstraints = NO;
     [tile addSubview:card];
-    // 2.1.47 (owner: «вместо материал три формы должны быть картинки под раздел, минималистичные»): a small picture of
-    // the section (CLDSectionArt) in place of the icon in an M3 shape; the rows inside keep theirs.
-    NSString *artKey = [section isEqualToString:CLDL(@"Разделы")] ? @"Разделы" : [self tileKeyFor:section];
-    CLDSectionArtView *chip = [[CLDSectionArtView alloc] initWithSection:artKey];
+    CLDSparkChip *chip = [[CLDSparkChip alloc] initWithSymbol:style[0] soft:YES];
     chip.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *name = [UILabel new];
     name.text = [self tileNameFor:section];
@@ -1338,23 +1329,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     NSMutableArray *ordered = [NSMutableArray array];
     for (NSString *k in [CLDTileGrid orderedKeys:keys]) [ordered addObject:byKey[k]];
     _tiles = ordered;   // pages are numbered in the tiles' order
-    // 2.1.24 (owner: «меню как у эталона 1:1»): in Material 3 the home is the reference's list of sections — an icon, the
-    // name, what is inside — one tile each, in the order the tiles were put in.
-    if (CLDTheme.shared.design == CLDDesignMaterial) {
-        NSMutableArray<CLDRowView *> *rows = [NSMutableArray array];
-        __weak typeof(self) ws = self;
-        for (NSString *sec in ordered) {
-            NSArray *st = [self tileStyleFor:sec];
-            NSString *sym = st.firstObject, *what = st.lastObject;
-            NSString *sub = what.length ? [[what substringToIndex:1].uppercaseString stringByAppendingString:[what substringFromIndex:1]] : nil;
-            CLDRowView *r = [[CLDRowView alloc] initWithSymbol:sym title:[self tileNameFor:sec] subtitle:sub trailing:CLDTrailingChevron];
-            __weak CLDRowView *wr = r;
-            r.onTap = ^{ [ws openSection:sec from:wr]; };
-            [rows addObject:r];
-        }
-        [self.stack addArrangedSubview:[self cardWithRows:rows]];
-        return;
-    }
+    // MeowTok Bento Grid home screen (2-column floating cards with long-press reorder/resize).
     [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Разделы")]];
     CLDTileGrid *grid = [[CLDTileGrid alloc] initWithKeys:keys];
     __weak typeof(self) ws = self;
@@ -2923,9 +2898,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     NSInteger swSpeed = [CLDSettings.shared objectForKey:@"seekWave.speed"] ? [CLDSettings.shared integerForKey:@"seekWave.speed"] : 2;
     NSInteger swKnob  = [CLDSettings.shared integerForKey:@"seekWave.knob"];
     NSString *swColor = [CLDSettings.shared objectForKey:@"seekWave.color"];
+    extern UIView *CLDSeekWavePreviewView(void);
     CLDRowView *seekWaveToggle = [self toggleRow:@"waveform.path" title:CLDL(@"Волнистая линия")
                                         subtitle:CLDL(@"стиль, высота, толщина, скорость, бегунок и цвет") key:@"feature.seekWave"];
     CLDRowView *seekWaveRow = [self fn:seekWaveToggle key:@"feature.seekWave" options:@[
+        [self previewRow:CLDSeekWavePreviewView() height:74],
         [self groupRow:CLDL(@"Волнистая линия")],
         [self valueRow:@"waveform.path" title:CLDL(@"Стиль линии") value:[self nameIn:swStyles at:swStyle] tap:^{
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Стиль линии") options:swStyles swatches:nil selected:swStyle onPick:^(NSInteger i) {
@@ -3010,14 +2987,92 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // 0.66 (owner): the «Вышла meowtok X» pop-up can be switched off; the update row in this menu stays.
     CLDRowView *upd = [self toggleRow:@"bell.badge" title:CLDL(@"Об обновлениях") subtitle:CLDL(@"окно при выходе обновления; в меню строка остаётся всегда") key:@"update.notify"];
     [self addSection:CLDL(@"Настройки мода") rows:@[ upd, exp, imp ]];
-    if (!self.page && !CLDFold(self.search.text ?: @"").length) [self addTiles];
-    if (!self.page && !CLDFold(self.search.text ?: @"").length) {   // 2.1.4: pinned functions, above everything
+    if (!self.page && !CLDFold(self.search.text ?: @"").length) {
+        [self addTiles];
         UIView *pins = [self pinnedArea];
         if (pins) [self.stack insertArrangedSubview:pins atIndex:0];
+        [self.stack insertArrangedSubview:[self meowHeroBanner] atIndex:0];
     }
     if (self.page && CLDTheme.shared.design != CLDDesignMaterial) [self.stack addArrangedSubview:[self doneButton]];   // M3: the round back button
     if (!CLDFold(self.search.text ?: @"").length) [self.stack addArrangedSubview:[self signatureFooter]];
     [self applySearch];   // a rebuild while searching keeps the filter
+}
+
+- (UIView *)meowHeroBanner {
+    CLDTheme *t = CLDTheme.shared;
+    UIView *card = [UIView new];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [t.accentBright colorWithAlphaComponent:0.14];
+    card.layer.cornerRadius = 24;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 1.2;
+    card.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.35].CGColor;
+    [card.heightAnchor constraintEqualToConstant:82].active = YES;
+
+    UIImageView *logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"cld_logo"]];
+    logo.translatesAutoresizingMaskIntoConstraints = NO;
+    logo.contentMode = UIViewContentModeScaleAspectFill;
+    logo.clipsToBounds = YES;
+    logo.layer.cornerRadius = 16;
+    logo.layer.cornerCurve = kCACornerCurveContinuous;
+    logo.layer.borderWidth = 1.5;
+    logo.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.65].CGColor;
+    [card addSubview:logo];
+
+    UIImageView *paw = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"pawprint.fill"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold]]];
+    paw.tintColor = t.accentBright;
+    paw.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *title = [UILabel new];
+    title.text = @"MeowTok";
+    title.font = [t displayFontOfSize:22 weight:UIFontWeightHeavy];
+    title.textColor = t.textPrimary;
+
+    UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[title, paw]];
+    topRow.axis = UILayoutConstraintAxisHorizontal;
+    topRow.alignment = UIStackViewAlignmentCenter;
+    topRow.spacing = 6;
+    topRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *sub = [UILabel new];
+    sub.text = [NSString stringWithFormat:@"%@ · @m3owmeres", CLDUpdateName()];
+    sub.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
+    sub.textColor = t.textMuted;
+    sub.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[topRow, sub]];
+    col.axis = UILayoutConstraintAxisVertical;
+    col.alignment = UIStackViewAlignmentLeading;
+    col.spacing = 2;
+    col.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:col];
+
+    UILabel *pill = [UILabel new];
+    pill.translatesAutoresizingMaskIntoConstraints = NO;
+    pill.text = [NSString stringWithFormat:@"  v%@  ", CLDVersionString()];
+    pill.font = [t displayFontOfSize:12 weight:UIFontWeightBold];
+    pill.textColor = t.accentPillFg;
+    pill.backgroundColor = t.accentBright;
+    pill.layer.cornerRadius = 12;
+    pill.clipsToBounds = YES;
+    [card addSubview:pill];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [logo.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+        [logo.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [logo.widthAnchor constraintEqualToConstant:54],
+        [logo.heightAnchor constraintEqualToConstant:54],
+
+        [col.leadingAnchor constraintEqualToAnchor:logo.trailingAnchor constant:14],
+        [col.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [col.trailingAnchor constraintLessThanOrEqualToAnchor:pill.leadingAnchor constant:-8],
+
+        [pill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [pill.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [pill.heightAnchor constraintEqualToConstant:24],
+    ]];
+    return card;
 }
 
 // Signature at the bottom of the menu (ТЗ §3): «Название (версия) · TikTok · сделал @m3owmeres · GPL-3 с доп. условиями».
@@ -3214,11 +3269,10 @@ static NSString *CLDFold(NSString *s) {
     self.search.tintColor = t.accentBright;
     self.search.keyboardAppearance = t.nothingLight ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
     self.search.tintColor = t.design == CLDDesignNothing ? t.textPrimary : t.accentBright;
-    self.search.layer.borderWidth = t.design == CLDDesignMaterial ? 0 : 1;
-    self.search.layer.borderColor = t.hairline.CGColor;
+    self.search.layer.borderWidth = 1.0;
+    self.search.layer.borderColor = (t.design == CLDDesignMaterial ? [t.accentBright colorWithAlphaComponent:0.24] : t.hairline).CGColor;
     self.search.font = [t bodyFontOfSize:16 weight:UIFontWeightRegular];
-    // 2.1.19 (owner: «в настройках мода в поиске убери кнопку «найти»»): a plain pill, the search runs as you type.
-    self.search.layer.cornerRadius = 24;
+    self.search.layer.cornerRadius = t.design == CLDDesignMaterial ? 18 : 24;
     self.search.layer.cornerCurve = kCACornerCurveContinuous;
     self.search.clipsToBounds = YES;
     self.search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:CLDL(@"Поиск по настройкам")
@@ -4082,7 +4136,7 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
 }
 
 - (NSString *)styleName { return CLDTheme.shared.designName; }
-- (NSArray<NSString *> *)designNames { return @[@"Material 3", @"Liquid Glass", @"Nothing UI"]; }
+- (NSArray<NSString *> *)designNames { return @[@"MeowTok", @"Liquid Glass", @"Nothing UI"]; }
 // 0.85: a small preview of each design system for the picker.
 - (UIImage *)designPreview:(NSInteger)i {
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30, 30)];

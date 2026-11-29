@@ -19,6 +19,8 @@ static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
 @property (nonatomic) double fraction;
 @property (nonatomic) CFTimeInterval valueAt;   // 2.1.1: when its slider last got a value from the player
 @property (nonatomic) BOOL ghosted;             // hidden as a stale copy over a live bar
+- (void)cldRefreshWave;
+- (void)place;
 @end
 
 @implementation CLDSeekWaveView {
@@ -187,6 +189,68 @@ static UIColor *CLDSeekWaveColor(void) {
     if (!CGSizeEqualToSize(was, _builtFor)) [self place];
 }
 @end
+
+@interface CLDSeekWavePreviewHost : UIView
+@end
+@implementation CLDSeekWavePreviewHost {
+    CLDSeekWaveView *_wave;
+    UILabel *_t1, *_t2;
+    UIView *_bg;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        _bg = [UIView new];
+        _bg.layer.cornerRadius = 16;
+        _bg.layer.cornerCurve = kCACornerCurveContinuous;
+        _bg.layer.borderWidth = 1.0;
+        [self addSubview:_bg];
+
+        _t1 = [UILabel new];
+        _t1.text = @"0:42";
+        _t1.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
+        [_bg addSubview:_t1];
+
+        _t2 = [UILabel new];
+        _t2.text = @"1:05";
+        _t2.textAlignment = NSTextAlignmentRight;
+        _t2.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
+        [_bg addSubview:_t2];
+
+        _wave = [[CLDSeekWaveView alloc] initWithFrame:CGRectZero];
+        _wave.fraction = 0.65;
+        [_bg addSubview:_wave];
+
+        [self applyStyle];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyStyle) name:CLDSettingsDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyStyle) name:@"CLDAdaptiveDidChangeNotification" object:nil];
+    }
+    return self;
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)applyStyle {
+    CLDTheme *t = CLDTheme.shared;
+    _bg.backgroundColor = [t.bg colorWithAlphaComponent:0.92];
+    _bg.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.28].CGColor;
+    _t1.textColor = t.textMuted;
+    _t2.textColor = t.textMuted;
+    [_wave cldRefreshWave];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    _bg.frame = CGRectInset(b, 4, 4);
+    CGFloat W = _bg.bounds.size.width, H = _bg.bounds.size.height;
+    _t1.frame = CGRectMake(14, 10, 60, 14);
+    _t2.frame = CGRectMake(W - 74, 10, 60, 14);
+    _wave.frame = CGRectMake(14, H - 30, W - 28, 18);
+    [_wave place];
+}
+@end
+
+UIView *CLDSeekWavePreviewView(void) {
+    return [[CLDSeekWavePreviewHost alloc] initWithFrame:CGRectMake(0, 0, 300, 74)];
+}
 
 // 0.84 (owner: «добавь возможность вырубить кастомную полоску перемотки»): its own switch.
 static BOOL CLDSeekWaveOn(void) { return [CLDSettings.shared boolForKey:@"feature.seekWave"]; }

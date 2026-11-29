@@ -1,21 +1,199 @@
-// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
-// CLDBrandHook — swaps TikTok's in-app splash logo for the Claudetok cloud.
-// The static system launch screen is handled at repack time (patched nib +
-// loose cld_splash_logo_cloud PNGs, see build/repack.sh); this covers the
-// fake launch view TikTok draws on top while the feed loads.
-// VERIFY ON DEVICE: assumes the view reads -logoImage when it builds its
-// image view; if it uses an asset name directly, the TikTok logo stays.
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
+// MeowTok dynamic accent splash screen: shows the MeowTok cat-crown icon, title, and a
+// vibrant gradient background matching the user's currently selected accent color on every launch.
 #import <UIKit/UIKit.h>
+#import "CLDTheme.h"
+#import "CLDVersion.h"
+
+BOOL CLDModDisabled(void);
+
+static UIWindow *gSplashWindow = nil;
+static BOOL gSplashShown = NO;
+
+static UIColor *CLDSplashTone(UIColor *accent, CGFloat satMul, CGFloat bright) {
+    CGFloat h = 0, s = 0, b = 0, a = 1;
+    if (![accent getHue:&h saturation:&s brightness:&b alpha:&a]) {
+        return CLDTheme.shared.bg;
+    }
+    if (s < 0.08) {
+        CGFloat mono = b > 0.5 ? MIN(0.96, bright * 0.95) : MAX(0.06, bright * 0.25);
+        return [UIColor colorWithWhite:mono alpha:1];
+    }
+    return [UIColor colorWithHue:h saturation:MIN(1.0, MAX(0.35, s * satMul)) brightness:bright alpha:1];
+}
+
+static BOOL CLDSplashIsBright(UIColor *c) {
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if ([c getRed:&r green:&g blue:&b alpha:&a]) {
+        return (0.299 * r + 0.587 * g + 0.114 * b) > 0.72;
+    }
+    return NO;
+}
+
+static void CLDShowMeowSplash(void) {
+    if (gSplashShown || CLDModDisabled()) return;
+    UIWindowScene *scene = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if ([s isKindOfClass:UIWindowScene.class]) {
+            scene = (UIWindowScene *)s;
+            if (s.activationState == UISceneActivationStateForegroundActive) break;
+        }
+    }
+    if (!scene) return;
+    gSplashShown = YES;
+
+    CLDTheme *t = CLDTheme.shared;
+    UIColor *acc = t.accentBright ?: [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1];
+    UIColor *topBg = CLDSplashTone(acc, 0.95, 0.86);
+    UIColor *midBg = CLDSplashTone(acc, 0.92, 0.64);
+    UIColor *botBg = CLDSplashTone(acc, 0.88, 0.36);
+
+    BOOL brightBg = CLDSplashIsBright(midBg);
+    UIColor *fgMain = brightBg ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor;
+    UIColor *fgSub  = brightBg ? [UIColor colorWithWhite:0.12 alpha:0.72] : [UIColor colorWithWhite:1 alpha:0.82];
+
+    UIWindow *w = [[UIWindow alloc] initWithWindowScene:scene];
+    w.windowLevel = UIWindowLevelAlert + 500;
+    w.backgroundColor = midBg;
+    w.userInteractionEnabled = NO;
+
+    UIViewController *vc = [UIViewController new];
+    vc.view.backgroundColor = midBg;
+    w.rootViewController = vc;
+
+    CAGradientLayer *grad = [CAGradientLayer layer];
+    grad.frame = UIScreen.mainScreen.bounds;
+    grad.colors = @[ (id)topBg.CGColor, (id)midBg.CGColor, (id)botBg.CGColor ];
+    grad.locations = @[ @0.0, @0.50, @1.0 ];
+    grad.startPoint = CGPointMake(0.35, 0.0);
+    grad.endPoint = CGPointMake(0.65, 1.0);
+    [vc.view.layer insertSublayer:grad atIndex:0];
+
+    UIView *glow = [UIView new];
+    glow.translatesAutoresizingMaskIntoConstraints = NO;
+    glow.backgroundColor = [UIColor colorWithWhite:brightBg ? 0.0 : 1.0 alpha:0.18];
+    glow.layer.cornerRadius = 86;
+    [vc.view addSubview:glow];
+
+    UIView *logoWrap = [UIView new];
+    logoWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    logoWrap.layer.shadowColor = UIColor.blackColor.CGColor;
+    logoWrap.layer.shadowOpacity = 0.34;
+    logoWrap.layer.shadowRadius = 24;
+    logoWrap.layer.shadowOffset = CGSizeMake(0, 12);
+    [vc.view addSubview:logoWrap];
+
+    UIImageView *logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"cld_logo"]];
+    logo.translatesAutoresizingMaskIntoConstraints = NO;
+    logo.contentMode = UIViewContentModeScaleAspectFill;
+    logo.clipsToBounds = YES;
+    logo.layer.cornerRadius = 30;
+    logo.layer.cornerCurve = kCACornerCurveContinuous;
+    logo.layer.borderWidth = 2.5;
+    logo.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.55].CGColor;
+    logo.backgroundColor = botBg;
+    [logoWrap addSubview:logo];
+
+    UIImageView *paw = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"pawprint.fill"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:25 weight:UIImageSymbolWeightBold]]];
+    paw.tintColor = fgMain;
+    paw.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *title = [UILabel new];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.text = @"MeowTok";
+    title.textColor = fgMain;
+    title.font = [t displayFontOfSize:36 weight:UIFontWeightHeavy];
+    if (!brightBg) {
+        title.layer.shadowColor = UIColor.blackColor.CGColor;
+        title.layer.shadowOpacity = 0.25;
+        title.layer.shadowRadius = 8;
+        title.layer.shadowOffset = CGSizeMake(0, 3);
+    }
+
+    UIStackView *titleRow = [[UIStackView alloc] initWithArrangedSubviews:@[paw, title]];
+    titleRow.axis = UILayoutConstraintAxisHorizontal;
+    titleRow.alignment = UIStackViewAlignmentCenter;
+    titleRow.spacing = 10;
+    titleRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [vc.view addSubview:titleRow];
+
+    UILabel *sub = [UILabel new];
+    sub.translatesAutoresizingMaskIntoConstraints = NO;
+    sub.text = [NSString stringWithFormat:@"v%@ · @m3owmeres", CLDVersionString()];
+    sub.textColor = fgSub;
+    sub.font = [t bodyFontOfSize:14 weight:UIFontWeightSemibold];
+    [vc.view addSubview:sub];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [glow.centerXAnchor constraintEqualToAnchor:logoWrap.centerXAnchor],
+        [glow.centerYAnchor constraintEqualToAnchor:logoWrap.centerYAnchor],
+        [glow.widthAnchor constraintEqualToConstant:172],
+        [glow.heightAnchor constraintEqualToConstant:172],
+
+        [logoWrap.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
+        [logoWrap.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor constant:-42],
+        [logoWrap.widthAnchor constraintEqualToConstant:120],
+        [logoWrap.heightAnchor constraintEqualToConstant:120],
+
+        [logo.topAnchor constraintEqualToAnchor:logoWrap.topAnchor],
+        [logo.bottomAnchor constraintEqualToAnchor:logoWrap.bottomAnchor],
+        [logo.leadingAnchor constraintEqualToAnchor:logoWrap.leadingAnchor],
+        [logo.trailingAnchor constraintEqualToAnchor:logoWrap.trailingAnchor],
+
+        [titleRow.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
+        [titleRow.topAnchor constraintEqualToAnchor:logoWrap.bottomAnchor constant:24],
+
+        [sub.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
+        [sub.topAnchor constraintEqualToAnchor:titleRow.bottomAnchor constant:6],
+    ]];
+
+    logoWrap.transform = CGAffineTransformMakeScale(0.84, 0.84);
+    titleRow.alpha = 0;
+    sub.alpha = 0;
+
+    w.hidden = NO;
+    gSplashWindow = w;
+
+    [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.3 options:0 animations:^{
+        logoWrap.transform = CGAffineTransformIdentity;
+        titleRow.alpha = 1;
+        sub.alpha = 1;
+    } completion:nil];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            w.alpha = 0;
+            vc.view.transform = CGAffineTransformMakeScale(1.06, 1.06);
+        } completion:^(__unused BOOL f) {
+            w.hidden = YES;
+            if (gSplashWindow == w) gSplashWindow = nil;
+        }];
+    });
+}
 
 %hook AWESplashFakeLaunchScreenView
 - (UIImage *)logoImage {
-    return [UIImage imageNamed:@"cld_splash_logo_cloud"] ?: %orig;
+    return [UIImage imageNamed:@"cld_logo"] ?: %orig;
+}
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.window) {
+        UIColor *acc = CLDTheme.shared.accentBright;
+        if (acc) v.backgroundColor = CLDSplashTone(acc, 0.92, 0.64);
+        CLDShowMeowSplash();
+    }
 }
 %end
 
-// 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
-BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        CLDShowMeowSplash();
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CLDShowMeowSplash();
+    });
 }

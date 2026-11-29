@@ -6,17 +6,13 @@
 static NSString * const kOrderKey = @"menu.order";
 static NSString * const kSizesKey = @"menu.sizes";
 static BOOL gEditing = NO;
-// 2.1.6 (owner: «сделай изменение дизайна реальное, как Material 3, все вкладки так соединены чуток», photo 6; «верни
-// возможность редактировать меню как раньше, менять размеры разделов»). Material 3 Expressive's connected list: the
-// tiles stand 3 pt apart and read as one block — its outer corners large, the inner ones small. While editing every
-// tile gets its own large corners (it is lifted out of the block) and the size button is back: small / medium / wide.
-static const CGFloat kGap = 3;
-// 2.1.8 (owner: «если режим Liquid Glass, разделы должны быть более скруглёнными»): glass gets rounder blocks.
-#define kOuterR (CLDTheme.shared.design == CLDDesignGlass ? 40.0 : 26.0)   // 2.1.19: rounder on glass
-#define kInnerR (CLDTheme.shared.design == CLDDesignGlass ? 24.0 : 7.0)
+// MeowTok Bento Grid: floating rounded cards with clean breathing space (distinct from SkyTok's connected M3 list).
+static const CGFloat kGap = 10;
+#define kOuterR (CLDTheme.shared.design == CLDDesignGlass ? 28.0 : 22.0)
+#define kInnerR (CLDTheme.shared.design == CLDDesignGlass ? 28.0 : 22.0)
 
 static NSInteger CLDUnits(NSInteger size) { return size == 0 ? 2 : size == 2 ? 6 : 3; }
-static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 78 : 124; }
+static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 76 : 118; }
 
 // A rectangle with its own radius at each corner.
 static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {
@@ -78,12 +74,11 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
     return self;
 }
 
-// 2.1.4 (owner ТЗ §10, photo 6: «новые разделы — точно как на фото 6; возможность изменять разделы убери, но оставь
-// перетаскивание по зажатию»): every section is a full-width row (icon, name, what is inside, chevron); sizes are gone.
+// MeowTok Bento Grid defaults to 2-column floating cards (size 1); users can still long-press to resize or reorder.
 - (NSInteger)sizeOfKey:(NSString *)key {
     NSNumber *n = _sizes[key];
-    NSInteger s = [n respondsToSelector:@selector(integerValue)] ? n.integerValue : 2;   // wide unless resized (photo 6)
-    return s >= 0 && s <= 2 ? s : 2;
+    NSInteger s = [n respondsToSelector:@selector(integerValue)] ? n.integerValue : 1;
+    return s >= 0 && s <= 2 ? s : 1;
 }
 
 - (UIView *)tileFor:(NSString *)key {

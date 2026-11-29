@@ -127,9 +127,11 @@
         self.layer.borderWidth = 0;
         self.layer.shadowOpacity = 0;
     } else {
+        // MeowTok signature floating card: soft tonal fill + subtle accent-tinted rim.
         self.backgroundColor = t.surface;
-        self.layer.borderWidth = 0;
-        self.layer.shadowOpacity = _elevated ? 0.30 : 0.0;
+        self.layer.borderWidth = 1.0;
+        self.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.18].CGColor;
+        self.layer.shadowOpacity = _elevated ? 0.24 : 0.0;
         if (_elevated) {
             self.layer.shadowColor = UIColor.blackColor.CGColor;
             self.layer.shadowRadius = 16;

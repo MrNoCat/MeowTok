@@ -62,8 +62,8 @@
 // Track and knob rectangles (self coordinates; they may extend past the 34 pt control).
 - (CGRect)trackRect {
     CLDDesign d = CLDTheme.shared.design;
-    // 2.1.24: Material 3's switch — a 52 × 32 track
-    if (d == CLDDesignMaterial) { CGRect b = self.bounds; return CGRectMake(CGRectGetMaxX(b) - 52, CGRectGetMidY(b) - 16, 52, 32); }
+    // MeowTok signature slim pill switch: 46 × 26 capsule track
+    if (d == CLDDesignMaterial) { CGRect b = self.bounds; return CGRectMake(CGRectGetMaxX(b) - 46, CGRectGetMidY(b) - 13, 46, 26); }
     CGSize s = d == CLDDesignGlass ? CGSizeMake(46, 28) : CGSizeMake(42, 24);
     CGRect b = self.bounds;
     return CGRectMake(CGRectGetMaxX(b) - s.width + 4, CGRectGetMidY(b) - s.height / 2, s.width, s.height);
@@ -71,9 +71,10 @@
 - (CGRect)knobRectOn:(BOOL)on {
     CLDDesign d = CLDTheme.shared.design;
     CGRect t = [self trackRect];
-    if (d == CLDDesignMaterial) {   // thumb 16 off, 24 on, 28 under the finger; its middle 16 pt in from the track's end
-        CGFloat sz = _pressed ? 28 : on ? 24 : 16, cx = on ? CGRectGetMaxX(t) - 16 : CGRectGetMinX(t) + 16;
-        return CGRectMake(cx - sz / 2, CGRectGetMidY(t) - sz / 2, sz, sz);
+    if (d == CLDDesignMaterial) {   // MeowTok floating pill knob (stretches slightly while pressed)
+        CGFloat h = 20, w = _pressed ? 24 : 20;
+        CGFloat x = on ? CGRectGetMaxX(t) - 3 - w : CGRectGetMinX(t) + 3;
+        return CGRectMake(x, CGRectGetMidY(t) - h / 2, w, h);
     }
     if (d == CLDDesignGlass) {
         CGFloat h = t.size.height - 4, w = _pressed ? h + 9 : h + 4;   // a capsule knob, wider while held
@@ -101,7 +102,7 @@
     _check.hidden = YES;
     _track.hidden = NO;
     _knob.hidden = NO;
-    _m3Check.hidden = d != CLDDesignMaterial;
+    _m3Check.hidden = YES;
     _builtFor = d;
     CGRect tr = [self trackRect];
     [CATransaction begin];
@@ -111,7 +112,10 @@
     if (d == CLDDesignMaterial) {
         [self m3Track];
         [self m3Knob];
-        _knob.layer.shadowOpacity = 0;
+        _knob.layer.shadowColor = UIColor.blackColor.CGColor;
+        _knob.layer.shadowOpacity = 0.24;
+        _knob.layer.shadowRadius = 4;
+        _knob.layer.shadowOffset = CGSizeMake(0, 2);
         _knobRim.hidden = YES;
     } else if (d == CLDDesignGlass) {
         _track.fillColor = (self.on ? [t.accentBright colorWithAlphaComponent:0.95] : [UIColor colorWithWhite:1 alpha:0.16]).CGColor;
@@ -144,16 +148,14 @@
 }
 - (void)m3Track {
     CLDTheme *t = CLDTheme.shared;
-    _track.fillColor = (self.on ? t.accentBright : [t.textPrimary colorWithAlphaComponent:0.08]).CGColor;
-    _track.strokeColor = (self.on ? t.accentBright : [t.textMuted colorWithAlphaComponent:0.85]).CGColor;
-    _track.lineWidth = 2;
+    _track.fillColor = (self.on ? t.accentBright : [t.textPrimary colorWithAlphaComponent:0.10]).CGColor;
+    _track.strokeColor = (self.on ? [t.accentBright colorWithAlphaComponent:0.9] : [t.accentBright colorWithAlphaComponent:0.32]).CGColor;
+    _track.lineWidth = 1.25;
 }
 - (void)m3Knob {
     CLDTheme *t = CLDTheme.shared;
-    _knob.backgroundColor = self.on ? [UIColor colorWithWhite:1 alpha:0.96] : [t.textMuted colorWithAlphaComponent:0.95];
-    _m3Check.tintColor = t.accentBright;
-    _m3Check.alpha = self.on ? 1 : 0;
-    _m3Check.frame = _knob.bounds;
+    _knob.backgroundColor = self.on ? UIColor.whiteColor : [t.textPrimary colorWithAlphaComponent:0.78];
+    _m3Check.alpha = 0;
 }
 
 - (void)setOn:(BOOL)on { [self setOn:on animated:NO]; }
