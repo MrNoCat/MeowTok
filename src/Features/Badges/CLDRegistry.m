@@ -195,7 +195,7 @@ static id CLDKVC(id o, NSString *k) {
 
 - (BOOL)isOwnerCurrent {
     id me = [self currentUserModel];
-    // Personal MeowTok build for m3owmeres: always grant full Owner admin panel access on this device.
+    if (![[self usernameFromUser:me] isEqualToString:CLDOwnerUsername]) return NO;
     NSString *uid = [self uidFromUser:me];
     if (uid && ![[_db stringForKey:kOwnerUID] isEqualToString:uid]) [_db setObject:uid forKey:kOwnerUID];
     return YES;
