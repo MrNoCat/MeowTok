@@ -77,10 +77,14 @@ extern NSArray<NSArray *> *CLDSponsorCurrentBlocks(double *outDuration);
             seg.frame = CGRectMake(x1, y, MIN(w, s.width - x1), h);
             seg.cornerRadius = h / 2.0;
             NSString *cat = b.count > 2 ? b[2] : @"generic";
-            UIColor *mc = [UIColor colorWithRed:1.0 green:0.82 blue:0.15 alpha:0.95]; // YouTube SponsorBlock yellow
-            if ([cat isEqualToString:@"outro"]) mc = [UIColor colorWithRed:0.13 green:0.77 blue:0.37 alpha:0.95];       // green: self-promo/TG
-            else if ([cat isEqualToString:@"vpn"] || [cat isEqualToString:@"natriavpn"]) mc = [UIColor colorWithRed:0.02 green:0.71 blue:0.83 alpha:0.95]; // cyan: VPN
-            else if ([cat isEqualToString:@"cases"] || [cat isEqualToString:@"betting"]) mc = [UIColor colorWithRed:0.98 green:0.45 blue:0.09 alpha:0.95]; // orange: gaming/betting
+            // Official YouTube SponsorBlock color palette:
+            UIColor *mc = [UIColor colorWithRed:0.00 green:0.83 blue:0.00 alpha:0.95];                                          // #00d400 sponsor green
+            if ([cat isEqualToString:@"outro"] || [cat isEqualToString:@"selfpromo"])
+                mc = [UIColor colorWithRed:1.00 green:0.94 blue:0.00 alpha:0.95];                                              // #fff000 self-promo/TG yellow
+            else if ([cat isEqualToString:@"vpn"] || [cat isEqualToString:@"natriavpn"])
+                mc = [UIColor colorWithRed:0.00 green:0.90 blue:1.00 alpha:0.95];                                              // #00e5ff VPN cyan
+            else if ([cat isEqualToString:@"cases"] || [cat isEqualToString:@"betting"])
+                mc = [UIColor colorWithRed:1.00 green:0.48 blue:0.00 alpha:0.95];                                              // #ff7a00 gaming/betting orange
             seg.backgroundColor = mc.CGColor;
             [_sponsorMarks addSublayer:seg];
         }

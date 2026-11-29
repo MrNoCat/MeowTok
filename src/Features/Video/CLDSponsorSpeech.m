@@ -12,6 +12,7 @@
 #import "CLDLogger.h"
 
 size_t CLDSponsorAudioRead(uint64_t *cursor, float *out, size_t max, uint32_t *rate);
+void CLDSponsorAudioFlushSpeech(uint64_t *cursor);
 void CLDSponsorAudioWantSpeech(BOOL on);
 
 static SFSpeechRecognizer *gRec;
@@ -169,6 +170,7 @@ void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NS
 void CLDSponsorSpeechNewVideo(void) {
     if (!gOn) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        CLDSponsorAudioFlushSpeech(&gCursor);
         [gSeen removeAllObjects];
         CLDSpStartRequest();
     });

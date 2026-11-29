@@ -190,6 +190,9 @@ size_t CLDSponsorAudioRead(uint64_t *cursor, float *out, size_t max, uint32_t *r
     *cursor += n;
     return n;
 }
+void CLDSponsorAudioFlushSpeech(uint64_t *cursor) {
+    if (cursor) *cursor = atomic_load_explicit(&gWritten, memory_order_acquire);
+}
 // 2.1.7: the phrase listener needs the samples too, without the fingerprint or the beats running.
 static _Atomic bool gWantSpeech;
 void CLDSponsorAudioWantSpeech(BOOL on) {
@@ -428,6 +431,23 @@ static void (^gOnHit)(NSString *sid, double left, double into);
 static BOOL (^gEnabledRef)(NSString *sid);
 static double gQuietUntil;
 
+// Strict entropy/silence guard: real audio spectral-difference hashes ALWAYS have ~45-55% bit density
+// and >= 90% non-zero varied frames. Silence/paused buffers produce 0x00000000 and MUST NEVER match or be captured!
+static BOOL CLDFPHasRealAudio(const uint32_t *fp, size_t n) {
+    if (!fp || n < FP_K) return NO;
+    size_t nonZero = 0, ones = 0, transitions = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w = fp[i];
+        if (w != 0 && w != 0xFFFFFFFFu) nonZero++;
+        if (i > 0 && w != fp[i - 1]) transitions++;
+        ones += (size_t)__builtin_popcount(w);
+    }
+    double nzRatio = (double)nonZero / (double)n;
+    double density = (double)ones / (double)(n * 32);
+    double trRatio = (double)transitions / (double)MAX((size_t)1, n - 1);
+    return nzRatio >= 0.90 && density >= 0.32 && density <= 0.68 && trRatio >= 0.70;
+}
+
 static void CLDAnalyse(void) {
     BOOL builtinReady = atomic_load(&gRefsReady);
     if (!builtinReady && gLearnedCount == 0) return;
@@ -446,6 +466,8 @@ static void CLDAnalyse(void) {
     if (gLive.fpN > 1400) { memmove(gLive.fp, gLive.fp + (gLive.fpN - 900), 900 * sizeof(uint32_t)); gLive.fpN = 900; }
     if (gLive.fpN < FP_K || CFAbsoluteTimeGetCurrent() < gQuietUntil) return;
     const uint32_t *live = gLive.fp + (gLive.fpN - FP_K);
+    // CRITICAL: Never match silent / quiet / paused audio windows!
+    if (!CLDFPHasRealAudio(live, FP_K)) return;
     static int candRef = -1; static size_t candO; static double candAt;
     static double lastNear;
     double nowT = CFAbsoluteTimeGetCurrent();
@@ -468,14 +490,14 @@ static void CLDAnalyse(void) {
         double ber = best / (double)(FP_K * 32);
         // Strict YouTube-SponsorBlock-grade thresholds to eliminate false music/beat triggers.
         BOOL isLearned = (r >= kRefs);
-        BOOL sure = ber < (isLearned ? 0.19 : 0.20);
-        if (!sure && ber < (isLearned ? 0.27 : 0.29)) {
+        BOOL sure = ber < (isLearned ? 0.17 : 0.19);
+        if (!sure && ber < (isLearned ? 0.25 : 0.27)) {
             double dt = nowT - candAt;
             double expect = dt * FP_SR / FP_HOP;
-            if (candRef == r && dt >= 0.40 && dt <= 1.40 && fabs(((double)bestO - (double)candO) - expect) <= 8) sure = YES;
-            else if (candRef != r || dt > 1.40) { candRef = r; candO = bestO; candAt = nowT; }
+            if (candRef == r && dt >= 0.45 && dt <= 1.35 && fabs(((double)bestO - (double)candO) - expect) <= 6) sure = YES;
+            else if (candRef != r || dt > 1.35) { candRef = r; candO = bestO; candAt = nowT; }
         }
-        if (ber < 0.36 && nowT - lastNear > 8) {
+        if (ber < 0.34 && nowT - lastNear > 8) {
             lastNear = nowT;
             CLDLog(@"sponsor sound: closest %s BER %.2f at %.1f s%@", refSid, ber, bestO * (double)FP_HOP / FP_SR, sure ? @" → match" : @"");
         }
@@ -483,7 +505,7 @@ static void CLDAnalyse(void) {
             candRef = -1;
             double into = (bestO + FP_K) * (double)FP_HOP / FP_SR + 0.05;
             double left = refDur - into;
-            if (left < 2.5) continue; // never jump tiny 1–2 s tails
+            if (left < 2.5 || left > 45.0) continue; // never jump tiny tails or runaway full-video skips
             CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
             gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(3.0, left + 1.5);
             CLDFPReset(&gLive, rate);
@@ -512,23 +534,28 @@ void CLDSponsorAudioSetLearned(NSArray<NSDictionary *> *items) {
             NSString *cat = it[@"category"];
             double dur = [it[@"dur"] doubleValue];
             if (![b64 isKindOfClass:NSString.class] || ![cat isKindOfClass:NSString.class]) continue;
+            if (dur < 3.0 || dur > 45.0) continue;
             NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
             size_t cnt = raw.length / sizeof(uint32_t);
             if (cnt < FP_K || cnt > 600) continue;
+            const uint32_t *words = (const uint32_t *)raw.bytes;
+            // CRITICAL: Reject corrupted/silent fingerprints (like all-zero AAAA...)!
+            if (!CLDFPHasRealAudio(words, cnt)) continue;
             uint32_t *buf = malloc(cnt * sizeof(uint32_t));
             if (!buf) continue;
-            memcpy(buf, raw.bytes, cnt * sizeof(uint32_t));
+            memcpy(buf, words, cnt * sizeof(uint32_t));
             CLDLearnedRef *dst = &gLearnedRefs[gLearnedCount++];
             strlcpy(dst->sid, cat.UTF8String, sizeof dst->sid);
             dst->fp = buf;
             dst->n = cnt;
-            dst->dur = dur >= 2.5 ? dur : (cnt * (double)FP_HOP / FP_SR);
+            dst->dur = dur;
         }
-        CLDLog(@"sponsor sound: loaded %d learned community fingerprint(s)", gLearnedCount);
+        CLDLog(@"sponsor sound: loaded %d verified learned fingerprint(s)", gLearnedCount);
     });
 }
 
 // Snapshot the most recent ~3–4 seconds of live decoded video audio fingerprint as Base64 for self-learning.
+// Returns nil if the audio buffer is silent/paused (prevents poisoning Cloudflare with all-zero fingerprints!).
 NSString *CLDSponsorAudioCaptureFingerprint(double maxSec) {
     if (!gQ) return nil;
     __block NSString *b64 = nil;
@@ -549,6 +576,7 @@ NSString *CLDSponsorAudioCaptureFingerprint(double maxSec) {
         size_t want = (size_t)lround(MAX(2.6, MIN(5.0, maxSec)) * FP_SR / FP_HOP);
         size_t take = MIN(gLive.fpN, MAX((size_t)FP_K, want));
         const uint32_t *ptr = gLive.fp + (gLive.fpN - take);
+        if (!CLDFPHasRealAudio(ptr, take)) return;
         NSData *raw = [NSData dataWithBytes:ptr length:take * sizeof(uint32_t)];
         b64 = [raw base64EncodedStringWithOptions:0];
     });

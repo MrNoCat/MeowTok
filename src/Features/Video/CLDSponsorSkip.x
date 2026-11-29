@@ -9,6 +9,7 @@
 //   • Live Cloudflare Workers community sync (https://meowtok-sponsorblock.egorillarionov69.workers.dev)
 //     + Local SQLite DB (CLDSponsorDB) + 8 RU/UK/EN context-aware categories + smart merger (<= 55 s, gap <= 2 s).
 #import <UIKit/UIKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "CLDSettings.h"
@@ -19,6 +20,26 @@
 
 NSString * const CLDSponsorBlocksDidUpdateNotification = @"CLDSponsorBlocksDidUpdateNotification";
 static NSString * const kSponsorAPI = @"https://meowtok-sponsorblock.egorillarionov69.workers.dev";
+
+// Real YouTube SponsorBlock SHA-256 helper (4-char hash prefix for k-anonymity lookup).
+static NSString *CLDSHA256Hex(NSString *str) {
+    NSData *d = [str dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(d.bytes, (CC_LONG)d.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+// Ironclad guardrail: SponsorBlock MUST NEVER skip an entire video or jump from first 3.5 s to the end!
+static BOOL CLDIsSafeSkipRange(double start, double end, double dur) {
+    if (end <= start + 1.0) return NO;
+    if (dur > 0) {
+        if ((end - start) >= dur * 0.85) return NO;
+        if (start <= 3.5 && end >= dur - 0.8) return NO;
+    }
+    return YES;
+}
 
 static BOOL CLDSponsorOn(void)          { return [CLDSettings.shared boolForKey:@"sponsor.skip"]; }
 static NSInteger CLDSponsorMode(void)   { return [CLDSettings.shared integerForKey:@"sponsor.mode"]; }
@@ -641,26 +662,29 @@ static void CLDAdoptSegments(NSString *aid, NSArray<CLDSponsorSegment *> *incomi
     }
 }
 
-// Cloudflare Workers API: upload segment to community database.
-static void CLDUploadSegmentToCloud(CLDSponsorSegment *seg, void (^done)(BOOL ok, NSString *msg)) {
-    if (!seg.videoID.length || seg.end <= seg.start + 0.5) {
-        if (done) done(NO, CLDL(@"Некорректный отрезок времени"));
+// Real YouTube SponsorBlock API: POST /api/skipSegments (with videoDuration anti-full-video validation).
+static void CLDUploadSegmentToCloud(CLDSponsorSegment *seg, double videoDur, void (^done)(BOOL ok, NSString *msg)) {
+    if (!seg.videoID.length || !CLDIsSafeSkipRange(seg.start, seg.end, videoDur)) {
+        if (done) done(NO, CLDL(@"Отрезок не может покрывать всё видео целиком."));
         return;
     }
-    NSString *cat = [CLDSponsorIDs() containsObject:seg.category] ? seg.category : @"generic";
+    NSString *cat = [CLDSponsorIDs() containsObject:seg.category] ? seg.category : @"sponsor";
     NSDictionary *payload = @{
-        @"video_id": seg.videoID,
-        @"start": @(seg.start),
-        @"end": @(seg.end),
-        @"category": cat,
+        @"videoID": seg.videoID,
+        @"userID": CLDSponsorDeviceID(),
+        @"videoDuration": @(videoDur > 0 ? videoDur : 0),
         @"source": seg.source ?: @"manual_user",
         @"language": seg.language ?: @"ru",
-        @"confidence": @(seg.confidence > 0 ? seg.confidence : 0.95),
-        @"device_id": CLDSponsorDeviceID(),
+        @"confidence": @(seg.confidence > 0 ? seg.confidence : 0.96),
+        @"segments": @[@{
+            @"segment": @[@(seg.start), @(seg.end)],
+            @"category": cat,
+            @"actionType": @"skip",
+        }],
     };
     NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) { if (done) done(NO, @"JSON error"); return; }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/v1/segments"]]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/skipSegments"]]];
     req.HTTPMethod = @"POST";
     req.timeoutInterval = 8.0;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
@@ -668,23 +692,23 @@ static void CLDUploadSegmentToCloud(CLDSponsorSegment *seg, void (^done)(BOOL ok
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         BOOL ok = !e && code >= 200 && code < 300;
-        NSString *msg = ok ? CLDL(@"Сегмент сохранён локально и отправлен в облако Cloudflare.") : (e.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)code]);
+        NSString *msg = ok ? CLDL(@"Сегмент сохранён и отправлен в базу SponsorBlock (Cloudflare).") : (e.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)code]);
         if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(ok, msg); });
     }] resume];
 }
 
-// Cloudflare Workers API: vote (+1 / -1) on a community segment (YouTube SponsorBlock downvote).
-static void CLDSendVoteToCloud(NSString *videoID, NSString *segmentID, NSInteger delta) {
+// Real YouTube SponsorBlock API: POST /api/voteOnSponsorTime (type: 1=upvote, 0=downvote).
+static void CLDSendVoteToCloud(NSString *videoID, NSString *segmentID, NSInteger voteType) {
     if (!CLDSponsorCloudOn() || !videoID.length || !segmentID.length) return;
     NSDictionary *payload = @{
-        @"video_id": videoID,
-        @"segment_id": segmentID,
-        @"delta": @(delta),
-        @"device_id": CLDSponsorDeviceID(),
+        @"videoID": videoID,
+        @"UUID": segmentID,
+        @"userID": CLDSponsorDeviceID(),
+        @"type": @(voteType),
     };
     NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) return;
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/v1/vote"]]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/voteOnSponsorTime"]]];
     req.HTTPMethod = @"POST";
     req.timeoutInterval = 8.0;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
@@ -692,41 +716,75 @@ static void CLDSendVoteToCloud(NSString *videoID, NSString *segmentID, NSInteger
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(__unused NSData *d, __unused NSURLResponse *r, __unused NSError *e) {}] resume];
 }
 
-// Cloudflare Workers API: fetch known community segments for a video.
+// Real YouTube SponsorBlock API: POST /api/viewedVideoSponsorTime (increment skip count).
+static void CLDSendViewedToCloud(NSString *videoID, NSString *segmentID) {
+    if (!CLDSponsorCloudOn() || !videoID.length || !segmentID.length) return;
+    NSDictionary *payload = @{ @"videoID": videoID, @"UUID": segmentID };
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!body) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/viewedVideoSponsorTime"]]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 5.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(__unused NSData *d, __unused NSURLResponse *r, __unused NSError *e) {}] resume];
+}
+
+// Real YouTube SponsorBlock Privacy-Preserving Hash-Prefix Lookup:
+// Computes SHA-256(videoID), sends ONLY the first 4 hex chars to /api/skipSegments/:prefix (k-anonymity!),
+// and filters locally by exact videoID / full SHA-256 hash.
 static void CLDFetchCloudSegments(NSString *aid) {
     if (!CLDSponsorCloudOn() || !aid.length) return;
-    NSString *esc = [aid stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/api/v1/segments/%@", kSponsorAPI, esc]];
+    NSString *fullHash = CLDSHA256Hex(aid);
+    NSString *prefix = [fullHash substringToIndex:4];
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/api/skipSegments/%@", kSponsorAPI, prefix]];
     if (!url) return;
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.timeoutInterval = 5.0;
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (e || !d.length) return;
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        if (e || code != 200 || !d.length) return;
         id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-        NSArray *list = [obj isKindOfClass:NSDictionary.class] ? obj[@"segments"] : nil;
-        if (![list isKindOfClass:NSArray.class] || !list.count) return;
+        if (![obj isKindOfClass:NSArray.class]) return;
+        NSArray *list = nil;
+        for (id entry in (NSArray *)obj) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            NSString *vid = entry[@"videoID"];
+            NSString *h = entry[@"hash"];
+            if (([vid isKindOfClass:NSString.class] && [vid isEqualToString:aid]) ||
+                ([h isKindOfClass:NSString.class] && [h.lowercaseString isEqualToString:fullHash])) {
+                if ([entry[@"segments"] isKindOfClass:NSArray.class]) list = entry[@"segments"];
+                break;
+            }
+        }
+        if (!list.count) return;
         NSMutableArray<CLDSponsorSegment *> *out = [NSMutableArray array];
         for (id it in list) {
             if (![it isKindOfClass:NSDictionary.class]) continue;
-            double st = [it[@"start"] doubleValue], en = [it[@"end"] doubleValue];
-            if (en <= st + 1.5) continue;
+            NSArray *pair = [it[@"segment"] isKindOfClass:NSArray.class] ? it[@"segment"] : nil;
+            double st = pair.count >= 2 ? [pair[0] doubleValue] : [it[@"start"] doubleValue];
+            double en = pair.count >= 2 ? [pair[1] doubleValue] : [it[@"end"] doubleValue];
+            if (en <= st + 1.0) continue;
+            NSString *rawCat = [it[@"category"] isKindOfClass:NSString.class] ? it[@"category"] : @"generic";
+            if ([rawCat isEqualToString:@"sponsor"]) rawCat = @"generic";
+            else if ([rawCat isEqualToString:@"selfpromo"] || [rawCat isEqualToString:@"interaction"]) rawCat = @"outro";
             CLDSponsorSegment *seg = [CLDSponsorSegment new];
-            seg.segmentID = [it[@"id"] isKindOfClass:NSString.class] ? it[@"id"] : nil;
+            seg.segmentID = [it[@"UUID"] isKindOfClass:NSString.class] ? it[@"UUID"] : ([it[@"id"] isKindOfClass:NSString.class] ? it[@"id"] : nil);
             seg.videoID = aid;
             seg.start = st;
             seg.end = en;
-            seg.category = [it[@"category"] isKindOfClass:NSString.class] ? it[@"category"] : @"generic";
+            seg.category = rawCat;
             seg.categories = @[seg.category];
             seg.source = @"cloud";
             seg.language = [it[@"language"] isKindOfClass:NSString.class] ? it[@"language"] : @"ru";
-            seg.confidence = [it[@"confidence"] doubleValue] ?: 0.92;
-            seg.verified = [it[@"verified"] boolValue];
+            seg.confidence = [it[@"confidence"] doubleValue] ?: 0.95;
+            seg.verified = [it[@"verified"] boolValue] || [it[@"votes"] integerValue] >= 1;
             [out addObject:seg];
         }
         if (out.count) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 CLDAdoptSegments(aid, out, YES);
-                CLDLog(@"tiktokblock cloud: loaded %lu segment(s) for %@", (unsigned long)out.count, aid);
+                CLDLog(@"sponsorblock hash-prefix: loaded %lu segment(s) for %@", (unsigned long)out.count, aid);
             });
         }
     }] resume];
@@ -809,6 +867,13 @@ static void CLDApplyLearnedPack(NSDictionary *doc) {
 }
 
 static void CLDLoadCachedLearnedPack(void) {
+    // Migration v3 (MeowTok 1.3.1): purge any legacy unvalidated silence fingerprints from local cache!
+    if ([CLDSettings.shared integerForKey:@"sponsor.learnedVer"] < 3) {
+        [CLDSettings.shared setObject:@{ @"fingerprints": @[], @"phrases": @[] } forKey:@"sponsor.learnedPack"];
+        [CLDSettings.shared setInteger:3 forKey:@"sponsor.learnedVer"];
+        CLDApplyLearnedPack(@{ @"fingerprints": @[], @"phrases": @[] });
+        return;
+    }
     id cached = [CLDSettings.shared objectForKey:@"sponsor.learnedPack"];
     if ([cached isKindOfClass:NSDictionary.class]) CLDApplyLearnedPack(cached);
 }
@@ -883,10 +948,17 @@ NSString *CLDSponsorLearnedSummary(void) {
 void CLDSponsorSubmitManual(double start, double end, NSString *category, void (^done)(BOOL ok, NSString *msg)) {
     NSString *aid = gAweme;
     if (!aid.length) { if (done) done(NO, CLDL(@"Сначала открой видео в ленте.")); return; }
+    double dur = CLDSponsorCurrentDuration();
+    double st = MAX(0, start), en = MAX(st + 1.0, end);
+    if (dur > 0) en = MIN(en, dur);
+    if (!CLDIsSafeSkipRange(st, en, dur)) {
+        if (done) done(NO, CLDL(@"Отрезок покрывает всё видео целиком — укажи только рекламную вставку."));
+        return;
+    }
     CLDSponsorSegment *seg = [CLDSponsorSegment new];
     seg.videoID = aid;
-    seg.start = MAX(0, start);
-    seg.end = MAX(start + 1.0, end);
+    seg.start = st;
+    seg.end = en;
     seg.category = category.length ? category : @"generic";
     seg.categories = @[seg.category];
     seg.source = @"manual_user";
@@ -895,7 +967,7 @@ void CLDSponsorSubmitManual(double start, double end, NSString *category, void (
     seg.verified = YES;
     CLDAdoptSegments(aid, @[seg], YES);
 
-    // Self-learning: capture audio fingerprint + distinctive subtitle phrases and teach both local + Cloudflare!
+    // Self-learning: capture ONLY entropy-verified audio (never silence!) + distinctive subtitle phrases.
     NSString *fpB64 = CLDSponsorAutoLearnOn() ? CLDSponsorAudioCaptureFingerprint(4.0) : nil;
     NSArray<NSString *> *phrases = CLDSponsorAutoLearnOn() ? CLDExtractLearnedPhrases(seg.start, seg.end) : @[];
     if (fpB64.length || phrases.count) {
@@ -903,15 +975,15 @@ void CLDSponsorSubmitManual(double start, double end, NSString *category, void (
     }
 
     NSString *learnNote = (fpB64.length && phrases.count)
-        ? CLDL(@"\nSponsorBlock также запомнил звук и фразы этой рекламы для автоматического пропуска в других видео.")
+        ? CLDL(@"\nSponsorBlock также запомнил звук и фразы этой рекламы для других видео.")
         : fpB64.length
-            ? CLDL(@"\nSponsorBlock запомнил звук этой рекламы и будет автоматически пропускать её в других видео.")
+            ? CLDL(@"\nSponsorBlock запомнил звук этой рекламы для других видео.")
             : phrases.count
                 ? CLDL(@"\nSponsorBlock запомнил фразы этой рекламы для других видео.")
                 : @"";
 
     if (CLDSponsorCloudOn()) {
-        CLDUploadSegmentToCloud(seg, ^(BOOL ok, NSString *msg) {
+        CLDUploadSegmentToCloud(seg, dur, ^(BOOL ok, NSString *msg) {
             if (done) done(ok, [msg stringByAppendingString:learnNote]);
         });
     } else {
@@ -1091,10 +1163,13 @@ static void CLDSponsorPrepare(id aweme) {
             gLastCues = cues;
             if (!segs.count) return;
             CLDAdoptSegments(aid, segs, YES);
-            // Only auto-upload ultra-high-confidence real ads (>= 5 s, conf >= 0.94) so community DB stays clean!
+            // Only auto-upload ultra-high-confidence real ads (>= 5 s, conf >= 0.94, never full video!) so community DB stays clean!
             if (CLDSponsorCloudOn()) {
+                double dur = CLDSponsorCurrentDuration();
                 for (CLDSponsorSegment *s in segs) {
-                    if (s.confidence >= 0.94 && (s.end - s.start) >= 5.0) CLDUploadSegmentToCloud(s, nil);
+                    if (s.confidence >= 0.94 && (s.end - s.start) >= 5.0 && CLDIsSafeSkipRange(s.start, s.end, dur)) {
+                        CLDUploadSegmentToCloud(s, dur, nil);
+                    }
                 }
             }
             CLDLog(@"tiktokblock: detected %lu segment(s) [%@] in %@", (unsigned long)segs.count, lang, aid);
@@ -1111,6 +1186,7 @@ static void CLDSponsorPrepare(id aweme) {
 @property (nonatomic) BOOL manualSkip;
 @property (nonatomic, copy) NSString *category;
 @property (nonatomic, copy) NSString *segmentID;
+@property (nonatomic, weak) UIButton *upBtn;
 @end
 static CLDSkipPill *gPill;
 
@@ -1123,6 +1199,14 @@ static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString
     [gLetPlay addObject:@(round(self.backTo))];
     CLDSeek(self.backTo);
     [self hideNow];
+}
+- (void)upvote {
+    if (gAweme.length && self.segmentID.length) {
+        CLDSendVoteToCloud(gAweme, self.segmentID, 1);
+    }
+    self.upBtn.tintColor = UIColor.systemGreenColor;
+    self.upBtn.userInteractionEnabled = NO;
+    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
 }
 - (void)downvote {
     if (!gLetPlay) gLetPlay = [NSMutableSet set];
@@ -1139,7 +1223,7 @@ static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString
         [[CLDSponsorDB shared] removeSegmentForVideoID:aid nearStart:self.backTo];
         CLDRebuildActiveSegments();
         if (self.segmentID.length) {
-            CLDSendVoteToCloud(aid, self.segmentID, -1);
+            CLDSendVoteToCloud(aid, self.segmentID, 0);
         }
     }
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
@@ -1151,6 +1235,7 @@ static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString
     if (CLDSponsorStatsOn()) {
         [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:self.backTo category:self.category savedSec:self.savedSec manual:YES];
     }
+    if (gAweme.length && self.segmentID.length) CLDSendViewedToCloud(gAweme, self.segmentID);
     UIView *win = self.superview;
     double bt = self.backTo, sv = self.savedSec;
     NSString *cat = self.category, *sid = self.segmentID;
@@ -1216,32 +1301,38 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
     [b setTitleColor:acc forState:UIControlStateNormal];
     [b addTarget:p action:(manual ? @selector(doSkip) : @selector(back)) forControlEvents:UIControlEventTouchUpInside];
 
-    // Downvote button (👎) on auto-skip pills: removes false segment locally & downvotes in Cloudflare!
-    UIButton *down = nil;
-    CGFloat downW = 0;
+    // Real YouTube SponsorBlock voting buttons (👍 + 👎) on auto-skip pills!
+    UIButton *up = nil, *down = nil;
+    CGFloat voteW = 0;
     if (!manual) {
+        UIImageSymbolConfiguration *vc = [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold];
+        up = [UIButton buttonWithType:UIButtonTypeSystem];
+        [up setImage:[UIImage systemImageNamed:@"hand.thumbsup.fill" withConfiguration:vc] forState:UIControlStateNormal];
+        up.tintColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+        [up addTarget:p action:@selector(upvote) forControlEvents:UIControlEventTouchUpInside];
+        p.upBtn = up;
+
         down = [UIButton buttonWithType:UIButtonTypeSystem];
-        UIImage *thumb = [UIImage systemImageNamed:@"hand.thumbsdown.fill"
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold]];
-        [down setImage:thumb forState:UIControlStateNormal];
+        [down setImage:[UIImage systemImageNamed:@"hand.thumbsdown.fill" withConfiguration:vc] forState:UIControlStateNormal];
         down.tintColor = [UIColor colorWithWhite:0.78 alpha:1.0];
         [down addTarget:p action:@selector(downvote) forControlEvents:UIControlEventTouchUpInside];
-        downW = 28;
+        voteW = 8 + 26 + 2 + 26;
     }
 
     [l sizeToFit]; [b sizeToFit];
     CGFloat H = 38;
-    CGFloat extraW = down ? (8 + downW) : 0;
-    CGFloat maxL = w.bounds.size.width - b.bounds.size.width - extraW - 76;
-    CGFloat lw = MIN(l.bounds.size.width, MAX(76, maxL));
-    CGFloat W = 14 + 16 + 7 + lw + 12 + b.bounds.size.width + extraW + 12;
+    CGFloat maxL = w.bounds.size.width - b.bounds.size.width - voteW - 76;
+    CGFloat lw = MIN(l.bounds.size.width, MAX(72, maxL));
+    CGFloat W = 14 + 16 + 7 + lw + 10 + b.bounds.size.width + voteW + 10;
     p.frame = CGRectMake((w.bounds.size.width - W) / 2, w.bounds.size.height - w.safeAreaInsets.bottom - 124, W, H);
     ic.frame = CGRectMake(14, (H - 16) / 2, 16, 16);
     l.frame = CGRectMake(CGRectGetMaxX(ic.frame) + 7, 0, lw, H);
-    b.frame = CGRectMake(CGRectGetMaxX(l.frame) + 12, 0, b.bounds.size.width, H);
+    b.frame = CGRectMake(CGRectGetMaxX(l.frame) + 10, 0, b.bounds.size.width, H);
     [p addSubview:ic]; [p addSubview:l]; [p addSubview:b];
-    if (down) {
-        down.frame = CGRectMake(CGRectGetMaxX(b.frame) + 8, 0, downW, H);
+    if (up && down) {
+        up.frame = CGRectMake(CGRectGetMaxX(b.frame) + 8, 0, 26, H);
+        down.frame = CGRectMake(CGRectGetMaxX(up.frame) + 2, 0, 26, H);
+        [p addSubview:up];
         [p addSubview:down];
     }
     p.alpha = 0;
@@ -1335,9 +1426,11 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
     double thresh = CLDSponsorThreshold();
     BOOL inAnyManual = NO;
     for (CLDSponsorSegment *seg in gMergedSegments) {
+        if (seg.videoID.length && gAweme.length && ![seg.videoID isEqualToString:gAweme]) continue;
         double st = seg.start, en = seg.end;
         if (t >= st - 0.35 && t < en - 0.4 && ![gLetPlay containsObject:@(round(st))]) {
             double to = MIN(en + 0.1, dur - 0.25);
+            if (!CLDIsSafeSkipRange(st, to, dur)) continue;
             double saved = MAX(1.0, to - t);
             BOOL useManual = (mode == 1) || (seg.confidence < thresh && !seg.verified);
             if (useManual) {
@@ -1353,6 +1446,7 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
             if (CLDSponsorStatsOn()) {
                 [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:st category:seg.category savedSec:saved manual:NO];
             }
+            if (gAweme.length && seg.segmentID.length) CLDSendViewedToCloud(gAweme, seg.segmentID);
             CLDShowPill(anchor, st, saved, seg.category, seg.segmentID);
             return;
         }
@@ -1394,7 +1488,7 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
         if (seg.start <= to && seg.end > to && seg.start >= start - 3) to = seg.end + 0.1;
     }
     if (dur > 0) to = MIN(to, dur - 0.25);
-    if (to <= now + 2.0) return;
+    if (to <= now + 2.0 || !CLDIsSafeSkipRange(start, to, dur)) return;
     double saved = MAX(1.0, to - now);
     UIView *anchor = ((UIViewController *)gFeedVC).view;
     if (CLDSponsorMode() == 1) {
@@ -1422,7 +1516,7 @@ static void CLDSponsorPhraseHeard(NSString *phrase) {
         if (seg.start <= now + 1 && seg.end > now) to = MAX(to, seg.end + 0.1);
     }
     if (dur > 0) to = MIN(to, dur - 0.25);
-    if (to <= now + 2.5) return;
+    if (to <= now + 2.5 || !CLDIsSafeSkipRange(start, to, dur)) return;
     double saved = MAX(1.0, to - now);
     if (gAweme.length) {
         CLDSponsorSegment *seg = [CLDSponsorSegment new];
@@ -1464,7 +1558,7 @@ static void CLDSponsorAudioSync(void) {
     %orig;
     gActiveEngine = (id)self;
     double d = CLDEngineTime(gActiveEngine, @"duration");
-    if (d > 0 && gDuration <= 0) gDuration = d;
+    if (d > 0) gDuration = d;
     if (CLDSponsorOn()) {
         @try {
             UIView *pv = [gActiveEngine valueForKey:@"playerView"];
@@ -1496,7 +1590,13 @@ static void CLDSponsorAudioSync(void) {
 %hook AWEPlayInteractionAuthorElement
 - (void)containerWillDisplay {
     %orig;
-    @try { if (CLDSponsorOn()) CLDSponsorPrepare([[(id)self valueForKey:@"viewModel"] valueForKey:@"model"]); } @catch (__unused NSException *e) {}
+    if (!CLDSponsorOn()) return;
+    @try {
+        id me = (id)self;
+        UIView *v = [me respondsToSelector:@selector(view)] ? [me valueForKey:@"view"] : ([me isKindOfClass:UIView.class] ? (UIView *)me : nil);
+        if ([v isKindOfClass:UIView.class] && !v.window) return; // ignore offscreen preloaded feed cells!
+        CLDSponsorPrepare([[me valueForKey:@"viewModel"] valueForKey:@"model"]);
+    } @catch (__unused NSException *e) {}
 }
 %end
 
