@@ -1,0 +1,11 @@
+{
+  "name": {
+    "message": "MeowTok"
+  },
+  "description": {
+    "message": "Opens TikTok links in MeowTok."
+  },
+  "open": {
+    "message": "Open in MeowTok"
+  }
+}

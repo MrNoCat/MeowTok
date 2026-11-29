@@ -1,0 +1,21 @@
+[
+  {
+    "id": "skytok",
+    "name": "SkyTok",
+    "kind": "skytok",
+    "icon": "/site/logo.png",
+    "author": {
+      "name": "nebeesny",
+      "uid": "7555802330240336918"
+    },
+    "telegram": "https://t.me/SkyTok_Mod",
+    "source": "https://git.skytok.site/skytok/SkyTok",
+    "description": {
+      "ru": "Мод TikTok для iPhone: пропуск рекламы, пароль на приложение и чаты, папки чатов, скачивание видео и фото, значки и свой дизайн.",
+      "en": "A TikTok mod for iPhone: ad skip, a passcode for the app and chats, chat folders, video and photo downloads, badges and your own design.",
+      "uk": "Мод TikTok для iPhone: пропуск реклами, пароль на застосунок і чати, папки чатів, завантаження відео й фото, значки і свій дизайн.",
+      "be": "Мод TikTok для iPhone: пропуск рэкламы, пароль на праграму і чаты, папкі чатаў, спампоўка відэа і фота, значкі і свой дызайн."
+    },
+    "verified": true
+  }
+]

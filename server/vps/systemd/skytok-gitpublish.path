@@ -1,0 +1,10 @@
+[Unit]
+Description=SkyTok: watch the public feed for promoted releases
+
+[Path]
+PathChanged=/var/lib/skytok/releases/releases.json
+PathChanged=/var/lib/skytok/releases/beta/releases.json
+Unit=skytok-gitpublish.service
+
+[Install]
+WantedBy=multi-user.target

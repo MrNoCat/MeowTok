@@ -1,0 +1,119 @@
+name: Build MeowTok.ipa & MeowPatcher.ipa
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tiktok_ipa_url:
+        description: 'Direct URL to a decrypted TikTok .ipa to build ready-to-install MeowTok.ipa'
+        required: false
+        default: ''
+      create_release:
+        description: 'Publish MeowPatcher.ipa, meowtok-mod.zip, and MeowTok.ipa to GitHub Releases'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-all-ipas:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout MeowTok
+        uses: actions/checkout@v4
+
+      - name: Setup Theos & iOS SDK (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang lld llvm git curl unzip zip xz-utils fakeroot perl python3 python3-pip
+          bash tools/setup-linux.sh
+
+      - name: Compile MeowTok.dylib
+        run: bash build/build.sh
+
+      - name: Setup Swift 5.8 + OpenSSL iOS toolchain for MeowPatcher.ipa
+        run: bash patcher/scripts/setup-toolchain.sh
+
+      - name: Build MeowPatcher.ipa (iOS Patcher app)
+        run: |
+          bash patcher/scripts/build-patcher.sh
+          mkdir -p dist
+          PATCHER_VER=$(grep -i '^Version:' patcher/control | awk '{print $2}')
+          echo "PATCHER_VER=$PATCHER_VER" >> "$GITHUB_ENV"
+          cp patcher/packages/*.ipa "dist/MeowPatcher_${PATCHER_VER}.ipa"
+
+      - name: Package meowtok-mod zip (for MeowPatcher.ipa on iPhone)
+        run: |
+          VER=$(grep -i '^Version:' src/control | awk '{print $2}')
+          echo "MOD_VER=$VER" >> "$GITHUB_ENV"
+          mkdir -p dist/mod-stage
+          cp src/.theos/obj/arm64/MeowTok.dylib dist/mod-stage/MeowTok.dylib
+          if [ -d build/icons ]; then
+            cp -R build/icons dist/mod-stage/icons
+          fi
+          cat > dist/mod-stage/mod.json <<EOF
+          {
+            "name": "MeowTok",
+            "creator": "m3owmeres",
+            "version": "$VER",
+            "dylib": "MeowTok.dylib",
+            "tiktok": "47.9.0",
+            "urlSchemes": ["meowtok"]
+          }
+          EOF
+          (cd dist/mod-stage && zip -q -r "../meowtok-mod-${VER}.zip" .)
+
+      - name: Build MeowTok.ipa (patched TikTok mod .ipa)
+        env:
+          IPA_URL: ${{ inputs.tiktok_ipa_url || secrets.TIKTOK_IPA_URL }}
+        run: |
+          if [ -n "$IPA_URL" ]; then
+            curl -fL --retry 3 -o /tmp/TikTok.ipa "$IPA_URL"
+            bash build/repack.sh /tmp/TikTok.ipa
+            cp build/out/MeowTok_*.ipa dist/
+            bash build/repack.sh /tmp/TikTok.ipa --trollstore
+            cp build/out/MeowTok-TrollStore_*.ipa dist/
+          else
+            echo "No tiktok_ipa_url / TIKTOK_IPA_URL secret provided — skipping ready MeowTok.ipa repack (MeowPatcher.ipa and meowtok-mod.zip are ready)."
+          fi
+
+      - name: List built IPA artifacts
+        run: ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeowTok-IPAs-${{ env.MOD_VER }}
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.MOD_VER) }}
+          name: "MeowTok ${{ env.MOD_VER }} & Meow Patcher ${{ env.PATCHER_VER }} (by m3owmeres)"
+          body: |
+            **MeowTok** и **Meow Patcher** — создатель **m3owmeres** (`@m3owmeres`).
+            Использует код SkyTok — © @nebeesny (небесный), GNU GPL v3.
+
+            ### Файлы релиза
+            - `MeowPatcher_${{ env.PATCHER_VER }}.ipa` — нативный патчер на iPhone (ставится через SideStore / AltStore / ESign / TrollStore).
+            - `meowtok-mod-${{ env.MOD_VER }}.zip` — пакет мода, который Meow Patcher вшивает в TikTok.
+            - `MeowTok_${{ env.MOD_VER }}.ipa` / `MeowTok-TrollStore_${{ env.MOD_VER }}.ipa` — готовые IPA (если при сборке указан `tiktok_ipa_url` или секрет `TIKTOK_IPA_URL`).
+          files: dist/*
+
+  verify-l10n-and-patcher:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify iOS Patcher l10n & Desktop Patcher tests
+        run: |
+          python3 patcher/scripts/check-l10n.py
+          python3 meowtok-patcher/test_patcher.py

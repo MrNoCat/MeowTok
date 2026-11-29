@@ -1,0 +1,91 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+#import "CLDSparkChip.h"
+#import "CLDTheme.h"
+#import "CLDShapes.h"
+
+// A row's icon chip (0.85: per design system — the frame never changes):
+//  Material 3   — the accent «spark» shape (as before);
+//  Liquid Glass — a round accent-tinted lens with a light rim, white glyph;
+//  Nothing UI   — no fill: a hairline ring, a monochrome glyph.
+@implementation CLDSparkChip {
+    CAShapeLayer *_mask;
+    CAShapeLayer *_ring;
+    UIImageView *_glyph;
+}
+@synthesize glyph = _glyph;
+
+- (instancetype)initWithSymbol:(NSString *)symbol soft:(BOOL)soft {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _soft = soft;
+        _mask = [CAShapeLayer layer];
+        self.layer.mask = _mask;
+        _ring = [CAShapeLayer layer];
+        _ring.fillColor = UIColor.clearColor.CGColor;
+        _ring.name = @"cld.chipRing";
+        [self.layer addSublayer:_ring];
+        _glyph = [[UIImageView alloc] init];
+        _glyph.contentMode = UIViewContentModeScaleAspectFit;
+        _glyph.image = [UIImage systemImageNamed:symbol ?: @"circle"];
+        [self addSubview:_glyph];
+        [self applyTheme];
+        // 2.1.45 (owner: «формы Material 3 в меню мода часто не под цвет акцента»): the shape took the accent once, when its
+        // row was made; a new accent (or the adaptive interface's live one) left it in the old colour. It follows now.
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyTheme) name:@"CLDSettingsDidChangeNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyTheme) name:@"CLDAdaptiveDidChangeNotification" object:nil];
+    }
+    return self;
+}
+
+- (void)setSoft:(BOOL)soft { _soft = soft; [self applyTheme]; }
+- (void)setShapeKind:(NSInteger)k { _shapeKind = k; [self setNeedsLayout]; }
+
+- (void)applyTheme {
+    CLDTheme *t = CLDTheme.shared;
+    switch (t.design) {
+        case CLDDesignGlass:
+            self.backgroundColor = [t.accentBright colorWithAlphaComponent:_soft ? 0.22 : 0.42];
+            _glyph.tintColor = UIColor.whiteColor;
+            _ring.strokeColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+            _ring.lineWidth = 1;
+            break;
+        case CLDDesignNothing:
+            self.backgroundColor = _soft ? UIColor.clearColor : [t.textPrimary colorWithAlphaComponent:0.06];
+            _glyph.tintColor = t.textPrimary;
+            _ring.strokeColor = t.hairline.CGColor;
+            _ring.lineWidth = 1.2;
+            break;
+        default:
+            self.backgroundColor = _soft ? [t.accentBright colorWithAlphaComponent:0.32] : t.accentBright;
+            _glyph.tintColor     = _soft ?  t.accentBright : t.accentPillFg;
+            _ring.lineWidth = 0;
+            _ring.strokeColor = UIColor.clearColor.CGColor;
+            break;
+    }
+    [self setNeedsLayout];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self applyTheme];   // a row kept from before shows the accent of now
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CLDDesign d = CLDTheme.shared.design;
+    UIBezierPath *shape = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2, 2)];
+    if (d == CLDDesignMaterial) {
+        // 2.1.8 (owner: «в меню мода иконки разделов обрезаются, формы Material 3 обрезаются»): the shapes keep 1.5 pt
+        // off the chip's edge (a parent's clip no longer shaves the lobes), the deep four-lobe one is shallower, and the
+        // glyph below fits inside the shape's inner circle.
+        static const NSInteger lobes[] = { 8, 9, 4, 8, 6, 12 };
+        static const CGFloat amps[] = { 0.09, 0.06, 0.11, 0.08, 0.09, 0.045 };
+        NSInteger k = _shapeKind >= 0 && _shapeKind <= 5 ? _shapeKind : 0;
+        CGRect r = CGRectInset(self.bounds, 1.5, 1.5);
+        shape = k == 0 ? [CLDShapes chipSparkInRect:r] : [CLDShapes sparkPathInRect:r lobes:lobes[k] amplitude:amps[k]];
+    }
+    _mask.path = shape.CGPath;
+    _ring.frame = self.bounds;
+    _ring.path = d == CLDDesignMaterial ? nil : [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2.6, 2.6)].CGPath;
+    CGFloat g = self.bounds.size.width * (d == CLDDesignNothing ? 0.44 : d == CLDDesignMaterial ? 0.42 : 0.5);
+    _glyph.frame = CGRectMake((self.bounds.size.width - g) / 2, (self.bounds.size.height - g) / 2, g, g);
+}
+@end

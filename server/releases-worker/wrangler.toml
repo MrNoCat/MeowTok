@@ -1,0 +1,9 @@
+name = "skytok-releases"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# No id: current wrangler creates the KV namespace on first deploy.
+[[kv_namespaces]]
+binding = "RELEASES"
+id = "2d9ccbdfaba3416db70699d603675eaf"   # pinned (0.61): the namespace the releases already live in

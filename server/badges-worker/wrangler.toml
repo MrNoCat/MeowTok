@@ -1,0 +1,9 @@
+name = "skytok-badges"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# The namespace wrangler created on the first deploy (pinned in 0.45 so a redeploy reuses it).
+[[kv_namespaces]]
+binding = "BADGES"
+id = "aa1c8fbcba8f45048f8f623e2c3bb193"

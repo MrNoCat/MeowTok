@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""
+MeowTok Patcher (CLI & Library) — Patch any decrypted TikTok .ipa with MeowTok by m3owmeres.
+Works on Windows, macOS, and Linux using only Python 3 standard library.
+
+Copyright (C) 2026 m3owmeres (@m3owmeres). GNU GPL v3.
+Использует код SkyTok — © @nebeesny (небесный).
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+from macho_inject import inject_dylib, inspect_macho
+
+DEFAULT_GITHUB_REPO = "m3owmeres/MeowTok"
+DEFAULT_DISPLAY_NAME = "MeowTok"
+DEFAULT_BUNDLE_ID = "com.zhiliaoapp.musically"
+
+STORED_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".mp3", ".mp4",
+    ".m4a", ".mov", ".aac", ".ogg", ".zip", ".gz", ".xz", ".bz2", ".zst",
+}
+
+
+def _log(cb: Optional[Callable[[str], None]], msg: str) -> None:
+    if cb:
+        cb(msg)
+    else:
+        print(msg, flush=True)
+
+
+def inspect_ipa(ipa_path: str) -> Dict[str, Optional[str]]:
+    """Read basic metadata from Payload/*.app/Info.plist without full extraction."""
+    with zipfile.ZipFile(ipa_path, "r") as zf:
+        app_plist = None
+        for name in zf.namelist():
+            parts = name.split("/")
+            if len(parts) == 3 and parts[0] == "Payload" and parts[1].endswith(".app") and parts[2] == "Info.plist":
+                app_plist = name
+                break
+        if not app_plist:
+            raise ValueError("Not a valid IPA: Payload/*.app/Info.plist not found")
+        plist = plistlib.loads(zf.read(app_plist))
+        return {
+            "app_dir": app_plist.rsplit("/", 1)[0],
+            "bundle_id": plist.get("CFBundleIdentifier"),
+            "version": plist.get("CFBundleShortVersionString"),
+            "build": plist.get("CFBundleVersion"),
+            "display_name": plist.get("CFBundleDisplayName") or plist.get("CFBundleName"),
+            "executable": plist.get("CFBundleExecutable"),
+        }
+
+
+def fetch_github_releases(repo: str = DEFAULT_GITHUB_REPO) -> List[dict]:
+    url = f"https://api.github.com/repos/{repo}/releases"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "MeowTok-Patcher/1.0",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"GitHub API returned HTTP {e.code} for {repo}") from e
+    except Exception as e:
+        raise RuntimeError(f"Failed to contact GitHub ({repo}): {e}") from e
+
+
+def pick_mod_asset(releases: List[dict]) -> Tuple[dict, dict]:
+    for rel in releases:
+        if rel.get("draft"):
+            continue
+        for asset in rel.get("assets", []):
+            name = asset.get("name", "").lower()
+            if (name.startswith("meowtok-mod") and name.endswith(".zip")) or name == "meowtok.dylib":
+                return rel, asset
+    raise RuntimeError("No meowtok-mod-*.zip or MeowTok.dylib asset found in GitHub Releases")
+
+
+def download_file(
+    url: str,
+    dest_path: str,
+    on_log: Optional[Callable[[str], None]] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
+    expected_sha256: Optional[str] = None,
+) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "MeowTok-Patcher/1.0"})
+    _log(on_log, f"Downloading {url} ...")
+    hasher = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        received = 0
+        with open(dest_path, "wb") as out:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                hasher.update(chunk)
+                received += len(chunk)
+                if on_progress:
+                    on_progress(received, total)
+    if expected_sha256:
+        actual = hasher.hexdigest().lower()
+        if actual != expected_sha256.lower():
+            os.remove(dest_path)
+            raise RuntimeError(f"SHA-256 mismatch: expected {expected_sha256}, got {actual}")
+    return dest_path
+
+
+def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            target = os.path.normpath(os.path.join(dest_dir, info.filename))
+            if not target.startswith(os.path.normpath(dest_dir)):
+                raise ValueError(f"Unsafe zip path: {info.filename}")
+            if info.is_dir():
+                os.makedirs(target, exist_ok=True)
+            else:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+                unix_mode = (info.external_attr >> 16) & 0xFFFF
+                if unix_mode and os.name != "nt":
+                    try:
+                        os.chmod(target, unix_mode)
+                    except OSError:
+                        pass
+
+
+def _pack_ipa(payload_parent: str, output_ipa: str, on_progress: Optional[Callable[[int, int], None]] = None) -> None:
+    all_files: List[Tuple[str, str]] = []
+    total_bytes = 0
+    for dp, _dns, fns in os.walk(os.path.join(payload_parent, "Payload")):
+        for fn in fns:
+            full = os.path.join(dp, fn)
+            rel = os.path.relpath(full, payload_parent).replace("\\", "/")
+            all_files.append((full, rel))
+            total_bytes += os.path.getsize(full)
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_ipa)), exist_ok=True)
+    written = 0
+    with zipfile.ZipFile(output_ipa, "w", allowZip64=True) as zf:
+        for full, rel in all_files:
+            ext = os.path.splitext(rel)[1].lower()
+            comp = zipfile.ZIP_STORED if ext in STORED_EXTS else zipfile.ZIP_DEFLATED
+            zi = zipfile.ZipInfo(rel)
+            zi.create_system = 3  # Unix
+            # Detect Mach-O binary so iOS keeps executable bit (+x)
+            is_exec = False
+            try:
+                with open(full, "rb") as f:
+                    head = f.read(4)
+                if head in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+                    is_exec = True
+            except OSError:
+                pass
+            mode = 0o100755 if is_exec else 0o100644
+            zi.external_attr = (mode & 0xFFFF) << 16
+            zi.compress_type = comp
+            with open(full, "rb") as f:
+                data = f.read()
+            zf.writestr(zi, data, compress_type=comp)
+            written += len(data)
+            if on_progress and total_bytes > 0:
+                on_progress(written, total_bytes)
+
+
+def _apply_icons(app_dir: Path, plist: dict, icons_dir: Path) -> List[str]:
+    if not icons_dir.is_dir():
+        return []
+    pngs = [f for f in os.listdir(icons_dir) if f.endswith(".png")]
+    if not pngs:
+        return []
+    for f in pngs:
+        shutil.copy2(icons_dir / f, app_dir / f)
+    names = sorted({re.sub(r"@[23]x\.png$", "", f) for f in pngs})
+    alt = {
+        n.replace("cld_icon_", ""): {"CFBundleIconFiles": [n], "UIPrerenderedIcon": False}
+        for n in names
+    }
+    for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        plist.setdefault(key, {})["CFBundleAlternateIcons"] = alt
+    return list(alt.keys())
+
+
+def patch_ipa(
+    ipa_path: str,
+    mod_path: str,
+    output_ipa: str,
+    display_name: str = DEFAULT_DISPLAY_NAME,
+    bundle_id: Optional[str] = None,
+    strip_extensions: bool = True,
+    display_version: Optional[str] = None,
+    update_name: Optional[str] = None,
+    icons_dir: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+    on_progress: Optional[Callable[[str, int, int], None]] = None,
+) -> Dict[str, object]:
+    """
+    Inject MeowTok mod (.zip package or raw .dylib) into a decrypted TikTok .ipa.
+    """
+    info = inspect_ipa(ipa_path)
+    _log(on_log, f"[1/5] Input IPA: {info['display_name']} v{info['version']} ({info['bundle_id']})")
+
+    work_dir = tempfile.mkdtemp(prefix="meowtok_patch_")
+    try:
+        ipa_stage = Path(work_dir) / "ipa"
+        mod_stage = Path(work_dir) / "mod"
+        ipa_stage.mkdir(parents=True, exist_ok=True)
+        mod_stage.mkdir(parents=True, exist_ok=True)
+
+        _log(on_log, "[2/5] Extracting TikTok IPA...")
+        if on_progress:
+            on_progress("extract", 0, 100)
+        _extract_zip_preserve_perms(ipa_path, str(ipa_stage))
+        if on_progress:
+            on_progress("extract", 100, 100)
+
+        payload_dir = ipa_stage / "Payload"
+        apps = [p for p in payload_dir.iterdir() if p.suffix == ".app" and p.is_dir()]
+        if not apps:
+            raise ValueError("Payload/*.app directory not found after extraction")
+        app_dir = apps[0]
+
+        plist_path = app_dir / "Info.plist"
+        plist = plistlib.loads(plist_path.read_bytes())
+        exe_name = plist.get("CFBundleExecutable")
+        if not exe_name or not (app_dir / exe_name).is_file():
+            raise ValueError(f"Main executable '{exe_name}' not found inside {app_dir.name}")
+
+        # Prepare mod files
+        _log(on_log, "[3/5] Injecting MeowTok dylib & resources...")
+        if on_progress:
+            on_progress("inject", 10, 100)
+
+        frameworks_dir = app_dir / "Frameworks"
+        frameworks_dir.mkdir(exist_ok=True)
+
+        dylib_name = "MeowTok.dylib"
+        mod_meta: dict = {}
+
+        if mod_path.lower().endswith(".zip"):
+            _extract_zip_preserve_perms(mod_path, str(mod_stage))
+            mod_json_path = mod_stage / "mod.json"
+            if mod_json_path.is_file():
+                mod_meta = json.loads(mod_json_path.read_text(encoding="utf-8"))
+                dylib_name = os.path.basename(mod_meta.get("dylib", dylib_name))
+            # Find dylib inside mod package
+            dylib_candidates = list(mod_stage.rglob("*.dylib"))
+            if not dylib_candidates:
+                raise ValueError("No .dylib found inside the mod package zip")
+            dylib_src = dylib_candidates[0]
+            dylib_name = dylib_src.name
+            shutil.copy2(dylib_src, frameworks_dir / dylib_name)
+            _log(on_log, f"      Copied {dylib_name} -> Frameworks/")
+
+            # Copy CydiaSubstrate.framework / ElleKit if included
+            for fw in mod_stage.rglob("*.framework"):
+                if fw.is_dir():
+                    dst_fw = frameworks_dir / fw.name
+                    if dst_fw.exists():
+                        shutil.rmtree(dst_fw)
+                    shutil.copytree(fw, dst_fw)
+                    _log(on_log, f"      Copied {fw.name} -> Frameworks/")
+
+            # Copy loose assets (png, ttf, jpg) from mod resources
+            res_dir = mod_stage / "resources"
+            if res_dir.is_dir():
+                for item in res_dir.iterdir():
+                    if item.is_file():
+                        shutil.copy2(item, app_dir / item.name)
+
+            # Copy icons if present in mod package
+            if (mod_stage / "icons").is_dir():
+                alt_icons = _apply_icons(app_dir, plist, mod_stage / "icons")
+                if alt_icons:
+                    _log(on_log, f"      Added {len(alt_icons)} alternate icons")
+        elif mod_path.lower().endswith(".dylib"):
+            dylib_name = os.path.basename(mod_path)
+            shutil.copy2(mod_path, frameworks_dir / dylib_name)
+            _log(on_log, f"      Copied {dylib_name} -> Frameworks/")
+        else:
+            raise ValueError("Mod file must be a .zip package (meowtok-mod-*.zip) or a .dylib file")
+
+        if icons_dir and Path(icons_dir).is_dir():
+            alt_icons = _apply_icons(app_dir, plist, Path(icons_dir))
+            if alt_icons:
+                _log(on_log, f"      Applied {len(alt_icons)} icons from {icons_dir}")
+
+        # Inject LC_LOAD_WEAK_DYLIB into main Mach-O executable
+        exe_path = app_dir / exe_name
+        exe_bytes = exe_path.read_bytes()
+        patched_exe, actions = inject_dylib(
+            exe_bytes,
+            dylib_path=f"@rpath/{dylib_name}",
+            rpath="@executable_path/Frameworks",
+            weak=True,
+        )
+        exe_path.write_bytes(patched_exe)
+        for act in actions:
+            _log(on_log, f"      Mach-O ({exe_name}): {act}")
+
+        if on_progress:
+            on_progress("inject", 80, 100)
+
+        # Strip extensions if requested (AltStore / SideStore / free Apple ID friendly)
+        if strip_extensions:
+            for ext_folder in ("PlugIns", "Extensions", "Watch"):
+                p = app_dir / ext_folder
+                if p.exists():
+                    shutil.rmtree(p)
+                    _log(on_log, f"      Removed {ext_folder}/ (free-cert friendly)")
+
+        # Patch Info.plist
+        _log(on_log, "[4/5] Updating Info.plist...")
+        if display_name:
+            plist["CFBundleDisplayName"] = display_name
+            plist["CFBundleName"] = display_name
+        if bundle_id:
+            plist["CFBundleIdentifier"] = bundle_id
+        if display_version:
+            plist["MeowTokDisplayVersion"] = display_version
+        if update_name:
+            plist["MeowTokUpdateName"] = update_name
+
+        plist.setdefault("NSPhotoLibraryAddUsageDescription", "MeowTok saves videos and photos to your library.")
+        plist.setdefault("NSPhotoLibraryUsageDescription", "MeowTok accesses your photo library for custom icons and saving media.")
+        plist["UIFileSharingEnabled"] = True
+        plist["LSSupportsOpeningDocumentsInPlace"] = True
+
+        # Ensure meowtok:// URL scheme
+        url_types = plist.setdefault("CFBundleURLTypes", [])
+        if not any("meowtok" in (t.get("CFBundleURLSchemes") or []) for t in url_types if isinstance(t, dict)):
+            url_types.append({"CFBundleURLName": "meowtok", "CFBundleURLSchemes": ["meowtok"]})
+
+        # Remove old code signature directory so signers (SideStore/ESign/AltStore/TrollStore) re-sign cleanly
+        code_sig = app_dir / "_CodeSignature"
+        if code_sig.exists():
+            shutil.rmtree(code_sig)
+
+        plist_path.write_bytes(plistlib.dumps(plist, fmt=plistlib.FMT_BINARY))
+
+        _log(on_log, f"[5/5] Packing {output_ipa}...")
+        _pack_ipa(
+            str(ipa_stage),
+            output_ipa,
+            on_progress=(lambda done, tot: on_progress("pack", done, tot)) if on_progress else None,
+        )
+        out_size = os.path.getsize(output_ipa)
+        _log(on_log, f"Done! Output IPA: {output_ipa} ({out_size / (1024 * 1024):.1f} MB)")
+
+        return {
+            "output_ipa": os.path.abspath(output_ipa),
+            "size_bytes": out_size,
+            "bundle_id": plist.get("CFBundleIdentifier"),
+            "display_name": plist.get("CFBundleDisplayName"),
+            "tiktok_version": info.get("version"),
+            "dylib": dylib_name,
+            "actions": actions,
+        }
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="meowtok-patcher",
+        description="MeowTok Patcher by m3owmeres — inject MeowTok into any decrypted TikTok .ipa",
+    )
+    parser.add_argument("--ipa", help="Path to local decrypted TikTok .ipa")
+    parser.add_argument("--ipa-url", help="Direct URL to download decrypted TikTok .ipa")
+    parser.add_argument("--mod", help="Path to local meowtok-mod-*.zip or MeowTok.dylib")
+    parser.add_argument("--github", default=None, help=f"Download latest mod from GitHub repo (e.g. {DEFAULT_GITHUB_REPO})")
+    parser.add_argument("--output", "-o", default="MeowTok.ipa", help="Output patched .ipa path")
+    parser.add_argument("--name", default=DEFAULT_DISPLAY_NAME, help="App display name (default: MeowTok)")
+    parser.add_argument("--bundle-id", default=None, help="Override CFBundleIdentifier (default: keep TikTok's)")
+    parser.add_argument("--version", dest="display_version", default=None, help="Set MeowTokDisplayVersion in Info.plist")
+    parser.add_argument("--update-name", default=None, help="Set MeowTokUpdateName in Info.plist")
+    parser.add_argument("--icons", default=None, help="Optional folder with alternate app icon PNGs")
+    parser.add_argument("--keep-extensions", action="store_true", help="Keep PlugIns/Extensions/Watch (paid cert / TrollStore)")
+    parser.add_argument("--inspect", action="store_true", help="Only inspect the input IPA and exit")
+    args = parser.parse_args(argv)
+
+    tmp_downloads: List[str] = []
+    try:
+        ipa_path = args.ipa
+        if not ipa_path and args.ipa_url:
+            fd, ipa_path = tempfile.mkstemp(suffix=".ipa", prefix="tiktok_")
+            os.close(fd)
+            tmp_downloads.append(ipa_path)
+            download_file(args.ipa_url, ipa_path)
+
+        if not ipa_path:
+            parser.error("Provide --ipa <file.ipa> or --ipa-url <https://...>")
+
+        if args.inspect:
+            info = inspect_ipa(ipa_path)
+            print(json.dumps(info, indent=2, ensure_ascii=False))
+            return 0
+
+        mod_path = args.mod
+        if not mod_path:
+            repo = args.github or DEFAULT_GITHUB_REPO
+            print(f"Fetching latest MeowTok release from GitHub ({repo})...")
+            releases = fetch_github_releases(repo)
+            rel, asset = pick_mod_asset(releases)
+            suffix = ".dylib" if asset["name"].lower().endswith(".dylib") else ".zip"
+            fd, mod_path = tempfile.mkstemp(suffix=suffix, prefix="meowtok_mod_")
+            os.close(fd)
+            tmp_downloads.append(mod_path)
+            digest = asset.get("digest") or ""
+            sha = digest[7:] if digest.startswith("sha256:") else None
+            download_file(asset["browser_download_url"], mod_path, expected_sha256=sha)
+            if not args.display_version and rel.get("tag_name"):
+                args.display_version = rel["tag_name"].lstrip("v")
+
+        # Auto-detect repo's build/icons if --icons wasn't passed
+        icons_dir = args.icons
+        if not icons_dir:
+            repo_icons = Path(__file__).resolve().parent.parent / "build" / "icons"
+            if repo_icons.is_dir():
+                icons_dir = str(repo_icons)
+
+        patch_ipa(
+            ipa_path=ipa_path,
+            mod_path=mod_path,
+            output_ipa=args.output,
+            display_name=args.name,
+            bundle_id=args.bundle_id,
+            strip_extensions=not args.keep_extensions,
+            display_version=args.display_version,
+            update_name=args.update_name,
+            icons_dir=icons_dir,
+        )
+        return 0
+    finally:
+        for p in tmp_downloads:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

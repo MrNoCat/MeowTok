@@ -1,0 +1,222 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+import Foundation
+
+/// Where MeowTok builds are published: GitHub Releases for m3owmeres/MeowTok by default.
+/// Override via UserDefaults "source.feed" (full releases JSON URL) or "source.base".
+enum ReleaseSource {
+    static let defaultBase = "https://api.github.com/repos/m3owmeres/MeowTok"
+
+    static var base: String {
+        UserDefaults.standard.string(forKey: "source.base").flatMap { $0.hasPrefix("https://") ? $0 : nil } ?? defaultBase
+    }
+
+    static var slug: String { URL(string: base)?.host ?? base }
+
+    static var feedURL: URL {
+        if let custom = UserDefaults.standard.string(forKey: "source.feed"),
+           custom.hasPrefix("https://"),
+           let u = URL(string: custom) {
+            return u
+        }
+        if base.contains("api.github.com/") {
+            return URL(string: "\(base)/releases")!
+        }
+        return URL(string: "\(base)/releases.json")!
+    }
+
+    /// Static itms-services manifest. iOS only accepts a manifest over trusted HTTPS;
+    /// the IPA it points to is served by LocalServer on 127.0.0.1.
+    static func manifestURL(bundleID: String, title: String, version: String) -> URL {
+        var c = URLComponents(string: "\(base)/install/manifest.plist")!
+        c.queryItems = [URLQueryItem(name: "bundle", value: bundleID),
+                        URLQueryItem(name: "title", value: title),
+                        URLQueryItem(name: "version", value: version)]
+        return c.url!
+    }
+}
+
+struct GHAsset: Decodable, Hashable {
+    let id: Int
+    let name: String
+    let size: Int64
+    let browserDownloadUrl: URL
+    /// "sha256:<hex>", filled by GitHub for assets uploaded since mid-2025.
+    let digest: String?
+}
+
+struct GHRelease: Decodable, Identifiable, Hashable {
+    let id: Int
+    let tagName: String
+    let name: String?
+    let body: String?
+    let draft: Bool
+    let prerelease: Bool
+    let publishedAt: Date?
+    let htmlUrl: URL
+    let assets: [GHAsset]
+    let promoted: Bool?
+    let displayVersion: String?
+    let updateName: String?
+    let modVersion: String?
+    let modBuild: Int?
+    let notesI18n: [String: String]?
+
+    /// The mod package (dylib + ElleKit + resources) the patcher injects into the user's TikTok.
+    var modPackage: GHAsset? {
+        assets.first {
+            let n = $0.name.lowercased()
+            return (n.hasPrefix("meowtok-mod") || n.hasPrefix("meowtok")) && n.hasSuffix(".zip")
+        }
+    }
+
+    /// Optional TikTok IPA if hosted in the release (TikTok-<ver>.ipa).
+    var tiktokIPA: GHAsset? {
+        assets.first { $0.name.lowercased().hasPrefix("tiktok-") && $0.name.lowercased().hasSuffix(".ipa") }
+    }
+
+    /// A newer build of Meow Patcher, if the release carries one.
+    var patcherIPA: GHAsset? {
+        assets.first { $0.name.lowercased().hasPrefix("meowpatcher") && $0.name.lowercased().hasSuffix(".ipa") }
+    }
+
+    var version: String { tagName.hasPrefix("v") ? String(tagName.dropFirst()) : tagName }
+
+    var baseVersion: String { version.split(separator: "-").first.map(String.init) ?? version }
+
+    var title: String {
+        if let name, !name.isEmpty { return name }
+        return "MeowTok \(version)"
+    }
+
+    private func field(_ key: String) -> String? {
+        guard let body else { return nil }
+        for raw in body.split(whereSeparator: \.isNewline) {
+            let line = raw.replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespaces)
+            guard line.lowercased().hasPrefix(key.lowercased()) else { continue }
+            return line.dropFirst(key.count).trimmingCharacters(in: CharacterSet(charactersIn: ": ").union(.whitespaces))
+        }
+        return nil
+    }
+
+    func expectedSHA256(of asset: GHAsset) -> String? {
+        if let d = asset.digest, d.hasPrefix("sha256:") { return String(d.dropFirst(7)).lowercased() }
+        guard let hex = field("sha256 \(asset.name)")?.lowercased(), hex.count == 64, hex.allSatisfy(\.isHexDigit)
+        else { return nil }
+        return hex
+    }
+
+    var patcherVersion: String? { field("patcher") }
+    var tiktokVersion: String? { field("tiktok") }
+
+    var statusVersion: String { displayVersion.flatMap { $0.isEmpty ? nil : $0 } ?? baseVersion }
+
+    var localizedNotes: String {
+        let lang = L10n.language
+        guard lang != .ru, let t = notesI18n else { return notes }
+        let pick = t[lang.rawValue].flatMap { $0.isEmpty ? nil : $0 } ?? t["en"].flatMap { $0.isEmpty ? nil : $0 }
+        return pick?.trimmingCharacters(in: .whitespacesAndNewlines) ?? notes
+    }
+
+    var notes: String {
+        (body ?? "")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter {
+                let l = $0.lowercased().replacingOccurrences(of: "`", with: "").trimmingCharacters(in: .whitespaces)
+                return !(l.hasPrefix("sha256 ") || l.hasPrefix("patcher:") || l.hasPrefix("tiktok:"))
+            }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct VersionStatus: Decodable, Equatable {
+    struct Entry: Decodable, Equatable { let at: String?; let by: String? }
+    let revoked: [String: Entry]
+    let updated: String?
+
+    static let empty = VersionStatus(revoked: [:], updated: nil)
+
+    static func fetch() async throws -> VersionStatus {
+        guard !ReleaseSource.base.contains("api.github.com/") else { return .empty }
+        var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/versions/status.json")!)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 20
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return .empty }
+        return try JSONDecoder().decode(VersionStatus.self, from: data)
+    }
+}
+
+enum FeedError: LocalizedError {
+    case notFound, rateLimited(Date?), http(Int), offline(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notFound:
+            return T("Сервер обновлений %@ пока пуст или недоступен.", ReleaseSource.slug)
+        case .rateLimited(let reset):
+            if let reset {
+                return T("Сервер ограничил запросы. Попробуй после %@.",
+                         DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short))
+            }
+            return T("Сервер ограничил запросы. Попробуй через час.")
+        case .http(let code):
+            return T("Сервер обновлений ответил ошибкой %@.", String(code))
+        case .offline(let why):
+            return T("Нет связи с сервером обновлений: %@", why)
+        }
+    }
+}
+
+enum ReleaseFeed {
+    static func fetch() async throws -> [GHRelease] {
+        var req = URLRequest(url: ReleaseSource.feedURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("MeowPatcher/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw FeedError.offline(error.localizedDescription)
+        }
+        guard let http = resp as? HTTPURLResponse else { throw FeedError.http(-1) }
+        switch http.statusCode {
+        case 200: break
+        case 404: throw FeedError.notFound
+        case 403, 429:
+            let reset = http.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(TimeInterval.init)
+                .map { Date(timeIntervalSince1970: $0) }
+            throw FeedError.rateLimited(reset)
+        default: throw FeedError.http(http.statusCode)
+        }
+        return try decode(data)
+    }
+
+    static func decode(_ data: Data) throws -> [GHRelease] {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        dec.dateDecodingStrategy = .iso8601
+        return try dec.decode([GHRelease].self, from: data)
+            .filter { !$0.draft && $0.modPackage != nil }
+            .sorted { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }
+    }
+}
+
+enum VersionOrder {
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        let pa = a.split(whereSeparator: { $0 == "." || $0 == "-" })
+        let pb = b.split(whereSeparator: { $0 == "." || $0 == "-" })
+        for i in 0..<max(pa.count, pb.count) {
+            let x = i < pa.count ? String(pa[i]) : "0"
+            let y = i < pb.count ? String(pb[i]) : "0"
+            if let nx = Int(x), let ny = Int(y) {
+                if nx != ny { return nx > ny }
+            } else if x != y {
+                return x > y
+            }
+        }
+        return false
+    }
+}

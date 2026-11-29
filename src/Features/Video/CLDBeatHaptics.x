@@ -1,0 +1,204 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+//
+// «Вибрация в такт» (vibe.beat, 2.1.4, owner: «телефон вибрирует в бит звука видео»).
+// TikTok's player does not hand its audio to anyone, so the beats are found in the post's own sound file:
+//   1. the video on screen (AWEPlayInteractionAuthorElement -containerWillDisplay) → aweme.music.playURL (an m4a,
+//      usually a few hundred KB; the original sound of the video when it has one), downloaded once per sound
+//      (≤ 8 MB, cached in memory for the last 12 sounds);
+//   2. decoded with AVAssetReader to 8 kHz mono, energy per 32 ms frame, onsets = jumps of the log energy above a
+//      moving threshold, at least 0.22 s apart → a sorted list of beat times with a strength each;
+//   3. the play position comes from TikTok's own seek bar (AWEFeedPlayerBottomProgressBar value × the video's
+//      duration); each time it passes a beat the Taptic Engine taps, harder for stronger beats.
+// Off: nothing is downloaded or hooked into the timing.
+#import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <objc/runtime.h>
+#import "CLDSettings.h"
+#import "CLDLogger.h"
+
+static BOOL CLDBeatOn(void) { return [CLDSettings.shared boolForKey:@"vibe.beat"]; }
+
+@interface CLDBeatTrack : NSObject
+@property (nonatomic, copy) NSArray<NSNumber *> *times, *power;
+@end
+@implementation CLDBeatTrack @end
+
+static NSCache<NSString *, CLDBeatTrack *> *gTracks;
+static NSMutableSet<NSString *> *gLoading;
+static NSString *gCurrentKey;        // the sound of the video on screen
+static double gCurrentDuration = 0;  // its length, s
+static double gLastT = -1;
+static NSUInteger gNext = 0;
+static UIImpactFeedbackGenerator *gTap;
+
+static CLDBeatTrack *CLDAnalyse(NSURL *file) {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:file options:nil];
+    AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+    if (!track) return nil;
+    NSError *err = nil;
+    AVAssetReader *r = [AVAssetReader assetReaderWithAsset:asset error:&err];
+    if (!r) return nil;
+    NSDictionary *fmt = @{ AVFormatIDKey: @(kAudioFormatLinearPCM), AVSampleRateKey: @8000, AVNumberOfChannelsKey: @1,
+                           AVLinearPCMBitDepthKey: @16, AVLinearPCMIsFloatKey: @NO, AVLinearPCMIsBigEndianKey: @NO, AVLinearPCMIsNonInterleaved: @NO };
+    AVAssetReaderTrackOutput *out = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:fmt];
+    if (![r canAddOutput:out]) return nil;
+    [r addOutput:out];
+    if (![r startReading]) return nil;
+    const int frame = 256;                     // 32 ms at 8 kHz
+    NSMutableData *energy = [NSMutableData data];
+    double acc = 0; int cnt = 0;
+    CMSampleBufferRef sb;
+    while ((sb = [out copyNextSampleBuffer])) {
+        CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
+        size_t len = 0; char *ptr = NULL;
+        if (bb && CMBlockBufferGetDataPointer(bb, 0, NULL, &len, &ptr) == kCMBlockBufferNoErr) {
+            const int16_t *s = (const int16_t *)ptr;
+            for (size_t i = 0; i < len / 2; i++) {
+                double v = s[i] / 32768.0;
+                acc += v * v;
+                if (++cnt == frame) { float e = (float)log10(1e-6 + acc / frame); [energy appendBytes:&e length:sizeof e]; acc = 0; cnt = 0; }
+            }
+        }
+        CFRelease(sb);
+        if (energy.length / sizeof(float) > 8000 * 240 / frame) break;   // 4 min is plenty
+    }
+    NSUInteger n = energy.length / sizeof(float);
+    if (n < 16) return nil;
+    const float *e = energy.bytes;
+    NSMutableArray *times = [NSMutableArray array], *power = [NSMutableArray array];
+    double lastBeat = -1;
+    const int win = 24;   // ~0.8 s of context
+    for (NSUInteger i = 1; i < n; i++) {
+        double flux = MAX(0, e[i] - e[i - 1]);
+        double mean = 0, sq = 0; int k = 0;
+        for (NSInteger j = (NSInteger)i - win; j <= (NSInteger)i + win; j++) {
+            if (j < 1 || j >= (NSInteger)n) continue;
+            double f = MAX(0, e[j] - e[j - 1]); mean += f; sq += f * f; k++;
+        }
+        mean /= MAX(1, k);
+        double sd = sqrt(MAX(0, sq / MAX(1, k) - mean * mean));
+        double t = i * (double)frame / 8000.0;
+        if (flux > mean + 1.4 * sd && flux > 0.12 && t - lastBeat >= 0.22) {
+            [times addObject:@(t)];
+            [power addObject:@(MIN(1.0, flux / (mean + 3 * sd + 1e-6)))];
+            lastBeat = t;
+        }
+    }
+    CLDBeatTrack *bt = [CLDBeatTrack new];
+    bt.times = times; bt.power = power;
+    return bt;
+}
+
+static void CLDBeatPrepare(id aweme) {
+    if (!CLDBeatOn() || !aweme) return;
+    id music = nil, video = nil;
+    @try { music = [aweme valueForKey:@"music"]; video = [aweme valueForKey:@"video"]; } @catch (__unused NSException *e) { return; }
+    NSString *url = nil;
+    @try {
+        for (id u in [[music valueForKey:@"playURL"] valueForKey:@"URLList"]) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) { url = u; break; }
+    } @catch (__unused NSException *e) {}
+    double dur = 0;
+    @try { dur = [[video valueForKey:@"duration"] doubleValue] / 1000.0; } @catch (__unused NSException *e) {}
+    NSString *key = url;
+    gCurrentKey = key;
+    gCurrentDuration = dur;
+    gLastT = -1; gNext = 0;
+    if (!url || [gTracks objectForKey:key] || [gLoading containsObject:key]) return;
+    if (!gTracks) { gTracks = [NSCache new]; gTracks.countLimit = 12; gLoading = [NSMutableSet set]; }
+    [gLoading addObject:key];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    [req setValue:@"com.ss.iphone.ugc.Ame/TikTok" forHTTPHeaderField:@"User-Agent"];
+    [[NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+        CLDBeatTrack *bt = nil;
+        long long size = resp.expectedContentLength;
+        if (loc && !err && (size < 0 || size < 8 * 1024 * 1024)) {
+            NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-beat-%lu.m4a", (unsigned long)key.hash]]];
+            [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+            if ([NSFileManager.defaultManager moveItemAtURL:loc toURL:tmp error:nil]) {
+                @try { bt = CLDAnalyse(tmp); } @catch (__unused NSException *e) {}
+                [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [gLoading removeObject:key];
+            if (bt) { [gTracks setObject:bt forKey:key]; static int n; if (n++ < 4) CLDLog(@"beat: %lu beats found", (unsigned long)bt.times.count); }
+        });
+    }] resume];
+}
+
+// Called with the play position (s) of the video on screen.
+static void CLDBeatTick(double t) {
+    if (!CLDBeatOn() || !gCurrentKey) return;
+    CLDBeatTrack *bt = [gTracks objectForKey:gCurrentKey];
+    if (!bt.times.count) return;
+    if (gLastT < 0 || t < gLastT || t - gLastT > 0.6) {   // first tick, loop or a seek: find our place again
+        gNext = 0;
+        while (gNext < bt.times.count && bt.times[gNext].doubleValue < t) gNext++;
+        gLastT = t;
+        return;
+    }
+    while (gNext < bt.times.count && bt.times[gNext].doubleValue <= t) {
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+            if (!gTap) gTap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+            [gTap impactOccurredWithIntensity:MAX(0.35, bt.power[gNext].doubleValue)];
+        }
+        gNext++;
+    }
+    gLastT = t;
+}
+
+static CFTimeInterval gLiveBeatAt;
+static void CLDBeatFromSlider(UISlider *s) {
+    if (!CLDBeatOn() || gCurrentDuration <= 0 || !s.window) return;
+    if (CACurrentMediaTime() - gLiveBeatAt < 4) return;   // the live sound is being felt (2.1.6)
+    float span = s.maximumValue - s.minimumValue;
+    if (span <= 0) return;
+    CLDBeatTick((s.value - s.minimumValue) / span * gCurrentDuration);
+}
+
+%hook AWEPlayInteractionAuthorElement
+- (void)containerWillDisplay {
+    %orig;
+    @try { if (CLDBeatOn()) CLDBeatPrepare([[(id)self valueForKey:@"viewModel"] valueForKey:@"model"]); } @catch (__unused NSException *e) {}
+}
+%end
+
+%hook AWEFeedPlayerBottomProgressBar
+- (void)setValue:(float)value {
+    %orig;
+    CLDBeatFromSlider((UISlider *)self);
+}
+- (void)setValue:(float)value animated:(BOOL)animated {
+    %orig;
+    CLDBeatFromSlider((UISlider *)self);
+}
+%end
+
+// 2.1.6: the taps come from the sound that is playing (CLDSponsorAudio.m: CLDBeatAudioRun). The file analysis above
+// stays only as a fallback for a player whose output the mod cannot hear (no beat for 4 s while a video plays).
+void CLDBeatAudioRun(BOOL on, void (^onBeat)(double power));
+static void CLDBeatLiveSync(void) {
+    CLDBeatAudioRun(CLDBeatOn(), ^(double power) {
+        gLiveBeatAt = CACurrentMediaTime();
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+        if (!gTap) { gTap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]; [gTap prepare]; }
+        [gTap impactOccurredWithIntensity:power];
+        [gTap prepare];
+    });
+}
+
+BOOL CLDModDisabled(void);
+%ctor {
+    if (CLDModDisabled()) return;
+    %init;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static BOOL was;
+        was = CLDBeatOn();
+        if (was) CLDBeatLiveSync();
+        [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            BOOL on = CLDBeatOn();
+            if (on != was) { was = on; CLDBeatLiveSync(); }
+        }];
+    });
+}

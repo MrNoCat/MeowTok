@@ -1,0 +1,10 @@
+[Unit]
+Description=SkyTok: publish promoted releases to git (fallback, every 15 min)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=skytok-gitpublish.service
+
+[Install]
+WantedBy=timers.target

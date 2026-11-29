@@ -1,0 +1,9 @@
+[Unit]
+Description=SkyTok: publish promoted releases to git.skytok.site
+After=forgejo.service skytok.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/skytok/server/vps/git-publish.py
+StandardOutput=append:/var/lib/skytok/logs/git-publish.log
+StandardError=append:/var/lib/skytok/logs/git-publish.log

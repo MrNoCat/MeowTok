@@ -1,0 +1,17 @@
+.theos/
+*.o
+*.dylib
+*.ipa
+*.deb
+*.zip
+*.p12
+*.mobileprovision
+*.log
+packages/
+patcher/release/out/
+patcher/release/repo/
+patcher/release/server-archive-*/
+node_modules/
+.DS_Store
+# secrets live only on the server
+*.env

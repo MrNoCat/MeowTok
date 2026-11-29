@@ -1,0 +1,967 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+#import "CLDSafeKV.h"
+#import "CLDRegistry.h"
+#import "CLDLoc.h"
+#import "CLDTheme.h"
+NSDictionary *CLDSocialMe(NSString *uid);
+NSDictionary *CLDSocialRec(NSString *uid);
+BOOL CLDSocialKnows(NSString *uid);
+NSString *CLDSocialImageURL(NSString *path);
+void CLDSocialRefresh(void);
+#import "CLDLoc.h"
+#import "CLDSettings.h"
+#import "CLDLogger.h"
+#import <objc/message.h>
+
+NSString * const CLDOwnerUsername = @"m3owmeres";
+// Default server: the Cloudflare Worker from server/badges-worker (GET = list, PUT with Bearer token = publish).
+// Empty → local only until a URL is set in the admin panel («Сервер значков»).
+NSString * const CLDBadgesFeedURL = @"https://github.com/m3owmeres/MeowTok/badges.json";   // 0.91: own server (was meowtok-badges…workers.dev)
+static NSString * const kServerURL = @"badges.serverURL";
+
+static NSString * const kSuite     = @"com.claudetok.ios.settings";   // kept: existing installs' data
+static NSString * const kUIDMap    = @"badges.byUID";        // uid -> entry (see header)
+static NSString * const kOldMap    = @"badges.byUsername";   // pre-uid format, dropped on load
+static NSString * const kSharedMap = @"badges.shared";       // last downloaded CLDBadgesFeedURL (uid entries)
+static NSString * const kSharedOwner = @"badges.sharedOwner"; // "_owner" of that file
+static NSString * const kOwnerUID  = @"badges.ownerUID";     // the owner's uid, once seen logged in
+static NSString * const kToken     = @"badges.ghToken";      // server write token (granting device only)
+static NSString * const kHidden    = @"badges.hidden";       // [bid] the current user hides on themself
+static NSString * const kGradPick  = @"badges.gradPick";     // bid whose gradient the current user shows
+static NSString * const kGradPickAt = @"badges.gradPickAt";  // when it was picked (a newer grant wins)
+static NSString * const kGradOn    = @"badges.gradOn";       // NO → no nick gradient at all
+static NSString * const kNames     = @"badges.displayNames"; // display name -> uid (styled users)
+static NSString * const kLocalFormat = @"badges.localFormat"; // 2: kUIDMap holds only unpublished edits
+static NSString * const kDeleted   = @"_deleted";            // local tombstone: the uid was removed here
+
+@implementation CLDBadgeDef @end
+@implementation CLDUserStyle @end
+
+@implementation CLDRegistry {
+    NSUserDefaults *_db;
+    NSDictionary<NSString *, CLDBadgeDef *> *_catalog;
+    NSString *_publishStatus;
+    BOOL _publishQueued;
+    NSMutableDictionary<NSString *, NSString *> *_names;
+    NSSet<NSString *> *_styledUIDs;   // uids in the downloaded list; read from any thread
+    NSData *_lastFeed;                // last downloaded list: an unchanged one is not re-applied
+    NSUInteger _localGen;             // bumped on every local edit (a publish clears only what it sent)
+    dispatch_source_t _poll;
+}
+
++ (instancetype)shared {
+    static CLDRegistry *s; static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [CLDRegistry new]; });
+    return s;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _db = [[NSUserDefaults alloc] initWithSuiteName:kSuite] ?: NSUserDefaults.standardUserDefaults;
+        _catalog = [self buildCatalog];
+        if ([_db objectForKey:kOldMap]) [_db removeObjectForKey:kOldMap];
+        // Up to 0.13 every grant stored a full copy of the whole list here, and that copy
+        // hid every later change from the server for good (a developer badge granted or taken
+        // by the owner never reached the developer's phone, his admin panel vanished).
+        // Published edits are on the server: the old copy goes.
+        if ([_db integerForKey:kLocalFormat] < 2) {
+            [_db removeObjectForKey:kUIDMap];
+            [_db setInteger:2 forKey:kLocalFormat];
+        }
+        id n = [_db dictionaryForKey:kNames];
+        _names = [n isKindOfClass:NSDictionary.class] ? [n mutableCopy] : [NSMutableDictionary dictionary];
+        _styledUIDs = [NSSet setWithArray:[_db dictionaryForKey:kSharedMap].allKeys ?: @[]];
+        [self refreshShared];
+        // Real time: a new grant shows up within ~30 s. Only while the app is in front (the
+        // timer does not fire in the background); unchanged data costs one small GET.
+        _poll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(_poll, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), 30 * NSEC_PER_SEC, 3 * NSEC_PER_SEC);
+        __weak typeof(self) ws = self;
+        dispatch_source_set_event_handler(_poll, ^{
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [ws refreshShared];
+        });
+        dispatch_resume(_poll);
+    }
+    return self;
+}
+
+- (NSDictionary<NSString *, CLDBadgeDef *> *)buildCatalog {
+    CLDBadgeDef *(^mk)(NSString *, NSString *, NSString *, NSString *, uint32_t, uint32_t) =
+    ^CLDBadgeDef *(NSString *bid, NSString *title, NSString *desc, NSString *sym, uint32_t c1, uint32_t c2) {
+        CLDBadgeDef *d = [CLDBadgeDef new];
+        d.bid = bid; d.title = title; d.desc = desc; d.symbol = sym; d.c1 = c1; d.c2 = c2;
+        return d;
+    };
+    NSString *bug = @"cld:net";   // 2.1.45 (owner): a butterfly net, drawn (CLDBadgeView.m)
+    NSString *cake = [UIImage systemImageNamed:@"birthday.cake.fill"] ? @"birthday.cake.fill" : @"gift.fill";
+    return @{
+        @"owner"     : mk(@"owner",     @"Owner",      CLDL(@"Создатель meowtok."),                          @"crown.fill",  0xFFD65A, 0xF0932B),
+        @"developer" : mk(@"developer", @"Developer",  CLDL(@"Разработчик meowtok. Может выдавать бейджи."), @"chevron.left.forwardslash.chevron.right", 0x34D399, 0x0EA5E9),
+        @"supporter" : mk(@"supporter", @"Supporter",  CLDL(@"Поддерживает проект."),                       @"heart.fill",  0xFF7EB3, 0xC084FC),
+        @"old"       : mk(@"old",       CLDL(@"Олд"),        CLDL(@"С нами с самых первых версий."),              @"hourglass",   0x60A5FA, 0x6366F1),
+        @"bughunter" : mk(@"bughunter", @"Bug Hunter", CLDL(@"Нашёл и прислал баг."),                       bug,            0xFB923C, 0xEF4444),
+        // 0.69 (owner): «Тестер» — the owner's flask icon (built in), pink → cyan like the picture.
+        @"tester"    : mk(@"tester",    CLDL(@"Тестер"), CLDL(@"Один из первых тестеров meowtok: присылает много багов и помогает разработке."), @"cld:tester", 0xF29AF7, 0x1BC8FA),
+        // 0.84 (owner): «Менеджер» — следит за ТГК и модерирует чат (a shield with a check: the
+        // moderator); «Помощь в разработке» — the owner's design: a gear with a four-point star inside,
+        // pale lavender on deep violet; «Фишка-дел» — given for an idea that made it into MeowTok.
+        @"manager"   : mk(@"manager",   CLDL(@"Менеджер"), CLDL(@"Следит за телеграм-каналом и модерирует чат MeowTok."), @"checkmark.shield.fill", 0x5EEAD4, 0x3B82F6),
+        @"helper"    : mk(@"helper",    CLDL(@"Помощь в разработке"), CLDL(@"Помог в разработке мода."), @"cld:helper", 0xD6DEFF, 0x7C83E8),
+        @"idea"      : mk(@"idea",      CLDL(@"Фишка-дел"), CLDL(@"Выдаётся за идею фишки, которая была реализована в MeowTok."), @"lightbulb.fill", 0xFDE68A, 0xF59E0B),
+        // 0.101 (owner): «Друг» — друг создателя MeowTok; «Сладость» — любимчик небесного. Only the owner gives them.
+        @"friend"    : mk(@"friend",    CLDL(@"Друг"), CLDL(@"Друг создателя MeowTok."), @"person.2.fill", 0x86EFAC, 0x22C55E),
+        @"sweet"     : mk(@"sweet",     CLDL(@"Сладость"), CLDL(@"Любимчик небесного."), cake, 0xFBCFE8, 0xF472B6),
+        // 2.1.4 (owner: «новый бейдж «Жырный MeowTokер» — шуточный, выдаю вручную кому захочу»). Only the owner gives it.
+        @"zhyrny"    : mk(@"zhyrny",    CLDL(@"Жырный MeowTokер"), CLDL(@"Шуточный бейдж от небесного. Самый жырный MeowTok-ер."), @"fork.knife.circle.fill", 0xFFD166, 0xF97316),
+        // 2.1.7 (owner: «добавь бейдж «Медийка»: реклама, видео про мод»). Any admin gives it, the bot too.
+        @"media"     : mk(@"media",     CLDL(@"Медийка"), CLDL(@"Рассказывает о MeowTok: реклама, видео и посты про мод."), @"megaphone.fill", 0xFF6A88, 0xFFB45E),
+    };
+}
+
+- (CLDBadgeDef *)badgeForID:(NSString *)bid { return bid ? _catalog[bid] : nil; }
+// 2.1.4 (owner: «убери бейдж тестера»): «tester» is no longer shown anywhere (old grants stay in the data, unseen).
+- (NSArray<NSString *> *)catalogIDs { return @[@"owner", @"developer", @"supporter", @"old", @"bughunter", @"manager", @"helper", @"idea", @"media", @"friend", @"sweet", @"zhyrny"]; }
+- (BOOL)isCustomID:(NSString *)bid { return [bid hasPrefix:@"c"] && !_catalog[bid]; }
+- (BOOL)isPrivileged:(NSString *)bid {
+    return [bid isEqualToString:@"owner"] || [bid isEqualToString:@"developer"] || [bid isEqualToString:@"friend"] ||
+           [bid isEqualToString:@"sweet"] || [bid isEqualToString:@"zhyrny"] || [self isCustomID:bid];
+}
+
+// Ids renamed in 0.3.
+static NSString *CLDMigrateID(NSString *bid) {
+    if ([bid isEqualToString:@"beta"]) return @"developer";
+    if ([bid isEqualToString:@"early"]) return @"old";
+    return bid;
+}
+
+#pragma mark - identity
+
++ (NSString *)normalizeUsername:(NSString *)raw {
+    if (![raw isKindOfClass:NSString.class]) return nil;
+    NSString *u = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    while ([u hasPrefix:@"@"]) u = [u substringFromIndex:1];
+    u = u.lowercaseString;
+    return u.length ? u : nil;
+}
+
++ (NSString *)normalizeUID:(NSString *)raw {
+    if ([raw isKindOfClass:NSNumber.class]) raw = [(NSNumber *)raw stringValue];
+    if (![raw isKindOfClass:NSString.class]) return nil;
+    NSString *d = [[raw componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet]
+                   componentsJoinedByString:@""];
+    return d.length ? d : nil;
+}
+
+static id CLDKVC(id o, NSString *k) {
+    if (!o) return nil;
+    return CLDSafeKV(o, k);
+}
+
+- (NSString *)usernameFromUser:(id)user {
+    // 47.5.0 keeps the @handle in AWEUserModel.customID (there is no uniqueId ivar);
+    // the others cover IM/contact models.
+    for (NSString *k in @[@"customID", @"uniqueIDForShow", @"uniqueId", @"uniqueID", @"unique_id"]) {
+        NSString *u = [CLDRegistry normalizeUsername:CLDKVC(user, k)];
+        if (u) return u;
+    }
+    return nil;
+}
+
+- (NSString *)uidFromUser:(id)user {
+    for (NSString *k in @[@"userID", @"uid", @"userId"]) {
+        NSString *u = [CLDRegistry normalizeUID:CLDKVC(user, k)];
+        if (u) return u;
+    }
+    return nil;
+}
+
+- (id)currentUserModel {
+    id cur = nil;
+    @try {
+        Class cls = objc_getClass("AWEUser");
+        SEL sel = sel_registerName("currentUser");
+        if (cls && [cls respondsToSelector:sel]) cur = ((id (*)(Class, SEL))objc_msgSend)(cls, sel);
+        if (!cur) {
+            // Fallback: -[[AWEUserService sharedService] currentLoginUser]
+            Class svc = objc_getClass("AWEUserService");
+            SEL shared = sel_registerName("sharedService"), login = sel_registerName("currentLoginUser");
+            id s = (svc && [svc respondsToSelector:shared]) ? ((id (*)(Class, SEL))objc_msgSend)(svc, shared) : nil;
+            if ([s respondsToSelector:login]) cur = ((id (*)(id, SEL))objc_msgSend)(s, login);
+        }
+    } @catch (__unused NSException *e) { cur = nil; }
+    return cur;
+}
+
+- (NSString *)currentUsername { return [self usernameFromUser:[self currentUserModel]]; }
+- (NSString *)currentUID      { return [self uidFromUser:[self currentUserModel]]; }
+
+- (BOOL)isOwnerCurrent {
+    id me = [self currentUserModel];
+    if (![[self usernameFromUser:me] isEqualToString:CLDOwnerUsername]) return NO;
+    NSString *uid = [self uidFromUser:me];
+    if (uid && ![[_db stringForKey:kOwnerUID] isEqualToString:uid]) [_db setObject:uid forKey:kOwnerUID];
+    return YES;
+}
+
+- (BOOL)isDeveloperCurrent {
+    NSString *me = [self currentUID];
+    return me && [[self badgesForUID:me] containsObject:@"developer"];
+}
+
+- (BOOL)canGrant:(NSString *)bid {
+    if ([self isOwnerCurrent]) return YES;
+    return [self isDeveloperCurrent] && ![self isPrivileged:bid];
+}
+
+- (BOOL)canCreateCustom { return [self isOwnerCurrent]; }
+
+#pragma mark - maps
+
+static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class] ? m : @{}; }
+
+- (NSDictionary *)localMap  { return CLDDict([_db objectForKey:kUIDMap]); }
+- (NSDictionary *)sharedMap { return CLDDict([_db objectForKey:kSharedMap]); }
+
+// The owner's uid as everyone sees it: this device's own record, else the file's "_owner".
+- (NSString *)ownerUID {
+    NSString *o = [_db stringForKey:kOwnerUID];
+    if (o.length) return o;
+    o = [_db stringForKey:kSharedOwner];
+    return o.length ? o : nil;
+}
+
+// What a granting device edits and publishes: the shared list with this device's
+// unpublished edits on top (only the uids edited here; removals are tombstones).
+- (NSDictionary *)mergedMap {
+    NSMutableDictionary *m = [self.sharedMap mutableCopy];
+    [self.localMap enumerateKeysAndObjectsUsingBlock:^(id uid, id e, __unused BOOL *stop) {
+        if ([CLDDict(e)[kDeleted] boolValue]) [m removeObjectForKey:uid]; else m[uid] = e;
+    }];
+    return m;
+}
+
+- (BOOL)isOwnerUID:(NSString *)uid {
+    NSString *o = [self ownerUID];
+    return uid && o && [uid isEqualToString:o];
+}
+
+// Local entry, else the shared one, else the built-in owner default.
+- (NSDictionary *)entryForUID:(NSString *)uid handle:(NSString *)handle {
+    uid = [CLDRegistry normalizeUID:uid];
+    id e = uid ? (self.localMap[uid] ?: self.sharedMap[uid]) : nil;
+    if ([e isKindOfClass:NSDictionary.class] && ![e[kDeleted] boolValue]) return e;
+    if ([self isOwnerUID:uid] || [handle isEqualToString:CLDOwnerUsername])
+        return @{ @"badges": @[@"owner"], @"name": CLDOwnerUsername };
+    return nil;
+}
+
+// Badge ids of an entry: migrated, de-duplicated, and validated — a privileged badge
+// counts only when the owner granted it (legacy entries without "grants" predate
+// developers, so everything in them came from the owner).
+- (NSArray<NSString *> *)validIDsIn:(NSDictionary *)e uid:(NSString *)uid {
+    id raw = e[@"badges"];
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSDictionary *grants = CLDDict(e[@"grants"]);
+    BOOL legacy = ![e[@"grants"] isKindOfClass:NSDictionary.class];
+    NSString *owner = [self ownerUID];
+    NSMutableOrderedSet *ids = [NSMutableOrderedSet orderedSet];
+    for (id b in raw) if ([b isKindOfClass:NSString.class]) [ids addObject:CLDMigrateID(b)];
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableArray *custom = [NSMutableArray array];
+    for (NSString *bid in ids) {
+        BOOL known = (_catalog[bid] && ![bid isEqualToString:@"tester"]) || ([self isCustomID:bid] && [CLDDict(e[@"custom"])[bid] isKindOfClass:NSDictionary.class]);
+        if (!known) continue;
+        if ([self isPrivileged:bid] && !legacy) {
+            NSString *by = [CLDRegistry normalizeUID:CLDDict(grants[bid])[@"by"]];
+            BOOL ownerSelf = [bid isEqualToString:@"owner"] && [self isOwnerUID:uid];
+            if (!ownerSelf && !(by && owner && [by isEqualToString:owner])) continue;
+        }
+        [([self isCustomID:bid] ? custom : out) addObject:bid];
+    }
+    NSMutableArray *sorted = [NSMutableArray array];
+    for (NSString *bid in self.catalogIDs) if ([out containsObject:bid]) [sorted addObject:bid];
+    [sorted addObjectsFromArray:custom];
+    return sorted;
+}
+
+- (CLDBadgeDef *)defFor:(NSString *)bid entry:(NSDictionary *)e {
+    CLDBadgeDef *base = _catalog[bid];
+    CLDBadgeDef *d = [CLDBadgeDef new];
+    if (base) {
+        d.bid = bid; d.title = base.title; d.desc = base.desc; d.symbol = base.symbol; d.c1 = base.c1; d.c2 = base.c2;
+    } else {
+        NSDictionary *c = CLDDict(CLDDict(e[@"custom"])[bid]);
+        d.bid = bid; d.custom = YES; d.symbol = @"cld:custom"; d.c1 = 0xA78BFA; d.c2 = 0xF472B6;   // 0.84: a «your own» mark
+        d.title = [c[@"title"] isKindOfClass:NSString.class] ? c[@"title"] : CLDL(@"Бейдж");
+        d.desc = [c[@"desc"] isKindOfClass:NSString.class] ? c[@"desc"] : @"";
+        if ([c[@"img"] isKindOfClass:NSString.class] && [c[@"img"] hasPrefix:@"https://"]) d.imageURL = c[@"img"];
+    }
+    NSDictionary *g = CLDDict(CLDDict(e[@"grants"])[bid]);
+    // 0.84: «Фишка-дел» names its feature (the note written when it was granted).
+    NSString *note = [g[@"note"] isKindOfClass:NSString.class] ? g[@"note"] : nil;
+    if ([bid isEqualToString:@"idea"] && note.length)
+        d.desc = [NSString stringWithFormat:CLDL(@"Выдаётся за идею фишки «%@», которая была реализована в MeowTok."), note];
+    NSString *byName = [g[@"byName"] isKindOfClass:NSString.class] ? g[@"byName"] : nil;
+    if (!byName.length && [self isOwnerUID:[CLDRegistry normalizeUID:g[@"by"]]]) byName = CLDOwnerUsername;
+    if (!byName.length && ![e[@"grants"] isKindOfClass:NSDictionary.class]) byName = CLDOwnerUsername;   // legacy
+    d.grantedBy = byName;
+    double at = [g[@"at"] respondsToSelector:@selector(doubleValue)] ? [g[@"at"] doubleValue] : 0;
+    d.grantedAt = at > 0 ? [NSDate dateWithTimeIntervalSince1970:at] : nil;
+    return d;
+}
+
+- (NSArray<CLDBadgeDef *> *)badgeDefsForUID:(NSString *)uid {
+    NSDictionary *e = [self entryForUID:uid handle:[self isOwnerUID:uid] ? CLDOwnerUsername : nil];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *bid in [self validIDsIn:e uid:[CLDRegistry normalizeUID:uid]]) [out addObject:[self defFor:bid entry:e]];
+    return out;
+}
+
+// 2.1.4 (owner: «рамки выдаются только через Telegram-бота и админ-панель»): the frame an account was given —
+// the entry's "frame" in badges.json ("rays" for now); nil = none. "frameAt" / "frameBy" say when / who.
+// 2.1.17 (owner: «убери возможность отдельно выдавать рамку «Ангельское свечение», она идёт в комплект бейджу
+// Саппортера»): the frame is the Supporter badge's — an account wears it exactly when it has that badge.
+- (NSString *)frameIDForUID:(NSString *)uid {
+    if (!uid.length) return nil;
+    return [[self badgesForUID:uid] containsObject:@"supporter"] ? @"rays" : nil;
+}
+- (BOOL)anyFrames {
+    for (NSDictionary *m in @[self.sharedMap ?: @{}, self.localMap ?: @{}])
+        for (id e in m.allValues) {
+            id b = [e isKindOfClass:NSDictionary.class] ? e[@"badges"] : nil;
+            if ([b isKindOfClass:NSArray.class] && [b containsObject:@"supporter"]) return YES;
+        }
+    return NO;
+}
+- (NSDictionary *)frameInfoForUID:(NSString *)uid {
+    NSDictionary *e = [self entryForUID:uid handle:nil];
+    if (![self frameIDForUID:uid]) return nil;
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithObject:@"rays" forKey:@"frame"];
+    if ([e[@"frameAt"] respondsToSelector:@selector(doubleValue)]) o[@"at"] = e[@"frameAt"];
+    if ([e[@"frameBy"] isKindOfClass:NSString.class]) o[@"by"] = e[@"frameBy"];
+    return o;
+}
+
+- (NSArray<NSString *> *)badgesForUID:(NSString *)uid {
+    NSDictionary *e = [self entryForUID:uid handle:[self isOwnerUID:uid] ? CLDOwnerUsername : nil];
+    return [self validIDsIn:e uid:[CLDRegistry normalizeUID:uid]];
+}
+
+- (NSString *)nameForUID:(NSString *)uid {
+    // 0.84 (owner: «после смены юзера бейджи остаются, и в админ-панели он тоже меняется»): grants are
+    // by uid; the handle shown is the one the user's own MeowTok last published (me.json «name»).
+    NSString *fresh = CLDSocialMe([CLDRegistry normalizeUID:uid])[@"name"];
+    if ([fresh isKindOfClass:NSString.class] && fresh.length) return fresh;
+    NSString *n = [self entryForUID:uid handle:nil][@"name"];
+    return [n isKindOfClass:NSString.class] && n.length ? n : nil;
+}
+
+- (NSString *)nickForUID:(NSString *)uid {
+    NSString *n = [self entryForUID:uid handle:nil][@"nick"];
+    return [n isKindOfClass:NSString.class] && n.length ? n : nil;
+}
+
+// 0.84: a @handle → uid, from every handle known here (the server's fresh names first, then
+// the badge list, then people seen in the app). nil when nobody with MeowTok uses it.
+- (NSString *)uidForUsername:(NSString *)raw {
+    NSString *want = [CLDRegistry normalizeUsername:raw];
+    if (!want) return nil;
+    id meAll = [CLDSettings.shared objectForKey:@"social.meCache"];
+    if ([meAll isKindOfClass:NSDictionary.class])
+        for (NSString *u in (NSDictionary *)meAll) {
+            id e = ((NSDictionary *)meAll)[u];
+            if ([e isKindOfClass:NSDictionary.class] && [[e[@"name"] description].lowercaseString isEqualToString:want]) return u;
+        }
+    NSDictionary *m = self.mergedMap;
+    for (NSString *u in m) if ([[CLDDict(m[u])[@"name"] description].lowercaseString isEqualToString:want]) return u;
+    NSDictionary *seen = self.lastViewed;
+    if ([[seen[@"name"] description].lowercaseString isEqualToString:want]) return seen[@"uid"];
+    return nil;
+}
+
+- (NSDate *)lastGrantForUID:(NSString *)uid {
+    double t = 0;
+    for (id g in CLDDict([self entryForUID:uid handle:nil][@"grants"]).allValues) t = MAX(t, [CLDDict(g)[@"at"] doubleValue]);
+    return t > 0 ? [NSDate dateWithTimeIntervalSince1970:t] : nil;
+}
+
+- (NSString *)granterSummaryForUID:(NSString *)uid {
+    CLDBadgeDef *last = nil;
+    for (CLDBadgeDef *d in [self badgeDefsForUID:uid])
+        if (d.grantedBy && (!last || [d.grantedAt compare:last.grantedAt ?: NSDate.distantPast] == NSOrderedDescending)) last = d;
+    return last ? [CLDL(@"выдал @") stringByAppendingString:last.grantedBy] : nil;
+}
+
+- (NSArray<NSString *> *)allUIDs {
+    NSDictionary *m = self.mergedMap;
+    // Newest grant first, so the latest people are on the first page.
+    return [m.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        double ta = 0, tb = 0;
+        for (NSDictionary *g in CLDDict(CLDDict(m[a])[@"grants"]).allValues) ta = MAX(ta, [CLDDict(g)[@"at"] doubleValue]);
+        for (NSDictionary *g in CLDDict(CLDDict(m[b])[@"grants"]).allValues) tb = MAX(tb, [CLDDict(g)[@"at"] doubleValue]);
+        if (ta != tb) return ta > tb ? NSOrderedAscending : NSOrderedDescending;
+        return [a compare:b];
+    }];
+}
+
+// `m` is the whole edited list; only what differs from the server's is kept here (as
+// unpublished edits), so the rest keeps following the server.
+- (void)storeLocal:(NSDictionary *)m {
+    NSDictionary *shared = self.sharedMap;
+    NSMutableDictionary *local = [NSMutableDictionary dictionary];
+    [m enumerateKeysAndObjectsUsingBlock:^(id uid, id e, __unused BOOL *stop) {
+        if (![e isEqual:shared[uid]]) local[uid] = e;
+    }];
+    for (id uid in shared) if (!m[uid]) local[uid] = @{ kDeleted: @YES };
+    // Through CLDSettings so badge views get CLDSettingsDidChangeNotification and redraw.
+    [CLDSettings.shared setObject:local forKey:kUIDMap];
+    _localGen++;
+}
+
+- (void)saveMap:(NSDictionary *)m {
+    [self storeLocal:m];
+    [self schedulePublish];
+}
+
+- (NSMutableDictionary *)editableEntry:(NSString *)uid in:(NSDictionary *)m name:(NSString *)name nick:(NSString *)nick {
+    NSMutableDictionary *e = [CLDDict(m[uid]) mutableCopy];
+    if (![e[@"grants"] isKindOfClass:NSDictionary.class]) {
+        // First edit of a legacy entry: its badges were the owner's grants.
+        NSMutableDictionary *g = [NSMutableDictionary dictionary];
+        NSString *owner = [self ownerUID];
+        for (id b in CLDDict(e)[@"badges"] ?: @[]) if ([b isKindOfClass:NSString.class] && owner)
+            g[CLDMigrateID(b)] = @{ @"by": owner, @"byName": CLDOwnerUsername, @"at": @0 };
+        e[@"grants"] = g;
+    }
+    NSMutableArray *ids = [NSMutableArray array];
+    for (id b in [e[@"badges"] isKindOfClass:NSArray.class] ? e[@"badges"] : @[])
+        if ([b isKindOfClass:NSString.class] && ![ids containsObject:CLDMigrateID(b)]) [ids addObject:CLDMigrateID(b)];
+    e[@"badges"] = ids;
+    [e removeObjectForKey:@"nicks"]; [e removeObjectForKey:@"nick2"];   // colours now come from badges
+    NSString *n = [CLDRegistry normalizeUsername:name] ?: [self nameForUID:uid];
+    if (n) e[@"name"] = n;
+    if ([nick isKindOfClass:NSString.class] && nick.length) e[@"nick"] = nick;
+    return e;
+}
+
+- (BOOL)setBadge:(NSString *)bid granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name nick:(NSString *)nick {
+    return [self setBadge:bid granted:on forUID:uid name:name nick:nick note:nil];
+}
+
+- (BOOL)setBadge:(NSString *)bid granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name nick:(NSString *)nick note:(NSString *)note {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid || !bid || ![self canGrant:bid]) { CLDLog(@"registry: grant of %@ refused", bid); return NO; }
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSMutableDictionary *e = [self editableEntry:uid in:m name:name nick:nick];
+    NSMutableArray *ids = e[@"badges"];
+    NSMutableDictionary *grants = [CLDDict(e[@"grants"]) mutableCopy];
+    if (on && ![ids containsObject:bid]) {
+        [ids addObject:bid];
+        NSMutableDictionary *g = [@{ @"by": [self currentUID] ?: @"", @"byName": [self currentUsername] ?: @"",
+                                     @"at": @((long long)NSDate.date.timeIntervalSince1970) } mutableCopy];
+        if (note.length) g[@"note"] = [note substringToIndex:MIN(note.length, (NSUInteger)60)];
+        grants[bid] = g;
+    } else if (!on) {
+        [ids removeObject:bid];
+        [grants removeObjectForKey:bid];
+        if ([self isCustomID:bid]) { NSMutableDictionary *c = [CLDDict(e[@"custom"]) mutableCopy]; [c removeObjectForKey:bid]; e[@"custom"] = c; }
+    }
+    e[@"grants"] = grants;
+    m[uid] = e;
+    [self saveMap:m];
+    CLDLog(@"registry: uid %@ %@ %@ by @%@", uid, on ? @"+" : @"-", bid, [self currentUsername]);
+    return YES;
+}
+
+// 2.1.4: give / take the avatar frame (admins who may create custom badges — the owner and developers).
+- (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid || ![self canCreateCustom]) { CLDLog(@"registry: frame change refused"); return NO; }
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSMutableDictionary *e = [self editableEntry:uid in:m name:name nick:nil];
+    if (frameID.length) {
+        e[@"frame"] = frameID;
+        e[@"frameAt"] = @((long long)NSDate.date.timeIntervalSince1970);
+        e[@"frameBy"] = [self currentUsername] ?: @"";
+    } else {
+        [e removeObjectsForKeys:@[@"frame", @"frameAt", @"frameBy"]];
+    }
+    m[uid] = e;
+    [self saveMap:m];
+    CLDLog(@"registry: uid %@ frame %@", uid, frameID ?: @"-");
+    return YES;
+}
+
+- (NSString *)createCustomBadgeTitled:(NSString *)title desc:(NSString *)desc forUID:(NSString *)uid
+                                 name:(NSString *)name nick:(NSString *)nick {
+    uid = [CLDRegistry normalizeUID:uid];
+    title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!uid || !title.length || ![self canCreateCustom]) return nil;
+    NSString *cid = [NSString stringWithFormat:@"c%lld", (long long)(NSDate.date.timeIntervalSince1970 * 1000)];
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSMutableDictionary *e = [self editableEntry:uid in:m name:name nick:nick];
+    NSMutableDictionary *c = [CLDDict(e[@"custom"]) mutableCopy];
+    c[cid] = @{ @"title": [title substringToIndex:MIN(title.length, 32)], @"desc": desc ?: @"" };
+    e[@"custom"] = c;
+    m[uid] = e;
+    [self storeLocal:m];   // definition first, then the grant (which publishes)
+    return [self setBadge:cid granted:YES forUID:uid name:name nick:nick] ? cid : nil;
+}
+
+// 0.84: the owner rewrites a custom badge (title / description) in the shared list.
+- (BOOL)setCustomBadge:(NSString *)cid title:(NSString *)title desc:(NSString *)desc forUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid || !cid || ![self canCreateCustom]) return NO;
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSMutableDictionary *e = [self editableEntry:uid in:m name:nil nick:nil];
+    NSMutableDictionary *c = [CLDDict(e[@"custom"]) mutableCopy];
+    NSMutableDictionary *one = [CLDDict(c[cid]) mutableCopy];
+    if (title) one[@"title"] = [title substringToIndex:MIN(title.length, (NSUInteger)32)];
+    if (desc) one[@"desc"] = desc;
+    c[cid] = one;
+    e[@"custom"] = c;
+    m[uid] = e;
+    [self saveMap:m];
+    return YES;
+}
+
+- (NSArray<CLDBadgeDef *> *)customDefsForUID:(NSString *)uid {
+    NSMutableArray *out = [NSMutableArray array];
+    for (CLDBadgeDef *d in [self badgeDefsForUID:uid]) if (d.custom) [out addObject:d];
+    return out;
+}
+
+// Centre square, 96×96 px, PNG — small enough for KV and for every install to fetch.
+static NSData *CLDBadgePNG(UIImage *img) {
+    CGSize s = img.size;
+    CGFloat side = MIN(s.width, s.height);
+    if (side < 1) return nil;
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat defaultFormat];
+    f.scale = 1;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(96, 96) format:f];
+    return [r PNGDataWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+        CGFloat k = 96.0 / side;
+        [img drawInRect:CGRectMake(-(s.width - side) / 2.0 * k, -(s.height - side) / 2.0 * k, s.width * k, s.height * k)];
+    }];
+}
+
+- (void)setImage:(UIImage *)image forCustomBadge:(NSString *)cid uid:(NSString *)uid done:(void (^)(BOOL, NSString *))done {
+    void (^finish)(BOOL, NSString *) = ^(BOOL ok, NSString *msg) {
+        dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(ok, msg); });
+    };
+    uid = [CLDRegistry normalizeUID:uid];
+    NSString *token = [_db stringForKey:kToken], *feed = [self serverURL];
+    if (!uid || ![self isCustomID:cid] || ![self canCreateCustom]) { finish(NO, CLDL(@"только владелец, только кастомный бейдж")); return; }
+    if (!token.length || ![feed hasSuffix:@"/badges.json"]) { finish(NO, @"нужны «Сервер значков» и «Токен сервера»"); return; }
+    NSData *png = image ? CLDBadgePNG(image) : nil;
+    if (!png) { finish(NO, CLDL(@"не удалось прочитать картинку")); return; }
+    // Versioned name: a new picture is a new URL, so every cache picks it up.
+    NSString *name = [NSString stringWithFormat:@"%@-%lld.png", cid, (long long)NSDate.date.timeIntervalSince1970];
+    NSString *url = [[feed substringToIndex:feed.length - @"badges.json".length] stringByAppendingFormat:@"img/%@", name];
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    r.HTTPMethod = @"PUT";
+    r.HTTPBody = png;
+    [r setValue:@"image/png" forHTTPHeaderField:@"Content-Type"];
+    [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    __weak typeof(self) ws = self;
+    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        if (code != 200) { finish(NO, code == 401 ? CLDL(@"токен не подходит") : [NSString stringWithFormat:CLDL(@"сервер ответил %ld"), (long)code]); return; }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDRegistry *s = ws;
+            if (!s) return;
+            NSMutableDictionary *m = [s.mergedMap mutableCopy];
+            NSMutableDictionary *e = [CLDDict(m[uid]) mutableCopy];
+            NSMutableDictionary *c = [CLDDict(e[@"custom"]) mutableCopy];
+            NSMutableDictionary *def = [CLDDict(c[cid]) mutableCopy];
+            if (!def.count) { finish(NO, CLDL(@"бейдж не найден")); return; }
+            def[@"img"] = url;
+            c[cid] = def; e[@"custom"] = c; m[uid] = e;
+            [s saveMap:m];
+            finish(YES, CLDL(@"картинка сохранена"));
+        });
+    }] resume];
+}
+
+- (void)removeUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid || ![self isOwnerCurrent]) return;
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    [m removeObjectForKey:uid];
+    [self saveMap:m];
+}
+
+- (NSString *)exportJSON {
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSString *o = [self ownerUID];
+    if (o && !m[o]) m[o] = @{ @"badges": @[@"owner"], @"name": CLDOwnerUsername,
+                               @"grants": @{ @"owner": @{ @"by": o, @"byName": CLDOwnerUsername, @"at": @0 } } };
+    if (o) m[@"_owner"] = o;
+    NSData *d = [NSJSONSerialization dataWithJSONObject:m options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
+    return d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"{}";
+}
+
+- (NSString *)serverURL {
+    id o = [_db objectForKey:kServerURL];
+    // 0.91: an override saved for the old Cloudflare address follows the move to the own server.
+    if ([o isKindOfClass:NSString.class] && [(NSString *)o containsString:@".workers.dev"]) return CLDBadgesFeedURL;
+    return [o isKindOfClass:NSString.class] && [(NSString *)o length] ? o : CLDBadgesFeedURL;
+}
+
+- (void)setServerURL:(NSString *)url {
+    NSString *t = [url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (t.length && ![t hasPrefix:@"https://"]) return;   // the token travels with every publish
+    [CLDSettings.shared setObject:(t.length ? t : nil) forKey:kServerURL];
+    [self refreshShared];
+}
+
+- (void)refreshShared {
+    // Later, not here: refreshShared also runs inside +shared's own dispatch_once, and the social
+    // lists ask +shared for the server URL — a recursive dispatch_once killed TikTok at launch (0.45).
+    dispatch_async(dispatch_get_main_queue(), ^{ CLDSocialRefresh(); });
+    NSString *su = [self serverURL];
+    NSURL *url = su.length ? [NSURL URLWithString:su] : nil;
+    if (!url) return;
+    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                     timeoutInterval:15];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        if (data && code == 200) {
+            @synchronized (self) {
+                if ([data isEqualToData:self->_lastFeed]) return;   // nothing new granted
+                self->_lastFeed = data;
+            }
+        }
+        id json = (data && code == 200) ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![json isKindOfClass:NSDictionary.class]) { CLDLog(@"registry: shared list not loaded (%ld %@)", (long)code, err); return; }
+        NSMutableDictionary *clean = [NSMutableDictionary dictionary];
+        [(NSDictionary *)json enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
+            if (![k isKindOfClass:NSString.class] || [k hasPrefix:@"_"]) return;
+            NSString *uid = [CLDRegistry normalizeUID:k];   // non-uid keys (old username format) are ignored
+            if (uid && [v isKindOfClass:NSDictionary.class]) clean[uid] = v;
+        }];
+        NSString *owner = [CLDRegistry normalizeUID:((NSDictionary *)json)[@"_owner"]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (owner) [self->_db setObject:owner forKey:kSharedOwner];
+            [CLDSettings.shared setObject:clean forKey:kSharedMap];
+            [self indexNamesFrom:clean];
+            CLDLog(@"registry: shared list %lu users", (unsigned long)clean.count);
+        });
+    }] resume];
+}
+
+- (void)noteViewedUser:(id)user {
+    [self learnUser:user];
+    NSString *uid = [self uidFromUser:user];
+    if (!uid || [uid isEqualToString:[self currentUID]]) return;
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObject:uid forKey:@"uid"];
+    NSString *name = [self usernameFromUser:user];
+    if (name) d[@"name"] = name;
+    id nick = CLDKVC(user, @"nickname");
+    if ([nick isKindOfClass:NSString.class]) d[@"nick"] = nick;
+    _lastViewed = d;
+}
+
+#pragma mark - display names
+
+static NSString *CLDNameKey(NSString *s) {
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return s.length >= 3 ? s : nil;   // very short names would match unrelated labels
+}
+
+- (BOOL)mayBeStyledUID:(NSString *)uid {
+    NSSet *s;
+    @synchronized (self) { s = _styledUIDs; }
+    return uid && ([s containsObject:uid] || CLDSocialKnows(uid) || CLDPeerHas(uid));
+}
+
+// 0.98: visible names are checked again whenever the index learns someone (owner: «бейджи показываются когда
+// сами захотят» — a name drawn before its account was known stayed plain until TikTok happened to redraw it).
+NSString * const CLDRegistryNamesChangedNotification = @"CLDRegistryNamesChanged";
+static void CLDAnnounceNames(void) {
+    static BOOL queued;
+    if (queued) return;
+    queued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        queued = NO;
+        [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:nil];
+    });
+}
+
+// nick → uid and, 0.98, "@handle" → uid for every entry of `map` (the list's "name" field is the handle: lists
+// such as reposts show only the @handle, and 0.94 learned it only from a user model met somewhere else first).
+- (BOOL)addNamesFrom:(NSDictionary *)map {
+    BOOL changed = NO;
+    for (NSString *uid in map) {
+        NSDictionary *e = CLDDict(map[uid]);
+        NSString *k = CLDNameKey([e[@"nick"] isKindOfClass:NSString.class] ? e[@"nick"] : nil);
+        if (k && ![_names[k] isEqualToString:uid]) { _names[k] = uid; changed = YES; }
+        NSString *h = [e[@"name"] isKindOfClass:NSString.class] && [e[@"name"] length] ? e[@"name"] : nil;
+        NSString *hk = h ? CLDNameKey([@"@" stringByAppendingString:h]) : nil;
+        if (hk && ![_names[hk] isEqualToString:uid]) { _names[hk] = uid; changed = YES; }
+    }
+    if (changed) { [_db setObject:_names forKey:kNames]; CLDAnnounceNames(); }
+    return changed;
+}
+
+- (void)indexNamesFrom:(NSDictionary *)map {
+    @synchronized (self) { _styledUIDs = [NSSet setWithArray:map.allKeys]; }
+    [self addNamesFrom:map];
+    CLDAnnounceNames();   // the list itself changed: styles of names already known may have too
+}
+
+// me.json (nick colours / frames without badges): only names, the styled set is the badge list's.
+- (void)indexHandlesFrom:(NSDictionary *)map {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ [self indexHandlesFrom:map]; }); return; }
+    [self addNamesFrom:map];
+}
+
+void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): avatar files → this user, for frames
+- (void)learnUser:(id)user {
+    if (!user || !NSThread.isMainThread) return;
+    NSString *uid = [self uidFromUser:user];
+    CLDAvatarLearnUser(user, uid);
+    NSString *k = CLDNameKey([CLDKVC(user, @"nickname") isKindOfClass:NSString.class] ? CLDKVC(user, @"nickname") : nil);
+    // 0.94 (owner: «в репостах не видно цвета ника и бейджей»): lists such as reposts show the @handle, not
+    // the nickname — the handle is remembered too.
+    id h = CLDKVC(user, @"uniqueID") ?: CLDKVC(user, @"uniqueId");
+    NSString *hk = CLDNameKey([h isKindOfClass:NSString.class] ? [@"@" stringByAppendingString:h] : nil);
+    if (uid && hk && ![_names[hk] isEqualToString:uid] && ([self badgesForUID:uid].count || CLDPeerHas(uid))) {
+        [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH '@'"]]];
+        _names[hk] = uid;
+        [_db setObject:_names forKey:kNames];
+        CLDAnnounceNames();
+    }
+    if (!uid || !k || [_names[k] isEqualToString:uid]) return;
+    if (![self badgesForUID:uid].count && !CLDPeerHas(uid)) return;   // only styled users are worth remembering
+    // A renamed user: the old nickname would now decorate whoever else carries it (the handle stays).
+    [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT (SELF BEGINSWITH '@')"]]];
+    _names[k] = uid;
+    [_db setObject:_names forKey:kNames];
+    CLDAnnounceNames();
+}
+
+- (NSString *)uidForDisplayName:(NSString *)text {
+    NSString *k = CLDNameKey(text);
+    if (!k) return nil;
+    NSString *uid = _names[k];
+    if (uid) return uid;
+    if (![k hasPrefix:@"@"] && k.length <= 24 && [k rangeOfString:@" "].location == NSNotFound) {
+        uid = _names[[@"@" stringByAppendingString:k]];   // a handle shown without its «@»
+        if (uid) return uid;
+    }
+    // The logged-in account is always known, styled or not yet learned (re-read every 10 s:
+    // this runs for every label text set, so it must stay cheap).
+    static NSString *myNick, *myUID;
+    static CFAbsoluteTime at;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - at > 10) {
+        at = now;
+        id me = [self currentUserModel];
+        id n = CLDKVC(me, @"nickname");
+        myNick = CLDNameKey([n isKindOfClass:NSString.class] ? n : nil);
+        myUID = [self uidFromUser:me];
+    }
+    return myNick && [myNick isEqualToString:k] ? myUID : nil;
+}
+
+#pragma mark - auto-publish
+
+- (BOOL)hasPublishToken { return [_db stringForKey:kToken].length > 0; }
+
+- (void)setPublishToken:(NSString *)token {
+    NSString *t = [token stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (t.length) [_db setObject:t forKey:kToken]; else [_db removeObjectForKey:kToken];
+    _publishStatus = t.length ? CLDL(@"токен сохранён") : nil;
+    if (t.length) [self publishNow];
+}
+
+- (NSString *)publishStatus { return _publishStatus; }
+
+// Grants usually come in bursts; publish once, shortly after the last one.
+- (void)schedulePublish {
+    if (![self hasPublishToken] || _publishQueued) return;
+    _publishQueued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        self->_publishQueued = NO;
+        [self publishNow];
+    });
+}
+
+- (void)publishNow {
+    NSString *token = [_db stringForKey:kToken];
+    NSString *su = [self serverURL];
+    NSURL *api = su.length ? [NSURL URLWithString:su] : nil;
+    if (!token.length) return;
+    if (!api) { _publishStatus = CLDL(@"укажи «Сервер значков»"); return; }
+    _publishStatus = CLDL(@"публикуется…");
+    NSUInteger gen = _localGen;
+    NSDictionary *sent = self.mergedMap;
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:api cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
+    r.HTTPMethod = @"PUT";
+    r.HTTPBody = [[self exportJSON] dataUsingEncoding:NSUTF8StringEncoding];
+    [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    __weak typeof(self) ws = self;
+    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        NSString *status = code == 200 ? CLDL(@"опубликовано")
+            : code == 401 ? CLDL(@"ошибка: токен не подходит")
+            : [NSString stringWithFormat:CLDL(@"ошибка %ld"), (long)code];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDRegistry *s = ws;
+            if (!s) return;
+            s->_publishStatus = status;
+            CLDLog(@"registry: publish %@", status);
+            // On the server now: it is the shared list, and nothing is left unpublished
+            // (unless edited again meanwhile — that goes out with the next publish).
+            if (code == 200 && s->_localGen == gen) {
+                [CLDSettings.shared setObject:sent forKey:kSharedMap];
+                [s->_db removeObjectForKey:kUIDMap];
+                @synchronized (s) { s->_lastFeed = nil; }
+            }
+            [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:nil];
+        });
+    }] resume];
+}
+
+#pragma mark - own display choice
+
+- (BOOL)isBadgeHidden:(NSString *)bid {
+    NSArray *h = [_db arrayForKey:kHidden];
+    return bid && [h containsObject:bid];
+}
+
+- (void)setBadge:(NSString *)bid hidden:(BOOL)hidden {
+    if (!bid) return;
+    NSMutableArray *h = [[_db arrayForKey:kHidden] ?: @[] mutableCopy];
+    [h removeObject:bid];
+    if (hidden) [h addObject:bid];
+    [CLDSettings.shared setObject:h forKey:kHidden];
+}
+
+- (NSString *)pickedGradient {
+    id n = [_db objectForKey:kGradPick];
+    return [n isKindOfClass:NSString.class] && [(NSString *)n length] ? n : nil;
+}
+
+- (void)setPickedGradient:(NSString *)bid {
+    [_db setObject:@(NSDate.date.timeIntervalSince1970) forKey:kGradPickAt];
+    [CLDSettings.shared setObject:bid ?: @"" forKey:kGradPick];
+}
+
+- (BOOL)nickGradientOn { return [_db objectForKey:kGradOn] ? [_db boolForKey:kGradOn] : YES; }
+- (void)setNickGradientOn:(BOOL)on { [CLDSettings.shared setBool:on forKey:kGradOn]; }
+
+#pragma mark - styles
+
+- (CLDUserStyle *)styleForUser:(id)user {
+    NSString *uid = [self uidFromUser:user];
+    CLDUserStyle *s = [self styleForUID:uid handle:[self usernameFromUser:user]];
+    if (s) [self learnUser:user];
+    return s;
+}
+
+- (CLDUserStyle *)styleForUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    // The logged-in owner is recognised by handle even before his uid was stored.
+    NSString *handle = (uid && [uid isEqualToString:[self currentUID]]) ? [self currentUsername] : nil;
+    return [self styleForUID:uid handle:handle];
+}
+
+- (CLDUserStyle *)styleForUID:(NSString *)uid handle:(NSString *)handle {
+    uid = [CLDRegistry normalizeUID:uid];
+    NSDictionary *e = [self entryForUID:uid handle:handle];
+    NSDictionary *me = CLDSocialMe(uid), *rec = CLDSocialRec(uid);
+    NSArray<CLDBadgeDef *> *peer = CLDPeerDefs(uid);   // 0.98: another mod's badges, after MeowTok's
+    NSArray<NSNumber *> *mgGrad = CLDPeerGradient(uid);  // 2.1.7: the reference's nick colours
+    if (!e && !me && !rec && !peer.count && !mgGrad.count) return nil;
+    NSMutableArray<CLDBadgeDef *> *all = [NSMutableArray array];
+    for (NSString *bid in e ? [self validIDsIn:e uid:uid] : @[]) [all addObject:[self defFor:bid entry:e]];
+    // 0.45: the holder's own words for their custom badge (server-checked to be theirs).
+    NSDictionary *own = [me[@"custom"] isKindOfClass:NSDictionary.class] ? me[@"custom"] : nil;
+    for (CLDBadgeDef *d in all) {
+        NSDictionary *c = d.custom ? own[d.bid] : nil;
+        if (![c isKindOfClass:NSDictionary.class]) continue;
+        if ([c[@"title"] length]) d.title = c[@"title"];
+        if ([c[@"desc"] isKindOfClass:NSString.class]) d.desc = c[@"desc"];
+        NSString *img = CLDSocialImageURL(c[@"img"]);
+        if (img) d.imageURL = img;
+        // 2.1.4: the holder's own two-colour gradient.
+        NSArray *g = [c[@"grad"] isKindOfClass:NSArray.class] ? c[@"grad"] : nil;
+        if (g.count == 2 && [g[0] isKindOfClass:NSString.class] && [g[1] isKindOfClass:NSString.class] && [g[0] length] == 7 && [g[1] length] == 7) {
+            d.c1 = (uint32_t)strtoul([g[0] UTF8String] + 1, NULL, 16);
+            d.c2 = (uint32_t)strtoul([g[1] UTF8String] + 1, NULL, 16);
+        }
+    }
+    // 2.1.29: the creator badge in the two colours its holder chose (server-checked to be theirs)
+    NSArray *og = [me[@"ownerGrad"] isKindOfClass:NSArray.class] ? me[@"ownerGrad"] : nil;
+    if (og.count == 2 && [og[0] isKindOfClass:NSString.class] && [og[1] isKindOfClass:NSString.class] && [og[0] length] == 7 && [og[1] length] == 7)
+        for (CLDBadgeDef *d in all) if ([d.bid isEqualToString:@"owner"] && !d.external) {
+            d.c1 = (uint32_t)strtoul([og[0] UTF8String] + 1, NULL, 16);
+            d.c2 = (uint32_t)strtoul([og[1] UTF8String] + 1, NULL, 16);
+        }
+    // 0.45: the order the user chose for their badges.
+    NSArray *order = [me[@"order"] isKindOfClass:NSArray.class] ? me[@"order"] : nil;
+    if (order.count) {
+        [all sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(CLDBadgeDef *a, CLDBadgeDef *b) {
+            NSUInteger ia = [order indexOfObject:a.bid], ib = [order indexOfObject:b.bid];
+            return ia == ib ? NSOrderedSame : ia < ib ? NSOrderedAscending : NSOrderedDescending;
+        }];
+    }
+    [all addObjectsFromArray:peer];
+    NSString *colorHex = [me[@"color"] isKindOfClass:NSString.class] ? me[@"color"] : nil;
+    if (!all.count && !colorHex && !rec && !mgGrad.count) return nil;
+
+    BOOL mine = uid && [uid isEqualToString:[self currentUID]];
+    CLDUserStyle *s = [CLDUserStyle new];
+    s.uid = uid;
+    NSMutableArray *shown = [NSMutableArray array], *ids = [NSMutableArray array];
+    BOOL strict = [order containsObject:@"_v"];   // 0.73: the owner of the badges chose exactly these
+    for (CLDBadgeDef *d in all) {
+        if (mine && [self isBadgeHidden:d.bid]) continue;
+        if (!mine && strict && !d.external && ![order containsObject:d.bid]) continue;
+        [shown addObject:d]; [ids addObject:d.bid];
+    }
+    s.badges = shown;
+    s.badgeIDs = ids;
+
+    // Gradient: the badge granted most recently, unless this user picked another one
+    // after that grant (a new badge's gradient takes over by default).
+    CLDBadgeDef *newest = nil;
+    for (CLDBadgeDef *d in all)
+        if (!d.external && (!newest || [d.grantedAt ?: NSDate.distantPast compare:newest.grantedAt ?: NSDate.distantPast] != NSOrderedAscending)) newest = d;
+    CLDBadgeDef *grad = newest;
+    if (mine) {
+        if (![self nickGradientOn]) grad = nil;
+        else {
+            NSString *pick = [self pickedGradient];
+            double pickAt = [_db doubleForKey:kGradPickAt];
+            for (CLDBadgeDef *d in all)
+                if ([d.bid isEqualToString:pick] && pickAt >= d.grantedAt.timeIntervalSince1970 &&
+                    pickAt >= newest.grantedAt.timeIntervalSince1970) grad = d;
+        }
+    }
+    if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
+    // A plain colour anyone may set for themselves (0.45); a badge gradient wins unless its owner
+    // turned the gradient off ("grad": false).
+    BOOL gradOff = mine ? ![self nickGradientOn] : [me[@"grad"] isKindOfClass:NSNumber.class] && ![me[@"grad"] boolValue];
+    if (colorHex.length == 7 && (!grad || gradOff)) {
+        unsigned hex = 0;
+        [[NSScanner scannerWithString:[colorHex substringFromIndex:1]] scanHexInt:&hex];
+        s.hasNickColor = YES; s.nickHex = hex; s.nickHex2 = hex; s.nickGradient = NO;
+    }
+    // 2.1.7: no colour of their own in MeowTok → the reference's (one stop: a plain colour; two: our «paint»; more: all stops).
+    if (!s.hasNickColor && mgGrad.count && !(mine && ![self nickGradientOn] && mgGrad.count > 1)) {
+        uint32_t first = mgGrad.firstObject.unsignedIntValue, last = mgGrad.lastObject.unsignedIntValue;
+        s.hasNickColor = YES;
+        s.nickHex = first;
+        s.nickHex2 = mgGrad.count > 1 ? last : first;
+        s.nickGradient = mgGrad.count > 1;
+        s.nickStops = mgGrad.count > 2 ? mgGrad : nil;
+    }
+    // «Рекомендуемый» is a plate in the profile since 0.48 (CLDRecPlaque.x), not a badge.
+    return s;
+}
+
+@end

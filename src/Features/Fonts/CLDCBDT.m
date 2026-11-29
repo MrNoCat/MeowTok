@@ -1,0 +1,364 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+// Android emoji fonts on iOS (0.65, owner: «пусть мод сам рисует и Blobmoji — все эмодзи, даже те, что
+// только для Android»). Noto Color Emoji / Blobmoji ship as CBDT/CBLC — PNG bitmaps in Google's
+// tables, which iOS never draws. Their PNGs are moved, untouched, into Apple's own sbix table (what
+// Apple Color Emoji uses), right on the device after the download / import:
+//   • the biggest CBLC strike is read (index formats 1–5, image formats 17 / 18 / 19);
+//   • one sbix strike holds every PNG; its ppem is set so a typical emoji is 0.92 em tall, sitting
+//     0.10 em below the baseline — the same clip-safe size for every font;
+//   • hmtx gets advances that match the pictures; hhea / OS/2 take Apple Color Emoji's ascender /
+//     descender; empty glyf / loca and a version 1.0 maxp make it a regular TrueType font;
+//   • CBDT / CBLC are dropped, everything else (cmap, GSUB ligatures for ZWJ / skin tones, name…) stays.
+// No pixels are touched, so it costs a few KB of code and a second of work once per font.
+#import <Foundation/Foundation.h>
+#import "CLDLogger.h"
+
+typedef struct { uint32_t tag, off, len; } CLDTable;
+
+static inline uint16_t U16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static inline uint32_t U32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static inline void W16(NSMutableData *d, uint16_t v) { uint8_t b[2] = {v >> 8, v & 0xFF}; [d appendBytes:b length:2]; }
+static inline void W32(NSMutableData *d, uint32_t v) { uint8_t b[4] = {v >> 24, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF}; [d appendBytes:b length:4]; }
+static inline void P16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = v & 0xFF; }
+static inline uint32_t TAG(const char *s) { return (uint32_t)s[0] << 24 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 8 | (uint32_t)s[3]; }
+
+static const CLDTable *CLDFind(const CLDTable *t, int n, const char *tag) {
+    uint32_t want = TAG(tag);
+    for (int i = 0; i < n; i++) if (t[i].tag == want) return &t[i];
+    return NULL;
+}
+
+BOOL CLDFontIsCBDT(NSData *font) {
+    const uint8_t *b = font.bytes;
+    if (font.length < 12) return NO;
+    int n = U16(b + 4);
+    BOOL cbdt = NO, sbix = NO;
+    for (int i = 0; i < n && 12 + i * 16 + 16 <= (int)font.length; i++) {
+        uint32_t tag = U32(b + 12 + i * 16);
+        if (tag == TAG("CBDT")) cbdt = YES;
+        if (tag == TAG("sbix")) sbix = YES;
+    }
+    return cbdt && !sbix;
+}
+
+// A font made by the 0.65–0.66 converter (sbix, empty glyph boxes — iOS drew nothing): re-made.
+BOOL CLDFontIsOldConversion(NSData *font) {
+    const uint8_t *b = font.bytes;
+    if (font.length < 12) return NO;
+    int n = U16(b + 4);
+    BOOL sbix = NO, cbdt = NO;
+    uint32_t glyfLen = UINT32_MAX;
+    for (int i = 0; i < n && 12 + i * 16 + 16 <= (int)font.length; i++) {
+        uint32_t tag = U32(b + 12 + i * 16);
+        if (tag == TAG("sbix")) sbix = YES;
+        if (tag == TAG("CBDT")) cbdt = YES;
+        if (tag == TAG("glyf")) glyfLen = U32(b + 12 + i * 16 + 12);
+    }
+    return sbix && !cbdt && glyfLen <= 4;
+}
+
+// A TrueType font from its tables (tag → data): sorted directory, table checksums, and
+// head.checkSumAdjustment = 0xB1B0AFBA − sum of the whole font (as every font tool writes it).
+static NSData *CLDAssembleFont(NSDictionary<NSNumber *, NSData *> *outData, uint32_t sfnt) {
+    NSMutableArray *outTags = [NSMutableArray array];
+    [outTags addObjectsFromArray:[outData.allKeys sortedArrayUsingSelector:@selector(compare:)]];
+    uint16_t n = (uint16_t)outTags.count, sr = 1, es = 0;
+    while (sr * 2 <= n) { sr *= 2; es++; }
+    NSMutableData *out = [NSMutableData data];
+    W32(out, sfnt); W16(out, n); W16(out, sr * 16); W16(out, es); W16(out, n * 16 - sr * 16);
+    uint32_t off = 12 + 16 * n, headAt = 0;
+    NSMutableData *body = [NSMutableData data];
+    for (NSNumber *t in outTags) {
+        NSData *d = outData[t];
+        NSMutableData *pad = [d mutableCopy];
+        while (pad.length % 4) [pad appendBytes:"\0" length:1];
+        const uint8_t *q = pad.bytes;
+        uint32_t sum = 0;
+        for (NSUInteger k = 0; k < pad.length; k += 4) sum += U32(q + k);
+        if (t.unsignedIntValue == TAG("head")) headAt = off + (uint32_t)body.length;
+        W32(out, t.unsignedIntValue); W32(out, sum); W32(out, off + (uint32_t)body.length); W32(out, (uint32_t)d.length);
+        [body appendData:pad];
+    }
+    [out appendData:body];
+    // head.checkSumAdjustment = 0xB1B0AFBA − sum of the whole font (as every font tool writes it).
+    if (headAt) {
+        const uint8_t *q = out.bytes;
+        uint32_t all = 0;
+        for (NSUInteger k = 0; k + 4 <= out.length; k += 4) all += U32(q + k);
+        uint32_t adj = 0xB1B0AFBAu - all;
+        uint8_t ab[4] = {adj >> 24, (adj >> 16) & 0xFF, (adj >> 8) & 0xFF, adj & 0xFF};
+        [out replaceBytesInRange:NSMakeRange(headAt + 8, 4) withBytes:ab];
+    }
+    return out;
+}
+
+// nil when the font has no CBDT bitmaps (or is damaged): nothing to do.
+NSData *CLDConvertCBDTToSbix(NSData *font) {
+    const uint8_t *b = font.bytes;
+    NSUInteger L = font.length;
+    if (L < 12 || !CLDFontIsCBDT(font)) return nil;
+    int nt = U16(b + 4);
+    if (12 + nt * 16 > (int)L) return nil;
+    CLDTable *tabs = calloc((size_t)nt, sizeof(CLDTable));
+    for (int i = 0; i < nt; i++) {
+        const uint8_t *r = b + 12 + i * 16;
+        tabs[i] = (CLDTable){U32(r), U32(r + 8), U32(r + 12)};
+        if ((uint64_t)tabs[i].off + tabs[i].len > L) { free(tabs); return nil; }
+    }
+    const CLDTable *cblc = CLDFind(tabs, nt, "CBLC"), *cbdt = CLDFind(tabs, nt, "CBDT"), *head = CLDFind(tabs, nt, "head"),
+                   *hhea = CLDFind(tabs, nt, "hhea"), *hmtx = CLDFind(tabs, nt, "hmtx"), *maxp = CLDFind(tabs, nt, "maxp"),
+                   *os2 = CLDFind(tabs, nt, "OS/2");
+    if (!cblc || !cbdt || !head || !hhea || !hmtx || !maxp || head->len < 54 || hhea->len < 36 || maxp->len < 6) { free(tabs); return nil; }
+    const uint8_t *C = b + cblc->off, *D = b + cbdt->off;
+    uint16_t N = U16(b + maxp->off + 4), upem = U16(b + head->off + 18);
+    uint32_t nSizes = U32(C + 4);
+    if (!N || !upem || !nSizes || 8 + nSizes * 48 > cblc->len) { free(tabs); return nil; }
+    // the biggest strike
+    uint32_t best = 0;
+    for (uint32_t i = 1; i < nSizes; i++) if (C[8 + i * 48 + 45] > C[8 + best * 48 + 45]) best = i;
+    const uint8_t *bs = C + 8 + best * 48;
+    uint32_t arrOff = U32(bs), nSub = U32(bs + 8);
+    // per glyph: PNG range in the font + picture size
+    uint32_t *pngOff = calloc(N, 4), *pngLen = calloc(N, 4);
+    uint8_t *gw = calloc(N, 1), *gh = calloc(N, 1);
+    for (uint32_t s = 0; s < nSub; s++) {
+        const uint8_t *e = C + arrOff + s * 8;
+        if (e + 8 > C + cblc->len) break;
+        uint16_t first = U16(e), last = U16(e + 2);
+        const uint8_t *sub = C + arrOff + U32(e + 4);
+        if (sub + 8 > C + cblc->len || last < first) continue;
+        uint16_t ixFmt = U16(sub), imgFmt = U16(sub + 2);
+        uint32_t dataOff = U32(sub + 4);
+        uint8_t bigH = 0, bigW = 0;
+        for (uint32_t g = first; g <= last && g < N; g++) {
+            uint32_t at = 0, len = 0;
+            BOOL have = NO;
+            if (ixFmt == 1) { uint32_t o0 = U32(sub + 8 + (g - first) * 4), o1 = U32(sub + 12 + (g - first) * 4); at = dataOff + o0; len = o1 - o0; have = o1 > o0; }
+            else if (ixFmt == 3) { uint32_t o0 = U16(sub + 8 + (g - first) * 2), o1 = U16(sub + 10 + (g - first) * 2); at = dataOff + o0; len = o1 - o0; have = o1 > o0; }
+            else if (ixFmt == 2) { uint32_t sz = U32(sub + 8); bigH = sub[12]; bigW = sub[13]; at = dataOff + sz * (g - first); len = sz; have = sz > 0; }
+            else break;   // 4 / 5 handled below
+            if (have && at + len <= cbdt->len) {
+                const uint8_t *im = D + at;
+                uint32_t mlen = imgFmt == 17 ? 5 : imgFmt == 18 ? 8 : 0;
+                if (imgFmt == 17 || imgFmt == 18 || imgFmt == 19) {
+                    uint8_t h = mlen ? im[0] : bigH, w = mlen ? im[1] : bigW;
+                    uint32_t plen = U32(im + mlen);
+                    if (mlen + 4 + plen <= len) { pngOff[g] = cbdt->off + at + mlen + 4; pngLen[g] = plen; gw[g] = w; gh[g] = h; }
+                }
+            }
+        }
+        if (ixFmt == 4 || ixFmt == 5) {
+            uint32_t cnt = U32(sub + (ixFmt == 4 ? 8 : 20)), sz = ixFmt == 5 ? U32(sub + 8) : 0;
+            if (ixFmt == 5) { bigH = sub[12]; bigW = sub[13]; }
+            for (uint32_t k = 0; k < cnt; k++) {
+                uint32_t g, at, len;
+                if (ixFmt == 4) { const uint8_t *pr = sub + 12 + k * 4; g = U16(pr); at = dataOff + U16(pr + 2); len = U16(pr + 6) - U16(pr + 2); }
+                else { g = U16(sub + 24 + k * 2); at = dataOff + sz * k; len = sz; }
+                if (g >= N || !len || at + len > cbdt->len) continue;
+                const uint8_t *im = D + at;
+                uint32_t mlen = imgFmt == 17 ? 5 : imgFmt == 18 ? 8 : 0;
+                uint32_t plen = U32(im + mlen);
+                if (mlen + 4 + plen > len) continue;
+                pngOff[g] = cbdt->off + at + mlen + 4; pngLen[g] = plen;
+                gw[g] = mlen ? im[1] : bigW; gh[g] = mlen ? im[0] : bigH;
+            }
+        }
+    }
+    // typical height → strike size
+    uint32_t hist[256] = {0}, count = 0;
+    for (uint32_t g = 0; g < N; g++) if (pngLen[g]) { hist[gh[g]]++; count++; }
+    if (!count) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
+    uint32_t acc = 0, typ = 0;
+    for (int h = 0; h < 256; h++) { acc += hist[h]; if (acc * 2 >= count) { typ = (uint32_t)h; break; } }
+    uint16_t ppem = (uint16_t)MAX(1, lround(typ / 0.92));
+    int16_t originY = (int16_t)-lround(0.10 * ppem);
+    // sbix
+    NSMutableData *sbix = [NSMutableData data];
+    W16(sbix, 1); W16(sbix, 1); W32(sbix, 1); W32(sbix, 12);
+    NSMutableData *strike = [NSMutableData data];
+    W16(strike, ppem); W16(strike, 72);
+    uint32_t pos = 4 + 4 * ((uint32_t)N + 1);
+    for (uint32_t g = 0; g <= N; g++) {
+        W32(strike, pos);
+        if (g < N && pngLen[g]) pos += 8 + pngLen[g];
+    }
+    for (uint32_t g = 0; g < N; g++) {
+        if (!pngLen[g]) continue;
+        W16(strike, 0); W16(strike, (uint16_t)originY); W32(strike, TAG("png "));
+        [strike appendBytes:b + pngOff[g] length:pngLen[g]];
+    }
+    [sbix appendData:strike];
+    // hmtx: advances that match the pictures
+    uint16_t nH = U16(b + hhea->off + 34);
+    NSMutableData *hm = [NSMutableData data];
+    uint16_t maxAdv = 0;
+    for (uint32_t g = 0; g < N; g++) {
+        uint32_t i = g < nH ? g : (uint32_t)nH - 1;
+        uint16_t adv = (uint16_t)(nH && 4 * i + 2 <= hmtx->len ? U16(b + hmtx->off + 4 * i) : upem);
+        if (pngLen[g]) adv = (uint16_t)lround((double)upem * gw[g] / ppem);
+        maxAdv = MAX(maxAdv, adv);
+        W16(hm, adv); W16(hm, 0);
+    }
+    int16_t asc = (int16_t)lround(0.95 * upem), desc = (int16_t)-lround(0.27 * upem);
+    NSMutableData *hh = [NSMutableData dataWithBytes:b + hhea->off length:hhea->len];
+    uint8_t *hp = hh.mutableBytes;
+    P16(hp + 4, (uint16_t)asc); P16(hp + 6, (uint16_t)desc); P16(hp + 8, 0); P16(hp + 10, maxAdv); P16(hp + 34, N);
+    // glyf (0.67, owner: «вообще не отображаются»): every picture gets a zero-area outline — a 2-point
+    // line, nothing to fill — whose box IS the picture's box. CoreText places / clips colour glyphs by
+    // the glyph's box; 0.65 left every box empty, so nothing was drawn.
+    NSMutableData *glyf = [NSMutableData data];
+    uint32_t *starts = calloc((size_t)N + 1, 4);
+    int16_t yLow = (int16_t)lround((double)originY * upem / ppem), bxMax = 0, byMin = 0, byMax = 0;
+    for (uint32_t g = 0; g < N; g++) {
+        starts[g] = (uint32_t)glyf.length;
+        if (!pngLen[g]) continue;
+        int16_t x1 = (int16_t)lround((double)upem * gw[g] / ppem), y0 = yLow, y1 = (int16_t)(yLow + lround((double)upem * gh[g] / ppem));
+        W16(glyf, 1); W16(glyf, 0); W16(glyf, (uint16_t)y0); W16(glyf, (uint16_t)x1); W16(glyf, (uint16_t)y1);   // 1 contour + box
+        W16(glyf, 1); W16(glyf, 0);                                                                              // endPts {1}, no instructions
+        uint8_t fl[2] = {1, 1};                                                                                  // 2 on-curve points, 16-bit deltas
+        [glyf appendBytes:fl length:2];
+        W16(glyf, 0); W16(glyf, (uint16_t)x1);                                                                    // x: 0 → x1
+        W16(glyf, (uint16_t)y0); W16(glyf, (uint16_t)(y1 - y0));                                                  // y: y0 → y1
+        bxMax = MAX(bxMax, x1); byMin = MIN(byMin, y0); byMax = MAX(byMax, y1);
+    }
+    starts[N] = (uint32_t)glyf.length;
+    BOOL longLoca = glyf.length > 0x1FFFC;
+    NSMutableData *loca = [NSMutableData data];
+    for (uint32_t g = 0; g <= N; g++) { if (longLoca) W32(loca, starts[g]); else W16(loca, (uint16_t)(starts[g] / 2)); }
+    free(starts);
+    NSMutableData *hd = [NSMutableData dataWithBytes:b + head->off length:head->len];
+    uint8_t *hdp = hd.mutableBytes;
+    memset(hdp + 8, 0, 4);                                  // checkSumAdjustment: set below, over the whole font
+    P16(hdp + 50, longLoca ? 1 : 0);                        // indexToLocFormat
+    P16(hdp + 36, 0); P16(hdp + 38, (uint16_t)byMin); P16(hdp + 40, (uint16_t)bxMax); P16(hdp + 42, (uint16_t)byMax);
+    NSMutableData *os = os2 ? [NSMutableData dataWithBytes:b + os2->off length:os2->len] : nil;
+    if (os.length >= 78) {
+        uint8_t *op = os.mutableBytes;
+        P16(op + 68, (uint16_t)asc); P16(op + 70, (uint16_t)desc); P16(op + 72, 0);
+        P16(op + 74, (uint16_t)asc); P16(op + 76, (uint16_t)-desc);
+    }
+    NSMutableData *mx = [NSMutableData data];
+    W32(mx, 0x00010000); W16(mx, N);
+    uint16_t mf[13] = {2, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0};   // maxPoints 2, maxContours 1 (the box outlines)
+    for (int i = 0; i < 13; i++) W16(mx, mf[i]);
+    // assemble: kept tables + the new ones, sorted by tag
+    NSMutableDictionary<NSNumber *, NSData *> *outData = [NSMutableDictionary dictionary];
+    NSSet *drop = [NSSet setWithArray:@[@(TAG("CBDT")), @(TAG("CBLC")), @(TAG("head")), @(TAG("hhea")), @(TAG("hmtx")), @(TAG("maxp")),
+                                        @(TAG("OS/2")), @(TAG("glyf")), @(TAG("loca")), @(TAG("sbix")), @(TAG("DSIG"))]];
+    for (int i = 0; i < nt; i++) {
+        if ([drop containsObject:@(tabs[i].tag)]) continue;
+        outData[@(tabs[i].tag)] = [NSData dataWithBytes:b + tabs[i].off length:tabs[i].len];
+    }
+    outData[@(TAG("sbix"))] = sbix; outData[@(TAG("hmtx"))] = hm; outData[@(TAG("hhea"))] = hh; outData[@(TAG("head"))] = hd;
+    outData[@(TAG("maxp"))] = mx; outData[@(TAG("loca"))] = loca; outData[@(TAG("glyf"))] = glyf;
+    if (os) outData[@(TAG("OS/2"))] = os;
+    NSData *out = CLDAssembleFont(outData, 0x00010000);
+    free(tabs); free(pngOff); free(pngLen); free(gw); free(gh);
+    CLDLog(@"emoji font: CBDT → sbix, %u pictures, ppem %u", count, ppem);
+    return out;
+}
+
+#pragma mark - spacing (0.69)
+
+// 0.69 (owner's photo: «между эмодзи расстояние, хотя там нет пробелов»): invisible characters had
+// a full emoji's width. Twemoji gives the joiner (U+200D) and the emoji selector (U+FE0F, after
+// almost every ❤️ / ☺️) 0.92 em each, Noto / Blobmoji give the space 1.25 em. Their advances are set
+// right: joiners, selectors and tag characters → 0, spaces → 0.3 em. hmtx gets one entry per glyph
+// (Twemoji shares one advance between almost all of them), the font is written again.
+static uint32_t CLDCmapGlyph(const uint8_t *b, size_t len, const CLDTable *cmap, uint32_t cp) {
+    if (!cmap || cmap->off + 4 > len) return 0;
+    const uint8_t *c = b + cmap->off;
+    int n = U16(c + 2);
+    uint32_t best12 = 0, best4 = 0;
+    for (int i = 0; i < n && 4 + i * 8 + 8 <= (int)cmap->len; i++) {
+        uint16_t pid = U16(c + 4 + i * 8), eid = U16(c + 6 + i * 8);
+        uint32_t off = U32(c + 8 + i * 8);
+        if ((uint64_t)cmap->off + off + 16 > len) continue;
+        uint16_t fmt = U16(c + off);
+        if (fmt == 12 && ((pid == 3 && eid == 10) || pid == 0) && !best12) best12 = off;
+        if (fmt == 4 && ((pid == 3 && eid == 1) || pid == 0) && !best4) best4 = off;
+    }
+    if (best12) {
+        const uint8_t *s = c + best12;
+        uint32_t groups = U32(s + 12);
+        if ((uint64_t)cmap->off + best12 + 16 + (uint64_t)groups * 12 > len) return 0;
+        for (uint32_t g = 0; g < groups; g++) {
+            const uint8_t *e = s + 16 + g * 12;
+            uint32_t a = U32(e), z = U32(e + 4);
+            if (cp >= a && cp <= z) return U32(e + 8) + (cp - a);
+        }
+        return 0;
+    }
+    if (!best4 || cp > 0xFFFF) return 0;
+    const uint8_t *s = c + best4;
+    uint32_t sub = U16(s + 2), segX2 = U16(s + 6);
+    if ((uint64_t)cmap->off + best4 + sub > len || 16 + segX2 * 4 > sub) return 0;
+    for (uint32_t i = 0; i < segX2 / 2; i++) {
+        uint16_t end = U16(s + 14 + i * 2), start = U16(s + 16 + segX2 + i * 2);
+        if (cp > end) continue;
+        if (cp < start) return 0;
+        int16_t delta = (int16_t)U16(s + 16 + segX2 * 2 + i * 2);
+        uint16_t ro = U16(s + 16 + segX2 * 3 + i * 2);
+        if (!ro) return (uint16_t)(cp + delta);
+        uint32_t at = 16 + segX2 * 3 + i * 2 + ro + (cp - start) * 2;
+        if (at + 2 > sub) return 0;
+        uint16_t gl = U16(s + at);
+        return gl ? (uint16_t)(gl + delta) : 0;
+    }
+    return 0;
+}
+
+// The font with those advances fixed, or nil when nothing needed it (or it can't be read).
+NSData *CLDEmojiFixSpacing(NSData *font) {
+    const uint8_t *b = font.bytes;
+    size_t len = font.length;
+    if (len < 12) return nil;
+    uint32_t ver = U32(b);
+    if (ver != 0x00010000 && ver != TAG("true") && ver != TAG("OTTO")) return nil;   // not a single font (a collection)
+    int n = U16(b + 4);
+    if (n > 64 || 12 + n * 16 > (int)len) return nil;
+    CLDTable t[64];
+    for (int i = 0; i < n; i++) {
+        const uint8_t *r = b + 12 + i * 16;
+        t[i] = (CLDTable){ U32(r), U32(r + 8), U32(r + 12) };
+        if ((uint64_t)t[i].off + t[i].len > len) return nil;
+    }
+    const CLDTable *cmap = CLDFind(t, n, "cmap"), *hmtx = CLDFind(t, n, "hmtx"), *hhea = CLDFind(t, n, "hhea"),
+                   *head = CLDFind(t, n, "head"), *maxp = CLDFind(t, n, "maxp");
+    if (!cmap || !hmtx || !hhea || !head || !maxp || hhea->len < 36 || head->len < 54 || maxp->len < 6) return nil;
+    uint32_t upem = U16(b + head->off + 18), nH = U16(b + hhea->off + 34), N = U16(b + maxp->off + 4);
+    if (!upem || !nH || nH > N || (uint64_t)nH * 4 + (uint64_t)(N - nH) * 2 > hmtx->len) return nil;
+    uint16_t *adv = calloc(N, sizeof(uint16_t)), *lsb = calloc(N, sizeof(uint16_t));
+    if (!adv || !lsb) { free(adv); free(lsb); return nil; }
+    const uint8_t *h = b + hmtx->off;
+    for (uint32_t g = 0; g < N; g++) {
+        adv[g] = U16(h + 4 * MIN(g, nH - 1));
+        lsb[g] = g < nH ? U16(h + 4 * g + 2) : U16(h + 4 * nH + 2 * (g - nH));
+    }
+    BOOL changed = NO;
+    uint32_t zero[] = {0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF};
+    for (size_t k = 0; k < sizeof zero / sizeof zero[0] + 16 + 96; k++) {
+        uint32_t cp = k < 5 ? zero[k] : k < 21 ? 0xFE00 + (uint32_t)(k - 5) : 0xE0020 + (uint32_t)(k - 21);
+        uint32_t g = CLDCmapGlyph(b, len, cmap, cp);
+        if (g && g < N && adv[g]) { adv[g] = 0; changed = YES; }
+    }
+    for (int k = 0; k < 2; k++) {
+        uint32_t g = CLDCmapGlyph(b, len, cmap, k ? 0xA0 : 0x20);
+        if (g && g < N && adv[g] > upem / 2) { adv[g] = (uint16_t)lround(upem * 0.3); changed = YES; }
+    }
+    if (!changed) { free(adv); free(lsb); return nil; }
+    NSMutableData *hm = [NSMutableData dataWithCapacity:N * 4];
+    for (uint32_t g = 0; g < N; g++) { W16(hm, adv[g]); W16(hm, lsb[g]); }
+    free(adv); free(lsb);
+    NSMutableData *hh = [NSMutableData dataWithBytes:b + hhea->off length:hhea->len];
+    P16((uint8_t *)hh.mutableBytes + 34, (uint16_t)N);
+    NSMutableData *hd = [NSMutableData dataWithBytes:b + head->off length:head->len];
+    memset((uint8_t *)hd.mutableBytes + 8, 0, 4);
+    NSMutableDictionary<NSNumber *, NSData *> *out = [NSMutableDictionary dictionary];
+    for (int i = 0; i < n; i++) {
+        if (t[i].tag == TAG("DSIG")) continue;   // a signature no longer matches
+        out[@(t[i].tag)] = [NSData dataWithBytes:b + t[i].off length:t[i].len];
+    }
+    out[@(TAG("hmtx"))] = hm; out[@(TAG("hhea"))] = hh; out[@(TAG("head"))] = hd;
+    return CLDAssembleFont(out, ver);
+}

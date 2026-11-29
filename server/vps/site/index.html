@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SkyTok</title>
+<meta name="description" content="SkyTok: мод TikTok для iPhone. Ставится через Sky Patcher прямо на телефоне.">
+<meta name="theme-color" content="#080E18">
+<link rel="icon" href="/site/logo.png">
+<link rel="apple-touch-icon" href="/site/logo.png">
+<link rel="stylesheet" href="/site/style.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand"><img src="/site/logo.png" width="32" height="32" alt=""> SkyTok</span>
+  <div class="langs" id="langs" role="group" aria-label="Язык">
+    <button type="button" data-lang="ru" aria-pressed="false">RU</button>
+    <button type="button" data-lang="uk" aria-pressed="false">UK</button>
+    <button type="button" data-lang="be" aria-pressed="false">BE</button>
+    <button type="button" data-lang="en" aria-pressed="false">EN</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero" aria-labelledby="title">
+    <img class="logo" src="/site/logo.png" width="112" height="112" alt="Логотип SkyTok" fetchpriority="high">
+    <h1 id="title">SkyTok</h1>
+    <p class="lead" data-i18n="lead">Мод TikTok для iPhone: пропуск рекламных вставок, пароль на приложение и чаты, папки чатов, скачивание видео и фото, свой дизайн.</p>
+
+    <a class="primary" id="download" href="/patcher.ipa">
+      <span data-i18n="download">Скачать Sky Patcher</span>
+      <small id="patcher-meta" data-i18n="meta-loading">Последняя версия</small>
+    </a>
+    <p class="hint" data-i18n="hint">IPA патчера ставится через AltStore, SideStore, eSign, Feather или TrollStore. Дальше патчер сам скачает TikTok и мод.</p>
+
+    <div class="links">
+      <a class="secondary" href="https://t.me/SkyTok_Mod" rel="noopener"><span data-i18n="telegram">Канал в Telegram</span></a>
+      <a class="secondary" href="https://git.skytok.site/skytok/SkyTok" rel="noopener"><span data-i18n="source">Исходный код</span></a>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="whatsnew" id="release">
+    <h2 id="whatsnew" data-i18n="whatsnew">Что нового в моде</h2>
+    <p class="release-title" id="release-title" data-i18n="loading">Загружаю…</p>
+    <ul class="notes" id="release-notes"></ul>
+    <button type="button" class="more" id="release-more" hidden aria-controls="release-notes"></button>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>© 2025–2026 @nebeesny. <a href="https://git.skytok.site/skytok/SkyTok/src/branch/main/LICENSE" data-i18n="license">GPL-3 с дополнительными условиями</a></p>
+</footer>
+<script src="/site/app.js" defer></script>
+</body>
+</html>

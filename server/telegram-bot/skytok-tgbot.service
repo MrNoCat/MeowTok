@@ -1,0 +1,25 @@
+# /etc/systemd/system/skytok-tgbot.service — @SkyTok_Robot, badge admin panel (server/telegram-bot/bot.mjs).
+# Secrets: WRITE_TOKENS from /etc/skytok/env; TELEGRAM_TOKEN and OWNER_ID (owner Telegram id) from /etc/skytok/telegram-bot.env
+# (root-only, never in the repo). Data: /var/lib/skytok/telegram-bot/{admins,users,requests,sessions}.json.
+[Unit]
+Description=SkyTok Telegram bot (badge admin panel)
+After=network-online.target skytok.service
+Wants=network-online.target
+
+[Service]
+User=skytok
+Group=skytok
+EnvironmentFile=/etc/skytok/env
+EnvironmentFile=/etc/skytok/telegram-bot.env
+WorkingDirectory=/opt/skytok/server/telegram-bot
+ExecStart=/usr/bin/node /opt/skytok/server/telegram-bot/bot.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/skytok
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

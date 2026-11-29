@@ -1,0 +1,9 @@
+Package: com.m3owmeres.meowtok
+Name: MeowTok
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: MeowTok — TikTok iOS cosmetic mod by m3owmeres (uses SkyTok code — © @nebeesny)
+Author: m3owmeres
+Maintainer: m3owmeres
+Section: Tweaks
+Depends: mobilesubstrate

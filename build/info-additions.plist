@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>meowtok сохраняет скачанные видео в вашу медиатеку.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>meowtok сохраняет скачанные видео в вашу медиатеку.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>meowtok распознаёт речь в видео прямо на телефоне, чтобы пропускать рекламу по вашим фразам. Звук никуда не отправляется.</string>
+	<key>MeowTokBuildHash</key>
+	<string>u0sQnQJebDeiVUQGr0FslgjehSIePgIVuW7vo5CoikU=</string>
+	<key>MeowTokBuildSignature</key>
+	<string>MEUCIQCL3raM/K+tciT5ONqiK1qeUAuSFwiMK3l6pi1teQE/uAIgbBhixRTWLqhspH8B05we/NAZFhNosq8NTtuU1YG80d8=</string>
+	<key>UIFileSharingEnabled</key>
+	<false/>
+</dict>
+</plist>

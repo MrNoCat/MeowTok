@@ -1,0 +1,73 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+//
+// 2.1.31 (owner: «сделай, чтобы огонёк продлевался и без входа в TikTok, если это возможно»). The reference wakes its own
+// process at the chosen minute with Android's exact alarm; iOS gives an app nothing like that. What iOS does give TikTok
+// (its Info.plist asks for «fetch» and «remote-notification»): background fetch, when iOS decides and «Обновление
+// контента» is on for TikTok, and the silent pushes TikTok's servers send. On every such wake the day's round is checked
+// exactly as on opening TikTok (due and not done yet → it runs, to the people chosen in «Огонёк»), inside a background
+// task so iOS lets it finish. TikTok's own handler still runs; its completion is passed back when the round is over or
+// after 25 s, whichever comes first, so iOS never waits past its limit. A swiped-away TikTok is not woken by iOS at all.
+#import <UIKit/UIKit.h>
+#import "CLDStreak.h"
+#import "CLDLogger.h"
+
+@interface CLDStreak (Wake)
+- (void)evaluateScheduleTriggerWithReason:(NSString *)reason;
+@end
+
+static void CLDStreakWakeRun(NSString *why, void (^done)(void)) {
+    __block BOOL finished = NO;
+    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    void (^finish)(void) = ^{
+        if (finished) return;
+        finished = YES;
+        if (done) done();
+        if (task != UIBackgroundTaskInvalid) { [UIApplication.sharedApplication endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
+    };
+    if (!CLDStreak.shared.isEnabled) { finish(); return; }
+    task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"meowtok.streak" expirationHandler:^{ finish(); }];
+    static int said;
+    if (said++ < 6) CLDLog(@"streak wake: %@ (app %ld)", why, (long)UIApplication.sharedApplication.applicationState);
+    @try { [CLDStreak.shared evaluateScheduleTriggerWithReason:why]; } @catch (__unused NSException *e) {}
+    // the round sends one by one; 25 s covers a day's list and stays under iOS's 30 s
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
+}
+
+%group WakeFetch
+%hook AppDelegate
+- (void)application:(UIApplication *)app performFetchWithCompletionHandler:(void (^)(UIBackgroundFetchResult))completion {
+    __block UIBackgroundFetchResult theirs = UIBackgroundFetchResultNoData;
+    __block BOOL theirsDone = NO, oursDone = NO, passed = NO;
+    void (^maybe)(void) = ^{ if (theirsDone && oursDone && !passed) { passed = YES; if (completion) completion(theirs); } };
+    %orig(app, ^(UIBackgroundFetchResult r) { dispatch_async(dispatch_get_main_queue(), ^{ theirs = r; theirsDone = YES; maybe(); }); });
+    CLDStreakWakeRun(@"фоновое обновление iOS", ^{ oursDone = YES; maybe(); });
+}
+%end
+%end
+
+%group WakePush
+%hook HTSBootAppDelegate
+- (void)application:(UIApplication *)app didReceiveRemoteNotification:(NSDictionary *)info fetchCompletionHandler:(void (^)(UIBackgroundFetchResult))completion {
+    if (app.applicationState != UIApplicationStateBackground) { %orig; return; }
+    __block UIBackgroundFetchResult theirs = UIBackgroundFetchResultNoData;
+    __block BOOL theirsDone = NO, oursDone = NO, passed = NO;
+    void (^maybe)(void) = ^{ if (theirsDone && oursDone && !passed) { passed = YES; if (completion) completion(theirs); } };
+    %orig(app, info, ^(UIBackgroundFetchResult r) { dispatch_async(dispatch_get_main_queue(), ^{ theirs = r; theirsDone = YES; maybe(); }); });
+    CLDStreakWakeRun(@"пуш в фоне", ^{ oursDone = YES; maybe(); });
+}
+%end
+%end
+
+BOOL CLDModDisabled(void);
+%ctor {
+    if (CLDModDisabled()) return;
+    Class ad = objc_getClass("AppDelegate"), boot = objc_getClass("HTSBootAppDelegate");
+    if (ad && class_getInstanceMethod(ad, @selector(application:performFetchWithCompletionHandler:))) %init(WakeFetch);
+    if (boot && class_getInstanceMethod(boot, @selector(application:didReceiveRemoteNotification:fetchCompletionHandler:))) %init(WakePush);
+    // A launch straight into the background (iOS woke a closed TikTok for a fetch or a push): checked once it is up.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) CLDStreakWakeRun(@"запуск в фоне", nil);
+        // ask iOS to wake TikTok for background fetch as often as it allows, while the streak is on
+        if (CLDStreak.shared.isEnabled) [UIApplication.sharedApplication setMinimumBackgroundFetchInterval:UIApplicationBackgroundFetchIntervalMinimum];
+    });
+}
