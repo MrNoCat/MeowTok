@@ -98,7 +98,6 @@ struct StoreView: View {
                     if shown.isEmpty {
                         Text(T("Ничего не нашлось.")).font(Font2.rounded(15)).foregroundColor(Palette.muted).padding(.top, 24)
                     }
-                    TelegramCard().id(model.language).padding(.top, 4)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -345,22 +344,5 @@ struct ProductCard: View {
         }
         .card(padding: 16, highlighted: isMeowTok && model.updateAvailable)
         .contentShape(Rectangle())
-    }
-}
-
-struct TelegramCard: View {
-    var body: some View {
-        Link(destination: URL(string: "https://t.me/MeowTok_Mod")!) {
-            HStack(spacing: 14) {
-                SparkIcon(systemName: "paperplane.fill", size: 46)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(T("Канал в Telegram")).font(Font2.rounded(16.5, .bold)).foregroundColor(Palette.text)
-                    Text(T("Новости и обновления: @m3owmeres")).font(Font2.rounded(13.5)).foregroundColor(Palette.muted)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right").font(.system(size: 14, weight: .bold)).foregroundColor(Palette.sky)
-            }
-            .card(padding: 15, fill: Palette.accent.opacity(0.16), highlighted: true)
-        }
     }
 }
