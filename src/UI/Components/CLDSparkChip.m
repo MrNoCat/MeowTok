@@ -1,6 +1,7 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 #import "CLDSparkChip.h"
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 #import "CLDShapes.h"
 
 // A row's icon chip (0.85: per design system — the frame never changes):
@@ -58,6 +59,17 @@
             _ring.strokeColor = t.hairline.CGColor;
             _ring.lineWidth = 1.2;
             break;
+        case CLDDesignNewYear: {
+            // Christmas ornament medallion: warm festive bauble with golden rim!
+            CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+            UIColor *gold = [CLDTheme colorFromHex:pal.accent];
+            UIColor *berry = [CLDTheme colorFromHex:pal.secondary];
+            self.backgroundColor = _soft ? [berry colorWithAlphaComponent:0.26] : berry;
+            _glyph.tintColor = _soft ? gold : [CLDTheme colorFromHex:pal.frost];
+            _ring.lineWidth = 1.45;
+            _ring.strokeColor = [gold colorWithAlphaComponent:_soft ? 0.62 : 0.90].CGColor;
+            break;
+        }
         default:
             // MeowTok signature squircle chip: soft tinted fill + subtle glowing accent rim.
             self.backgroundColor = _soft ? [t.accentBright colorWithAlphaComponent:0.18] : t.accentBright;

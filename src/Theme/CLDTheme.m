@@ -1,5 +1,7 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
+#import "CLDLoc.h"
 #import <objc/message.h>
 #import "CLDFontHook.h"
 
@@ -110,8 +112,9 @@ static CLDAccentTokens ThemeTokens(void) {
 NSString * const CLDDesignDidChangeNotification = @"CLDDesignDidChangeNotification";
 
 static CLDDesign CLDDesignNow(void) {
+    if (CLDNewYearEnabled()) return CLDDesignNewYear;
     NSInteger v = [CLDSettings.shared integerForKey:@"design.style"];
-    return v >= 0 && v <= 2 ? (CLDDesign)v : CLDDesignMaterial;
+    return v >= 0 && v <= 3 ? (CLDDesign)v : CLDDesignMaterial;
 }
 
 // Nothing UI: light or dark, as TikTok / iOS show it now.
@@ -144,6 +147,7 @@ static BOOL CLDAppearanceLight(void) {
     switch (CLDDesignNow()) {
         case CLDDesignGlass: return @"Liquid Glass";
         case CLDDesignNothing: return @"Nothing UI";
+        case CLDDesignNewYear: return CLDL(@"Новый год");
         default: return @"MeowTok";
     }
 }
@@ -251,38 +255,54 @@ static BOOL CLDAppearanceLight(void) {
 // Nothing UI: black / white and greys only (the accent still colours TikTok — «Цвета TikTok под акцент»).
 // Liquid Glass: translucent whites over the page; the glass itself is a material (CLDSurfaceView).
 - (UIColor *)bg {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg0];
     if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0xF2F2F2 : 0x000000];
     return [CLDTheme colorFromHex:TokensFor(self.accent).bg0];
 }
 - (UIColor *)surface {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().surface];
     if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0xFFFFFF : 0x0F0F0F];
     if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.07];
     return [CLDTheme colorFromHex:TokensFor(self.accent).surface];
 }
 - (UIColor *)surface2 {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().surface2];
     if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0xE8E8E8 : 0x1C1C1C];
     if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.11];
     return [CLDTheme colorFromHex:TokensFor(self.accent).surface2];
 }
-- (UIColor *)accentBright { return [CLDTheme adjustSaturation:[CLDTheme colorFromHex:TokensFor(self.accent).accentBright] by:[CLDTheme accentSaturation]]; }
-- (UIColor *)accentPillBg { return [CLDTheme adjustSaturation:[CLDTheme colorFromHex:TokensFor(self.accent).pillBg] by:[CLDTheme accentSaturation]]; }
-- (UIColor *)accentPillFg { return [CLDTheme adjustSaturation:[CLDTheme colorFromHex:TokensFor(self.accent).pillFg] by:[CLDTheme accentSaturation]]; }
+- (UIColor *)accentBright {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent];
+    return [CLDTheme adjustSaturation:[CLDTheme colorFromHex:TokensFor(self.accent).accentBright] by:[CLDTheme accentSaturation]];
+}
+- (UIColor *)accentPillBg {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().pillBg];
+    return [CLDTheme adjustSaturation:[CLDTheme colorFromHex:TokensFor(self.accent).pillBg] by:[CLDTheme accentSaturation]];
+}
+- (UIColor *)accentPillFg {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().pillFg];
+    return [CLDTheme adjustSaturation:[CLDTheme colorFromHex:TokensFor(self.accent).pillFg] by:[CLDTheme accentSaturation]];
+}
 - (UIColor *)glow {
+    if (CLDDesignNow() == CLDDesignNewYear) return [[CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] colorWithAlphaComponent:0.26];
     if (CLDDesignNow() == CLDDesignNothing) return UIColor.clearColor;
     return [[CLDTheme colorFromHex:TokensFor(self.accent).accentBright] colorWithAlphaComponent:CLDDesignNow() == CLDDesignGlass ? 0.45 : 0.20];
 }
 - (BOOL)themed            { return self.accent == CLDAccentTheme && CLDThemeDict() != nil; }
 - (UIColor *)textPrimary  {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().textPrimary];
     if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0x0A0A0A : 0xF5F5F5];
     if (CLDDesignNow() == CLDDesignGlass) return [CLDTheme colorFromHex:0xFFFFFF];
     return [CLDTheme colorFromHex:self.themed ? CLDThemeRGB(@"onSurface", 0xECF3EE) : 0xECF3EE];
 }
 - (UIColor *)textMuted    {
+    if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().textMuted];
     if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0x6E6E6E : 0x8E8E8E];
     if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.62];
     return [CLDTheme colorFromHex:self.themed ? CLDThemeRGB(@"onSurfaceVariant", 0x9FB2A6) : 0x9FB2A6];
 }
 - (UIColor *)hairline {
+    if (CLDDesignNow() == CLDDesignNewYear) return [[CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] colorWithAlphaComponent:0.24];
     if (CLDDesignNow() == CLDDesignNothing) return CLDAppearanceLight() ? [UIColor colorWithWhite:0 alpha:0.14] : [UIColor colorWithWhite:1 alpha:0.16];
     if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.22];
     uint32_t c = 0xFFFFFF; CGFloat a = 0.07;

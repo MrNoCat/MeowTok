@@ -12,6 +12,7 @@ typedef NS_ENUM(NSInteger, CLDDesign) {
     CLDDesignMaterial = 0,   // Material 3 — tonal accent surfaces (the look up to 0.84)
     CLDDesignGlass    = 1,   // Liquid Glass — Apple's glass (UIGlassEffect on iOS 26+, a live material before)
     CLDDesignNothing  = 2,   // Nothing UI — monochrome, dot-matrix type, hairlines, crisp motion
+    CLDDesignNewYear  = 3,   // New Year — winter night palette, snowfall, garland, frost & snowdrifts
 };
 FOUNDATION_EXPORT NSString * const CLDDesignDidChangeNotification;
 

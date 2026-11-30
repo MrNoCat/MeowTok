@@ -7,7 +7,9 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 #import "CLDVersion.h"
+#import "CLDLoc.h"
 
 BOOL CLDModDisabled(void);
 
@@ -71,14 +73,21 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
     gSplashShown = YES;
 
     CLDTheme *t = CLDTheme.shared;
+    BOOL nySplash = CLDNewYearEnabled() && CLDNewYearFXEnabled();
     UIColor *acc = t.accentBright ?: [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1];
     UIColor *topBg = CLDSplashTone(acc, 0.95, 0.86);
     UIColor *midBg = CLDSplashTone(acc, 0.92, 0.64);
     UIColor *botBg = CLDSplashTone(acc, 0.88, 0.36);
+    if (nySplash) {
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        topBg = [CLDTheme colorFromHex:pal.surface2];
+        midBg = [CLDTheme colorFromHex:pal.surface];
+        botBg = [CLDTheme colorFromHex:pal.bg0];
+    }
 
-    BOOL brightBg = CLDSplashIsBright(midBg);
-    UIColor *fgMain = brightBg ? [UIColor colorWithWhite:0.08 alpha:1] : UIColor.whiteColor;
-    UIColor *fgSub  = brightBg ? [UIColor colorWithWhite:0.12 alpha:0.72] : [UIColor colorWithWhite:1 alpha:0.82];
+    BOOL brightBg = !nySplash && CLDSplashIsBright(midBg);
+    UIColor *fgMain = brightBg ? [UIColor colorWithWhite:0.08 alpha:1] : (nySplash ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().textPrimary] : UIColor.whiteColor);
+    UIColor *fgSub  = brightBg ? [UIColor colorWithWhite:0.12 alpha:0.72] : (nySplash ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] : [UIColor colorWithWhite:1 alpha:0.82]);
 
     UIWindow *w = [[UIWindow alloc] initWithWindowScene:scene];
     w.windowLevel = UIWindowLevelAlert + 500;
@@ -97,9 +106,16 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
     grad.endPoint = CGPointMake(0.65, 1.0);
     [vc.view.layer insertSublayer:grad atIndex:0];
 
+    if (nySplash) {
+        CAEmitterLayer *snow = CLDNewYearMakeSnowLayer(grad.frame, 1);
+        [vc.view.layer addSublayer:snow];
+        UIView *gar = CLDNewYearMakeGarlandView(CGRectMake(0, 44, grad.frame.size.width, 36), 11, NO);
+        [vc.view addSubview:gar];
+    }
+
     UIView *glow = [UIView new];
     glow.translatesAutoresizingMaskIntoConstraints = NO;
-    glow.backgroundColor = [UIColor colorWithWhite:brightBg ? 0.0 : 1.0 alpha:0.18];
+    glow.backgroundColor = nySplash ? [acc colorWithAlphaComponent:0.24] : [UIColor colorWithWhite:brightBg ? 0.0 : 1.0 alpha:0.18];
     glow.layer.cornerRadius = 86;
     [vc.view addSubview:glow];
 
@@ -126,9 +142,9 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
     logo.backgroundColor = botBg;
     [logoWrap addSubview:logo];
 
-    UIImageView *paw = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"pawprint.fill"
+    UIImageView *paw = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(nySplash ? @"snowflake" : @"pawprint.fill")
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:25 weight:UIImageSymbolWeightBold]]];
-    paw.tintColor = fgMain;
+    paw.tintColor = nySplash ? acc : fgMain;
     paw.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *title = [UILabel new];
@@ -152,7 +168,9 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
 
     UILabel *sub = [UILabel new];
     sub.translatesAutoresizingMaskIntoConstraints = NO;
-    sub.text = [NSString stringWithFormat:@"v%@ · @m3owmeres", CLDVersionString()];
+    sub.text = nySplash
+        ? [NSString stringWithFormat:CLDL(@"С Новым годом · v%@ · @m3owmeres"), CLDVersionString()]
+        : [NSString stringWithFormat:@"v%@ · @m3owmeres", CLDVersionString()];
     sub.textColor = fgSub;
     sub.font = [t bodyFontOfSize:14 weight:UIFontWeightSemibold];
     [vc.view addSubview:sub];

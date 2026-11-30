@@ -23,6 +23,7 @@
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 #import "CLDShapes.h"
 #import "CLDRegistry.h"
 #import "CLDLogger.h"
@@ -1631,11 +1632,21 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         self.layer.borderColor = th.hairline.CGColor;
         UIColor *ink = th.textPrimary;
         iconC = [ink colorWithAlphaComponent:0.55]; labelC = th.bg; selIconC = th.bg; pillC = ink;
+    } else if (design == CLDDesignNewYear) {   // New Year: deep festive evergreen/midnight capsule with golden rim + snow cap!
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        self.backgroundColor = [[CLDTheme colorFromHex:pal.surface] colorWithAlphaComponent:0.95];
+        self.layer.borderWidth = 1.15;
+        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.46].CGColor;
+        iconC = [[CLDTheme colorFromHex:pal.frost] colorWithAlphaComponent:0.72];
+        labelC = [CLDTheme colorFromHex:pal.pillFg];
+        selIconC = [CLDTheme colorFromHex:pal.pillFg];
+        pillC = [CLDTheme colorFromHex:pal.pillBg];
     } else {
         self.layer.borderWidth = 1;
         self.backgroundColor = CLDAdaptiveTone(0.2, 0.92) ?: CLDTone(0.20, 0.17);
         self.layer.borderColor = (CLDAdaptiveTone(0.38, 1) ?: CLDTone(0.16, 0.30)).CGColor;
     }
+    CLDNewYearApplySnowCap(self, self.layer.cornerRadius > 0 ? self.layer.cornerRadius : 24, 6.5, design == CLDDesignNewYear);
     NSArray *outline = @[@"house", @"person.2", @"envelope", @"person", @"bag", @"magnifyingglass"];
     NSArray *filled = @[@"house.fill", @"person.2.fill", @"envelope.fill", @"person.fill", @"bag.fill", @"magnifyingglass"];
     NSMutableString *sig = [NSMutableString stringWithFormat:@"%ld|%d|%.3f|%@|d%ld%d%d", (long)sel, gAvatar != nil, CLDAccentHue(), CLDAdaptiveColor(), (long)design, th.nothingLight, _glassLight];
@@ -1680,9 +1691,15 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         if (it.plus) {
             it.icon.image = CLDSymbol(@"plus", 22, UIImageSymbolWeightSemibold);
             // Liquid Glass: «+» is a solid key in the ink of the glyphs (white on dark glass, black on light).
-            it.icon.tintColor = design == 1 ? (_glassLight ? UIColor.whiteColor : UIColor.blackColor) : design == 2 ? th.bg : CLDTone(0.60, 0.16);
-            it.pill.backgroundColor = design == 1 ? (_glassLight ? [UIColor colorWithWhite:0.08 alpha:0.92] : [UIColor colorWithWhite:1 alpha:0.94])
-                                    : design == 2 ? th.textPrimary : CLDTone(0.12, 0.94);
+            if (design == CLDDesignNewYear) {
+                CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+                it.icon.tintColor = [CLDTheme colorFromHex:pal.frost];
+                it.pill.backgroundColor = [CLDTheme colorFromHex:pal.secondary];
+            } else {
+                it.icon.tintColor = design == 1 ? (_glassLight ? UIColor.whiteColor : UIColor.blackColor) : design == 2 ? th.bg : CLDTone(0.60, 0.16);
+                it.pill.backgroundColor = design == 1 ? (_glassLight ? [UIColor colorWithWhite:0.08 alpha:0.92] : [UIColor colorWithWhite:1 alpha:0.94])
+                                        : design == 2 ? th.textPrimary : CLDTone(0.12, 0.94);
+            }
             // 2.1.24: Liquid Glass — the reference's «+»: the key in the glyphs' ink with the accent showing at its two sides
             CALayer *edge = nil;
             for (CALayer *l in it.pill.layer.sublayers) if ([l.name isEqualToString:@"cld.plusEdge"]) edge = l;

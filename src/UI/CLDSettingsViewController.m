@@ -7,6 +7,7 @@
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 #import "CLDSurfaceView.h"
 #import "CLDRowView.h"
 #import "CLDSheet.h"
@@ -949,30 +950,59 @@ static AVAudioPlayer *gMeow;
     logo = CLDAccentLogo(logo);
     CLDTheme *t = CLDTheme.shared;
 
+    UIView *logoBox = [UIView new];
+    logoBox.translatesAutoresizingMaskIntoConstraints = NO;
+    logoBox.clipsToBounds = NO;
+    [logoBox.widthAnchor constraintEqualToConstant:56].active = YES;
+    [logoBox.heightAnchor constraintEqualToConstant:56].active = YES;
+
     UIImageView *iv = [[UIImageView alloc] initWithImage:logo];
     iv.layer.cornerRadius = 14;
     iv.layer.cornerCurve = kCACornerCurveContinuous;
     iv.clipsToBounds = YES;
     iv.translatesAutoresizingMaskIntoConstraints = NO;
-    [iv.widthAnchor constraintEqualToConstant:56].active = YES;
-    [iv.heightAnchor constraintEqualToConstant:56].active = YES;
+    [logoBox addSubview:iv];
+    [NSLayoutConstraint activateConstraints:@[
+        [iv.topAnchor constraintEqualToAnchor:logoBox.topAnchor],
+        [iv.bottomAnchor constraintEqualToAnchor:logoBox.bottomAnchor],
+        [iv.leadingAnchor constraintEqualToAnchor:logoBox.leadingAnchor],
+        [iv.trailingAnchor constraintEqualToAnchor:logoBox.trailingAnchor],
+    ]];
+
+    BOOL ny = CLDNewYearEnabled();
+    if (ny) {
+        iv.layer.borderWidth = 1.6;
+        iv.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.85].CGColor;
+        UIImageView *hat = [[UIImageView alloc] initWithImage:CLDNewYearSantaHatImage(30)];
+        hat.translatesAutoresizingMaskIntoConstraints = NO;
+        hat.transform = CGAffineTransformMakeRotation(0.24);
+        [logoBox addSubview:hat];
+        [NSLayoutConstraint activateConstraints:@[
+            [hat.widthAnchor constraintEqualToConstant:30],
+            [hat.heightAnchor constraintEqualToConstant:30],
+            [hat.trailingAnchor constraintEqualToAnchor:logoBox.trailingAnchor constant:9],
+            [hat.topAnchor constraintEqualToAnchor:logoBox.topAnchor constant:-11],
+        ]];
+    }
 
     UILabel *name = [UILabel new];
-    name.text = @"meowtok";
+    name.text = ny ? @"❄️ meowtok" : @"meowtok";
     name.font = [t bodyFontOfSize:24 weight:UIFontWeightBold];
     name.textColor = t.textPrimary;
     name.userInteractionEnabled = YES;
     [name addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(catTap)]];
 
     UILabel *ver = [UILabel new];
-    ver.text = [NSString stringWithFormat:CLDL(@"версия %@ · сборка %d · @m3owmeres"), CLDVersionString(), CLD_BUILD];
+    ver.text = ny
+        ? [NSString stringWithFormat:CLDL(@"С Новым годом · v%@ · @m3owmeres"), CLDVersionString()]
+        : [NSString stringWithFormat:CLDL(@"версия %@ · сборка %d · @m3owmeres"), CLDVersionString(), CLD_BUILD];
     ver.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
-    ver.textColor = t.textMuted;
+    ver.textColor = ny ? t.accentBright : t.textMuted;
     UIStackView *texts = [[UIStackView alloc] initWithArrangedSubviews:@[name, ver]];
     texts.axis = UILayoutConstraintAxisVertical;
     texts.spacing = 2;
 
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[iv, texts]];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[logoBox, texts]];
     row.axis = UILayoutConstraintAxisHorizontal;
     row.alignment = UIStackViewAlignmentCenter;
     row.spacing = 14;
@@ -1509,13 +1539,25 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 - (void)applyDesign:(NSInteger)i {
     if (i == CLDTheme.shared.design) return;
     __weak typeof(self) ws = self;
-                [CLDSettings.shared setInteger:i forKey:@"design.style"];
+    BOOL isNY = (i == CLDDesignNewYear);
+    if (isNY && CLDTheme.shared.design != CLDDesignNewYear) {
+        [CLDSettings.shared setInteger:CLDTheme.shared.design forKey:@"newYear.prevDesign"];
+    }
+    [CLDSettings.shared setBool:isNY forKey:@"theme.newYear"];
+    [CLDSettings.shared setInteger:i forKey:@"design.style"];
     [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:CLDNewYearDidChangeNotification object:nil];
+    CLDNewYearRefreshGlobalOverlay();
     // The whole menu in the new style at once (no relaunch); the bar follows by itself.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [UIView transitionWithView:ws.view duration:NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ ? 0 : 0.3
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView transitionWithView:ws.view duration:0.3
                            options:UIViewAnimationOptionTransitionCrossDissolve
-                        animations:^{ [ws applyChrome]; [ws rebuild]; } completion:nil];
+                        animations:^{
+            for (UIViewController *vc in ws.navigationController.viewControllers) {
+                if ([vc isKindOfClass:CLDSettingsViewController.class]) [(CLDSettingsViewController *)vc applyChrome];
+            }
+            [ws rebuild];
+        } completion:nil];
         // 0.102: TikTok's own glass tab bar and panels (CLDTikTokGlass.x) are decided at its launch.
         BOOL ios26 = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){26, 0, 0}];
         if (ios26 && (i == 1 || CLDTikTokGlassOn()))
@@ -1525,11 +1567,11 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
                                onPick:^(NSInteger j) { if (j == 0) [ws relaunchApp]; }];
     });
 }
-// 2.1.31: the three design systems as small pictures under the row, chosen with one tap.
+// 2.1.31: the four design systems (MeowTok, Liquid Glass, Nothing UI, New Year) as tiles chosen with one tap.
 - (CLDRowView *)designTilesRow {
     NSMutableArray *pics = [NSMutableArray array];
-    for (NSInteger i = 0; i < 3; i++) { UIImage *p = [self designPreview:i]; [pics addObject:p ?: [UIImage new]]; }
-    CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:pics labels:[self designNames] chosen:CLDTheme.shared.design tile:CGSizeMake(104, 132)];
+    for (NSInteger i = 0; i < 4; i++) { UIImage *p = [self designPreview:i]; [pics addObject:p ?: [UIImage new]]; }
+    CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:pics labels:[self designNames] chosen:CLDTheme.shared.design tile:CGSizeMake(96, 132)];
     __weak typeof(self) ws = self;
     tiles.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws applyDesign:i]; }); };
     tiles.frame = CGRectMake(0, 0, 300, 132);
@@ -2276,6 +2318,11 @@ static UIColor *CLDHexColor(NSString *h) {
             return;
         }
         [CLDSettings.shared setBool:on forKey:key];
+        if ([key hasPrefix:@"newYear."]) {
+            [NSNotificationCenter.defaultCenter postNotificationName:CLDNewYearDidChangeNotification object:nil];
+            CLDNewYearRefreshGlobalOverlay();
+            dispatch_async(dispatch_get_main_queue(), ^{ [ws applyChrome]; [ws rebuild]; });
+        }
     };
     r.detail = [CLDTheme styled:[CLDSettingsViewController rowDetails][key]];
     __weak CLDRowView *wr = r;
@@ -2666,8 +2713,31 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         sw.thumbTintColor = on ? t.accentBright : nil;
     };
     paint(sw.on);
+    __weak typeof(self) ws = self;
     __weak UISwitch *wsw = sw;
     void (^flip)(BOOL) = ^(BOOL on) {
+        if ([key isEqualToString:@"theme.newYear"]) {
+            if (on && CLDTheme.shared.design != CLDDesignNewYear) {
+                [CLDSettings.shared setInteger:CLDTheme.shared.design forKey:@"newYear.prevDesign"];
+            }
+            NSInteger prev = [CLDSettings.shared integerForKey:@"newYear.prevDesign"];
+            if (prev < 0 || prev > 2) prev = 0;
+            [CLDSettings.shared setBool:on forKey:@"theme.newYear"];
+            [CLDSettings.shared setInteger:(on ? CLDDesignNewYear : prev) forKey:@"design.style"];
+            [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
+            [NSNotificationCenter.defaultCenter postNotificationName:CLDNewYearDidChangeNotification object:nil];
+            CLDNewYearRefreshGlobalOverlay();
+            [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [UIView transitionWithView:ws.view duration:0.3 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
+                    for (UIViewController *vc in ws.navigationController.viewControllers) {
+                        if ([vc isKindOfClass:CLDSettingsViewController.class]) [(CLDSettingsViewController *)vc applyChrome];
+                    }
+                    [ws rebuild];
+                } completion:nil];
+            });
+            return;
+        }
         [CLDSettings.shared setBool:on forKey:key];
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         [UIView animateWithDuration:0.3 animations:^{ paint(on); }];
@@ -2915,8 +2985,59 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             }];
         }],
         [self groupRow:CLDL(@"Дизайн-система")],
-        // 2.1.31 (owner: «у выбора дизайн-системы как в маргиТ: 3 дизайн-системы, мелкие их превью, нажатием выбираешь»)
+        // 2.1.31 (owner: «у выбора дизайн-системы как в маргиТ: дизайн-системы, мелкие их превью, нажатием выбираешь»)
         [self designTilesRow],
+        [self groupRow:CLDL(@"Новогодняя тема")],
+        [self fn:[self toggleRow:@"snowflake" title:CLDL(@"Новогодняя тема")
+                        subtitle:CLDL(@"снег, гирлянда, сугробы, зимняя палитра и эффекты") key:@"theme.newYear"]
+             key:@"theme.newYear" options:@[
+            [self previewRow:CLDNewYearMakeLivePreviewView() height:138],
+            [self valueRow:@"paintpalette.fill" title:CLDL(@"Новогодняя палитра")
+                     value:@[CLDL(@"Ёлка и золото"), CLDL(@"Морозная сказка"), CLDL(@"Рождественский бархат")][CLDNewYearPaletteIndex()]
+                       tap:^{
+                NSArray<UIColor *> *sw = @[
+                    [CLDTheme colorFromHex:0xFFD670],
+                    [CLDTheme colorFromHex:0x7DD3FC],
+                    [CLDTheme colorFromHex:0xF43F5E],
+                ];
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Новогодняя палитра")
+                                  options:@[CLDL(@"Ёлка и золото"), CLDL(@"Морозная сказка"), CLDL(@"Рождественский бархат")]
+                                 swatches:sw
+                                 selected:CLDNewYearPaletteIndex()
+                                   onPick:^(NSInteger i) {
+                    [CLDSettings.shared setInteger:i forKey:@"newYear.palette"];
+                    [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
+                    [NSNotificationCenter.defaultCenter postNotificationName:CLDNewYearDidChangeNotification object:nil];
+                    CLDNewYearRefreshGlobalOverlay();
+                    for (UIViewController *vc in ws.navigationController.viewControllers) {
+                        if ([vc isKindOfClass:CLDSettingsViewController.class]) [(CLDSettingsViewController *)vc applyChrome];
+                    }
+                    [ws rebuild];
+                }];
+            }],
+            [self toggleRow:@"cloud.snow.fill" title:CLDL(@"Снегопад")
+                   subtitle:CLDL(@"3-слойный плавный GPU-снегопад по всему TikTok") key:@"newYear.snow"],
+            [self valueRow:@"wind.snow" title:CLDL(@"Интенсивность снега")
+                     value:@[CLDL(@"Лёгкий"), CLDL(@"Средний"), CLDL(@"Метель")][CLDNewYearSnowDensity()]
+                       tap:^{
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Интенсивность снега")
+                                  options:@[CLDL(@"Лёгкий"), CLDL(@"Средний"), CLDL(@"Метель")]
+                                 swatches:nil
+                                 selected:CLDNewYearSnowDensity()
+                                   onPick:^(NSInteger i) {
+                    [CLDSettings.shared setInteger:i forKey:@"newYear.snowDensity"];
+                    [NSNotificationCenter.defaultCenter postNotificationName:CLDNewYearDidChangeNotification object:nil];
+                    CLDNewYearRefreshGlobalOverlay();
+                    [ws rebuild];
+                }];
+            }],
+            [self toggleRow:@"sparkles" title:CLDL(@"Мерцающая гирлянда")
+                   subtitle:CLDL(@"разноцветные лампочки на проводе сверху экрана") key:@"newYear.garland"],
+            [self toggleRow:@"mountain.2.fill" title:CLDL(@"Сугробы и иней на UI")
+                   subtitle:CLDL(@"снежные шапки на карточках, шторках и таббаре") key:@"newYear.frost"],
+            [self toggleRow:@"wand.and.stars" title:CLDL(@"Новогодние эффекты")
+                   subtitle:CLDL(@"взрыв снежинок при лайке, звезда на ползунке и новогодний запуск") key:@"newYear.fx"],
+        ]],
         [self groupRow:CLDL(@"Акцент")],
         [self accentPreviewRow],
         [self accentTilesRow],   // 2.1.26: the colours right in the list (the reference's palette)
@@ -3728,7 +3849,9 @@ static NSString *CLDFold(NSString *s) {
     CLDTheme *t = CLDTheme.shared;
     self.view.backgroundColor = t.bg;
     self.navigationController.view.backgroundColor = t.bg;
-    self.glow.colors = @[ (id)[t.glow colorWithAlphaComponent:0.28].CGColor, (id)t.bg.CGColor ];
+    self.glow.colors = (t.design == CLDDesignNewYear)
+        ? @[ (id)[t.accentBright colorWithAlphaComponent:0.22].CGColor, (id)[t.surface colorWithAlphaComponent:0.55].CGColor, (id)t.bg.CGColor ]
+        : @[ (id)[t.glow colorWithAlphaComponent:0.28].CGColor, (id)t.bg.CGColor ];
     UINavigationBar *bar = self.navigationController.navigationBar;
     bar.tintColor = t.accentBright;
     // Without an explicit appearance iOS swaps in its default (light) bar once content
@@ -3767,9 +3890,10 @@ static NSString *CLDFold(NSString *s) {
     self.search.keyboardAppearance = t.nothingLight ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
     self.search.tintColor = t.design == CLDDesignNothing ? t.textPrimary : t.accentBright;
     self.search.layer.borderWidth = 1.0;
-    self.search.layer.borderColor = (t.design == CLDDesignMaterial ? [t.accentBright colorWithAlphaComponent:0.24] : t.hairline).CGColor;
+    self.search.layer.borderColor = (t.design == CLDDesignNewYear ? [t.accentBright colorWithAlphaComponent:0.42]
+                                   : t.design == CLDDesignMaterial ? [t.accentBright colorWithAlphaComponent:0.24] : t.hairline).CGColor;
     self.search.font = [t bodyFontOfSize:16 weight:UIFontWeightRegular];
-    self.search.layer.cornerRadius = t.design == CLDDesignMaterial ? 18 : 24;
+    self.search.layer.cornerRadius = (t.design == CLDDesignMaterial || t.design == CLDDesignNewYear) ? 18 : 24;
     self.search.layer.cornerCurve = kCACornerCurveContinuous;
     self.search.clipsToBounds = YES;
     self.search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:CLDL(@"Поиск по настройкам")
@@ -4638,9 +4762,10 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
 }
 
 - (NSString *)styleName { return CLDTheme.shared.designName; }
-- (NSArray<NSString *> *)designNames { return @[@"MeowTok", @"Liquid Glass", @"Nothing UI"]; }
+- (NSArray<NSString *> *)designNames { return @[@"MeowTok", @"Liquid Glass", @"Nothing UI", CLDL(@"Новый год")]; }
 // 0.85: a small preview of each design system for the picker.
 - (UIImage *)designPreview:(NSInteger)i {
+    if (i == CLDDesignNewYear) return CLDNewYearDesignTilePreview(CGSizeMake(30, 30));
     UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30, 30)];
     UIColor *acc = CLDTheme.shared.accentBright;
     return [r imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {

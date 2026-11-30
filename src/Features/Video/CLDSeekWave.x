@@ -11,6 +11,7 @@
 #import <objc/runtime.h>
 #import "CLDSettings.h"
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 
 static const void *kSeekWaveKey = &kSeekWaveKey;
 static const CGFloat kLambda = 34;   // wave length, pt (stretched, photo 1)
@@ -181,15 +182,37 @@ static UIColor *CLDSeekWaveColor(void) {
     _rest.frame = CGRectMake(0, 0, s.width, s.height);
     _rest.path = r.CGPath;
 
+    BOOL nyFX = CLDNewYearEnabled() && CLDNewYearFXEnabled();
     _knob.hidden = (knobIdx == 2);
-    _knob.backgroundColor = c.CGColor;
-    if (knobIdx == 1) {
-        CGFloat d = MAX(9, line + 5);
-        _knob.bounds = CGRectMake(0, 0, d, d);
-        _knob.cornerRadius = d / 2.0;
+    if (nyFX) {
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        UIColor *gold = [CLDTheme colorFromHex:pal.accent];
+        _wave.shadowColor = gold.CGColor;
+        _wave.shadowOpacity = 0.65;
+        _wave.shadowRadius = 4.0;
+        _wave.shadowOffset = CGSizeZero;
+        _knob.backgroundColor = UIColor.clearColor.CGColor;
+        _knob.contents = (__bridge id)CLDNewYearStarImage(16, gold).CGImage;
+        _knob.contentsScale = UIScreen.mainScreen.scale;
+        _knob.bounds = CGRectMake(0, 0, 15, 15);
+        _knob.cornerRadius = 0;
+        _knob.shadowColor = gold.CGColor;
+        _knob.shadowOpacity = 0.9;
+        _knob.shadowRadius = 4.0;
+        _knob.shadowOffset = CGSizeZero;
     } else {
-        _knob.bounds = CGRectMake(0, 0, 3, MAX(14, s.height + 4));
-        _knob.cornerRadius = 1.5;
+        _wave.shadowOpacity = 0;
+        _knob.contents = nil;
+        _knob.shadowOpacity = 0;
+        _knob.backgroundColor = c.CGColor;
+        if (knobIdx == 1) {
+            CGFloat d = MAX(9, line + 5);
+            _knob.bounds = CGRectMake(0, 0, d, d);
+            _knob.cornerRadius = d / 2.0;
+        } else {
+            _knob.bounds = CGRectMake(0, 0, 3, MAX(14, s.height + 4));
+            _knob.cornerRadius = 1.5;
+        }
     }
     [CATransaction commit];
     [self placeOver:0];

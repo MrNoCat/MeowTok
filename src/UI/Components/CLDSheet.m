@@ -346,7 +346,9 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     UIView *c = _card.contentView;
 
     UIView *grabber = [UIView new];
-    grabber.backgroundColor = t.design == CLDDesignNothing ? [t.textPrimary colorWithAlphaComponent:0.3] : [t.textPrimary colorWithAlphaComponent:0.20];
+    grabber.backgroundColor = t.design == CLDDesignNewYear ? [t.accentBright colorWithAlphaComponent:0.55]
+                            : t.design == CLDDesignNothing ? [t.textPrimary colorWithAlphaComponent:0.3]
+                            : [t.textPrimary colorWithAlphaComponent:0.20];
     grabber.layer.cornerRadius = 2.5;
     grabber.translatesAutoresizingMaskIntoConstraints = NO;
     [c addSubview:grabber];

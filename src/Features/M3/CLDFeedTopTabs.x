@@ -9,6 +9,7 @@
 #import <objc/runtime.h>
 #import "CLDSettings.h"
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 
 static const void *kTopCapsuleKey = &kTopCapsuleKey;
 static const void *kTopPillKey = &kTopPillKey;
@@ -339,6 +340,14 @@ static void CLDStyleTopTabs(UIView *host) {
             pill.borderWidth = 1;
             pill.borderColor = [UIColor colorWithWhite:1 alpha:0.85].CGColor;
             pill.cornerRadius = MIN(target.size.height / 2, 9);
+        } else if (th.design == CLDDesignNewYear) {
+            CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+            capsule.backgroundColor = [[CLDTheme colorFromHex:pal.surface] colorWithAlphaComponent:0.92].CGColor;
+            capsule.borderWidth = 1.1;
+            capsule.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.55].CGColor;
+            pill.backgroundColor = [[CLDTheme colorFromHex:pal.secondary] colorWithAlphaComponent:0.72].CGColor;
+            pill.borderWidth = 0.9;
+            pill.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.85].CGColor;
         }
     }
     if (placed && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) {

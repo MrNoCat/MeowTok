@@ -1,6 +1,7 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 #import "CLDSurfaceView.h"
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 
 // A card of the mod's UI in the design system chosen (0.85):
 //  Material 3   — a tonal accent fill (the look up to 0.84, unchanged);
@@ -122,6 +123,16 @@
             self.layer.shadowRadius = 10;
             self.layer.shadowOffset = CGSizeMake(0, 4);
         }
+    } else if (d == CLDDesignNewYear && !_bare) {
+        // Festive winter card: deep evergreen/midnight fill, frosted golden rim & sculpted snowdrift cap on top!
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        self.backgroundColor = [CLDTheme colorFromHex:pal.surface];
+        self.layer.borderWidth = 1.15;
+        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.34].CGColor;
+        self.layer.shadowOpacity = _elevated ? 0.30 : 0.14;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowRadius = _elevated ? 18 : 10;
+        self.layer.shadowOffset = CGSizeMake(0, _elevated ? 8 : 4);
     } else if (_bare) {
         self.backgroundColor = UIColor.clearColor;
         self.layer.borderWidth = 0;
@@ -169,5 +180,6 @@
         [self sendSubviewToBack:_glass];
     }
     [self bringSubviewToFront:_content];
+    CLDNewYearApplySnowCap(self, R, 8.5, CLDTheme.shared.design == CLDDesignNewYear && !_bare);
 }
 @end

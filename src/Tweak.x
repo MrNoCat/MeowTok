@@ -52,7 +52,14 @@ BOOL CLDModDisabled(void);
             @"feature.loader"     : @YES,
             @"feature.accentTint" : @YES,
             @"feature.seekWave"   : @YES,   // 0.84: the custom seek bar can be switched off
-            @"design.style"       : @0,   // 0.85: 0 Material 3, 1 Liquid Glass, 2 Nothing UI
+            @"design.style"       : @0,   // 0.85: 0 Material 3, 1 Liquid Glass, 2 Nothing UI, 3 New Year
+            @"theme.newYear"      : @NO,
+            @"newYear.palette"    : @0,   // 0 Pine & Gold, 1 Frost & Aurora, 2 Velvet Crimson
+            @"newYear.snow"       : @YES,
+            @"newYear.snowDensity": @1,   // 0 Light, 1 Medium, 2 Blizzard
+            @"newYear.garland"    : @YES,
+            @"newYear.frost"      : @YES,
+            @"newYear.fx"         : @YES,
             @"feature.mood"       : @NO,
             @"feature.adaptiveUI" : @NO,
             @"mood.vibe"          : @0,

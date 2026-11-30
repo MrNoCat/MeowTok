@@ -2,6 +2,7 @@
 #import "CLDRowView.h"
 #import "CLDSparkChip.h"
 #import "CLDTheme.h"
+#import "CLDNewYearTheme.h"
 #import "CLDShapes.h"
 #import "CLDInfoCard.h"
 
@@ -184,7 +185,11 @@
 }
 - (void)paintTrackOnly {
     CLDTheme *t = CLDTheme.shared;
-    if (t.design == CLDDesignMaterial) [self m3Track];
+    if (t.design == CLDDesignNewYear) {
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        _track.fillColor = (self.on ? [CLDTheme colorFromHex:pal.secondary] : [CLDTheme colorFromHex:pal.surface2]).CGColor;
+        _track.strokeColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:self.on ? 0.85 : 0.35].CGColor;
+    } else if (t.design == CLDDesignMaterial) [self m3Track];
     else if (t.design == CLDDesignGlass) {
         _track.fillColor = (self.on ? [t.accentBright colorWithAlphaComponent:0.95] : [UIColor colorWithWhite:1 alpha:0.16]).CGColor;
     } else {
@@ -199,9 +204,14 @@
     _knob.bounds = CGRectMake(0, 0, kr.size.width, kr.size.height);
     _knob.center = CGPointMake(CGRectGetMidX(kr), CGRectGetMidY(kr));
     _knob.layer.cornerRadius = kr.size.height / 2;
-    if (t.design == CLDDesignMaterial) [self m3Knob];
-    else if (t.design == CLDDesignNothing) _knob.backgroundColor = self.on ? t.bg : [t.textPrimary colorWithAlphaComponent:0.85];
-    else _knob.backgroundColor = [UIColor colorWithWhite:1 alpha:_pressed ? 0.72 : 0.97];
+    if (t.design == CLDDesignNewYear) {
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        _knob.backgroundColor = [CLDTheme colorFromHex:self.on ? pal.frost : pal.textMuted];
+        _knob.layer.borderWidth = self.on ? 1.5 : 0;
+        _knob.layer.borderColor = [CLDTheme colorFromHex:pal.accent].CGColor;
+    } else if (t.design == CLDDesignMaterial) { _knob.layer.borderWidth = 0; [self m3Knob]; }
+    else if (t.design == CLDDesignNothing) { _knob.layer.borderWidth = 0; _knob.backgroundColor = self.on ? t.bg : [t.textPrimary colorWithAlphaComponent:0.85]; }
+    else { _knob.layer.borderWidth = 0; _knob.backgroundColor = [UIColor colorWithWhite:1 alpha:_pressed ? 0.72 : 0.97]; }
     _knobRim.frame = _knob.bounds;
     _knobRim.cornerRadius = kr.size.height / 2;
 }
