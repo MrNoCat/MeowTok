@@ -168,6 +168,10 @@
     [self dismissAfter:1.8];
 }
 
+- (void)dismiss {
+    [self dismissAfter:0.0];
+}
+
 - (void)dismissAfter:(NSTimeInterval)delay {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [UIView animateWithDuration:0.25 animations:^{

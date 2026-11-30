@@ -11,5 +11,6 @@
 - (void)setProgress:(double)fraction;                 // 0.0 … 1.0
 - (void)finishWithTitle:(NSString *)title subtitle:(NSString *)subtitle;  // success → auto-dismiss
 - (void)failWithTitle:(NSString *)title;              // error → auto-dismiss
+- (void)dismiss;                                      // dismiss immediately
 
 @end

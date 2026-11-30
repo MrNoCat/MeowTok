@@ -1,12 +1,11 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
 //
-// Скачивание реального аудио с TikTok (включая «Оригинальный звук») и прямая отправка
-// в плейлист Яндекс Музыки или плейлист «Локальные файлы» Spotify:
+// Добавление треков из TikTok напрямую в плейлисты Яндекс Музыки и Spotify:
 //   • Яндекс Музыка: встроенный вход в Яндекс ID (1 раз) → выбор/создание плейлиста →
 //     скачивание аудио с TikTok + ID3v2.3 теги → прямая UGC-загрузка прямо в плейлист.
-//   • Spotify: привязка папки «На моём iPhone → Spotify» (1 раз через security-scoped bookmark) →
-//     скачивание аудио с TikTok + ID3v2.3 теги → автоматическое копирование в плейлист «Локальные файлы».
-//   • Долгое нажатие на любую кнопку открывает настройки (сменить плейлист/папку, сохранить файл).
+//   • Spotify: встроенный вход в Spotify (1 раз) → выбор плейлиста / «Любимые треки» →
+//     прямое добавление трека через Spotify Web API в 1 нажатие (без файлов и без перекидывания).
+//   • Долгое нажатие на любую кнопку открывает настройки (сменить плейлист, аккаунт, скачать MP3).
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <AVFoundation/AVFoundation.h>
@@ -23,7 +22,13 @@
 
 static const void *kMusicFallbackVideoURLsKey = &kMusicFallbackVideoURLsKey;
 
-static NSString *const kPrefSpotifyBookmark = @"meowtok.music.spotifyBookmark";
+static NSString *const kPrefSpotifyToken         = @"meowtok.music.spotifyToken";
+static NSString *const kPrefSpotifyTokenExp      = @"meowtok.music.spotifyTokenExp";
+static NSString *const kPrefSpotifyUID           = @"meowtok.music.spotifyUID";
+static NSString *const kPrefSpotifyPlaylistID    = @"meowtok.music.spotifyPlaylistID";
+static NSString *const kPrefSpotifyPlaylistTitle = @"meowtok.music.spotifyPlaylistTitle";
+static NSString *const kSpotifyLikedPlaylistID   = @"__liked__";
+
 static NSString *const kPrefYMToken         = @"meowtok.music.ymToken";
 static NSString *const kPrefYMUID           = @"meowtok.music.ymUID";
 static NSString *const kPrefYMCookie        = @"meowtok.music.ymCookie";
@@ -525,95 +530,1177 @@ static void CLDDownloadAudioFromURLList(NSArray<NSURL *> *urls, NSUInteger idx,
 }
 @end
 
-#pragma mark - Spotify: Direct Copy to «On My iPhone → Spotify» (Local Files Playlist)
+#pragma mark - Spotify: Built-in Login + Auto Token Refresh + Direct Playlist API (No File Moving)
 
-static BOOL CLDSaveBookmarkForSpotifyFolder(NSURL *folderURL) {
-    if (!folderURL) return NO;
-    BOOL scoped = [folderURL startAccessingSecurityScopedResource];
-    NSError *err = nil;
-    NSData *bm = [folderURL bookmarkDataWithOptions:0
-                     includingResourceValuesForKeys:nil
-                                      relativeToURL:nil
-                                              error:&err];
-    if (!bm.length) {
-        bm = [folderURL bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
-                 includingResourceValuesForKeys:nil
-                                  relativeToURL:nil
-                                          error:&err];
-    }
-    if (scoped) [folderURL stopAccessingSecurityScopedResource];
-    if (bm.length) {
-        [NSUserDefaults.standardUserDefaults setObject:bm forKey:kPrefSpotifyBookmark];
-        return YES;
-    }
-    CLDLog(@"spotify bookmark failed: %@", err.localizedDescription);
-    return NO;
+static void CLDDownloadToFilesOnly(id musicModel, id aweme, NSString *fallbackQuery, void (^done)(void));
+static void CLDSpotifyEnsureToken(BOOL forceRefresh, BOOL allowLogin, void (^completion)(NSString *token));
+static void CLDSpotifyPickPlaylist(void (^completion)(BOOL ready));
+static void CLDSpotifyAddTrackID(NSString *token, NSString *trackID, NSString *trackLabel,
+                                 NSString *playlistID, NSString *playlistTitle,
+                                 CLDDownloadHUD *hud, BOOL allowRetry);
+
+// Weak proxy to prevent WKUserContentController -> handler retain cycles
+@interface CLDWeakScriptHandler : NSObject <WKScriptMessageHandler>
+@property (nonatomic, weak) id<WKScriptMessageHandler> target;
++ (instancetype)proxyWithTarget:(id<WKScriptMessageHandler>)target;
+@end
+
+@implementation CLDWeakScriptHandler
++ (instancetype)proxyWithTarget:(id<WKScriptMessageHandler>)target {
+    CLDWeakScriptHandler *p = [self new];
+    p.target = target;
+    return p;
+}
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    [self.target userContentController:userContentController didReceiveScriptMessage:message];
+}
+@end
+
+static NSString *CLDSpotifyTokenInterceptorJS(void) {
+    return
+    @"(function(){"
+     "if(window.__cldSpHooked)return;"
+     "window.__cldSpHooked=true;"
+     "function post(tok,exp,anon){"
+       "if(!tok||typeof tok!=='string'||tok.length<40)return;"
+       "try{window.webkit.messageHandlers.cldSpotify.postMessage({token:tok,exp:(typeof exp==='number'&&exp>0)?exp:0,anon:!!anon});}catch(e){}"
+     "}"
+     "function checkSessionTag(){"
+       "try{"
+         "var el=document.getElementById('session');"
+         "if(el&&el.textContent){"
+           "var j=JSON.parse(el.textContent);"
+           "if(j&&j.accessToken){post(j.accessToken,j.accessTokenExpirationTimestampMs||0,j.isAnonymous===true);}"
+         "}"
+       "}catch(e){}"
+     "}"
+     "var origFetch=window.fetch;"
+     "if(origFetch){"
+       "window.fetch=function(input,init){"
+         "try{"
+           "var h=(init&&init.headers)?init.headers:(input&&input.headers?input.headers:null);"
+           "var auth=null;"
+           "if(h){"
+             "if(typeof h.get==='function'){auth=h.get('authorization')||h.get('Authorization');}"
+             "else if(Array.isArray(h)){for(var i=0;i<h.length;i++){if(h[i]&&String(h[i][0]).toLowerCase()==='authorization'){auth=h[i][1];break;}}}"
+             "else if(typeof h==='object'){auth=h.authorization||h.Authorization;}"
+           "}"
+           "if(auth&&typeof auth==='string'&&auth.indexOf('Bearer ')===0){post(auth.slice(7).trim(),0,false);}"
+         "}catch(e){}"
+         "var p=origFetch.apply(this,arguments);"
+         "try{"
+           "var url=(typeof input==='string')?input:(input&&input.url?input.url:'');"
+           "if(url&&(url.indexOf('/api/token')!==-1||url.indexOf('get_access_token')!==-1)){"
+             "p.then(function(res){"
+               "try{res.clone().json().then(function(j){"
+                 "if(j&&j.accessToken){post(j.accessToken,j.accessTokenExpirationTimestampMs||0,j.isAnonymous===true);}"
+               "}).catch(function(){});}catch(e){}"
+             "}).catch(function(){});"
+           "}"
+         "}catch(e){}"
+         "return p;"
+       "};"
+     "}"
+     "var origSet=XMLHttpRequest.prototype.setRequestHeader;"
+     "if(origSet){"
+       "XMLHttpRequest.prototype.setRequestHeader=function(k,v){"
+         "try{if(k&&String(k).toLowerCase()==='authorization'&&typeof v==='string'&&v.indexOf('Bearer ')===0){post(v.slice(7).trim(),0,false);}}catch(e){}"
+         "return origSet.apply(this,arguments);"
+       "};"
+     "}"
+     "document.addEventListener('DOMContentLoaded',checkSessionTag);"
+     "var tries=0;"
+     "var iv=setInterval(function(){checkSessionTag();if(++tries>=18)clearInterval(iv);},400);"
+    "})();";
 }
 
-static NSURL *CLDResolveSpotifyFolderURL(void) {
-    NSData *bm = [NSUserDefaults.standardUserDefaults dataForKey:kPrefSpotifyBookmark];
-    if (!bm.length) return nil;
-    BOOL stale = NO;
-    NSError *err = nil;
-    NSURL *folder = [NSURL URLByResolvingBookmarkData:bm options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:&err];
-    if (folder && stale) CLDSaveBookmarkForSpotifyFolder(folder);
-    return folder;
-}
-
-static BOOL CLDCopyFileIntoFolderURL(NSURL *srcFile, NSURL *folder, NSString **outErr) {
-    if (!srcFile || !folder) return NO;
-    BOOL scoped = [folder startAccessingSecurityScopedResource];
-    NSString *name = srcFile.lastPathComponent ?: @"TikTok Track.mp3";
-    NSURL *dst = [folder URLByAppendingPathComponent:name];
-
-    __block BOOL ok = NO;
-    __block NSError *writeErr = nil;
-    NSError *coordErr = nil;
-    NSFileCoordinator *coord = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-    [coord coordinateWritingItemAtURL:dst options:NSFileCoordinatorWritingForReplacing error:&coordErr byAccessor:^(NSURL *newURL) {
-        NSFileManager *fm = NSFileManager.defaultManager;
-        if ([fm fileExistsAtPath:newURL.path]) {
-            [fm removeItemAtURL:newURL error:nil];
+static void CLDSpotifyHasSessionCookie(void (^cb)(BOOL hasCookie)) {
+    WKHTTPCookieStore *store = WKWebsiteDataStore.defaultDataStore.httpCookieStore;
+    [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        BOOL found = NO;
+        for (NSHTTPCookie *c in cookies) {
+            if ([c.name isEqualToString:@"sp_dc"] && c.value.length > 10
+                && [c.domain.lowercaseString containsString:@"spotify.com"]) {
+                found = YES;
+                break;
+            }
         }
-        NSError *cpErr = nil;
-        ok = [fm copyItemAtURL:srcFile toURL:newURL error:&cpErr];
-        if (!ok) {
-            NSData *data = [NSData dataWithContentsOfURL:srcFile];
-            if (data.length) ok = [data writeToURL:newURL options:NSDataWritingAtomic error:&cpErr];
-        }
-        writeErr = cpErr;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (cb) cb(found);
+        });
     }];
-    if (scoped) [folder stopAccessingSecurityScopedResource];
-    if (!ok && outErr) *outErr = writeErr.localizedDescription ?: coordErr.localizedDescription;
-    if (!ok) CLDLog(@"spotify direct copy failed: %@ / %@", writeErr.localizedDescription, coordErr.localizedDescription);
-    return ok;
 }
 
-static BOOL CLDCopyFileIntoBookmarkedSpotifyFolder(NSURL *srcFile, NSString **outErr) {
-    NSURL *folder = CLDResolveSpotifyFolderURL();
-    if (!folder) return NO;
-    return CLDCopyFileIntoFolderURL(srcFile, folder, outErr);
+static void CLDSpotifyClearCookies(void (^done)(void)) {
+    WKHTTPCookieStore *store = WKWebsiteDataStore.defaultDataStore.httpCookieStore;
+    [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        dispatch_group_t grp = dispatch_group_create();
+        for (NSHTTPCookie *c in cookies) {
+            if ([c.domain.lowercaseString containsString:@"spotify.com"]) {
+                dispatch_group_enter(grp);
+                [store deleteCookie:c completionHandler:^{ dispatch_group_leave(grp); }];
+            }
+        }
+        dispatch_group_notify(grp, dispatch_get_main_queue(), ^{
+            if (done) done();
+        });
+    }];
 }
 
-static void CLDPromptSpotifyFolderAndSave(NSURL *audioFile, NSString *trackTitle, CLDDownloadHUD *hud) {
-    UIViewController *root = CLDMusicRootVC();
-    if (!root) {
-        [hud failWithTitle:CLDL(@"Нет активного экрана для сохранения в Spotify")];
+static void CLDSpotifyLogout(void (^done)(void)) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    [ud removeObjectForKey:kPrefSpotifyToken];
+    [ud removeObjectForKey:kPrefSpotifyTokenExp];
+    [ud removeObjectForKey:kPrefSpotifyUID];
+    [ud removeObjectForKey:kPrefSpotifyPlaylistID];
+    [ud removeObjectForKey:kPrefSpotifyPlaylistTitle];
+    CLDSpotifyClearCookies(done);
+}
+
+static void CLDSpotifySaveToken(NSString *token, double expMs) {
+    if (!token.length) return;
+    double now = NSDate.date.timeIntervalSince1970;
+    double expSec = (expMs > 1000000000000.0) ? (expMs / 1000.0) : (expMs > now ? expMs : (now + 3000.0));
+    if (expSec < now + 120.0) expSec = now + 3000.0;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    [ud setObject:token forKey:kPrefSpotifyToken];
+    [ud setDouble:expSec forKey:kPrefSpotifyTokenExp];
+}
+
+// Built-in dark Spotify Login sheet (captures sp_dc cookie + live Web Player Bearer token automatically)
+@interface CLDSpotifyAuthVC : UIViewController <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, copy) NSString *capturedToken;
+@property (nonatomic, assign) double capturedExpMs;
+@property (nonatomic, copy) void (^onFinish)(NSString *token);
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL awaitingOpenPlayer;
+@end
+
+@implementation CLDSpotifyAuthVC
+- (void)dealloc {
+    @try {
+        [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"cldSpotify"];
+    } @catch (__unused NSException *e) {}
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.07 alpha:1.0];
+
+    UIView *header = [UIView new];
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+    header.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.09 alpha:1.0];
+    [self.view addSubview:header];
+
+    UIView *grabber = [UIView new];
+    grabber.translatesAutoresizingMaskIntoConstraints = NO;
+    grabber.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.24];
+    grabber.layer.cornerRadius = 2.0;
+    [header addSubview:grabber];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [cancelBtn setTitle:CLDL(@"Отмена") forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[UIColor colorWithWhite:0.88 alpha:1.0] forState:UIControlStateNormal];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    cancelBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    cancelBtn.layer.cornerRadius = 16.0;
+    cancelBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    cancelBtn.contentEdgeInsets = UIEdgeInsetsMake(6, 13, 6, 13);
+    [cancelBtn addTarget:self action:@selector(cancelTap) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:cancelBtn];
+
+    UIButton *doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    doneBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [doneBtn setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
+    [doneBtn setTitleColor:[UIColor colorWithWhite:0.06 alpha:1.0] forState:UIControlStateNormal];
+    doneBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+    doneBtn.backgroundColor = [UIColor colorWithRed:0.114 green:0.725 blue:0.329 alpha:1.0]; // #1DB954
+    doneBtn.layer.cornerRadius = 16.0;
+    doneBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    doneBtn.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
+    [doneBtn addTarget:self action:@selector(doneTap) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:doneBtn];
+
+    UILabel *titleLbl = [UILabel new];
+    titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    titleLbl.text = CLDL(@"Вход в Spotify");
+    titleLbl.textColor = UIColor.whiteColor;
+    titleLbl.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+    titleLbl.textAlignment = NSTextAlignmentCenter;
+    titleLbl.adjustsFontSizeToFitWidth = YES;
+    titleLbl.minimumScaleFactor = 0.78;
+    [header addSubview:titleLbl];
+
+    UIView *sep = [UIView new];
+    sep.translatesAutoresizingMaskIntoConstraints = NO;
+    sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    [header addSubview:sep];
+
+    WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
+    WKUserContentController *ucc = [WKUserContentController new];
+    [ucc addScriptMessageHandler:[CLDWeakScriptHandler proxyWithTarget:self] name:@"cldSpotify"];
+    [ucc addUserScript:[[WKUserScript alloc] initWithSource:CLDSpotifyTokenInterceptorJS()
+                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                           forMainFrameOnly:NO]];
+    cfg.userContentController = ucc;
+
+    self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
+    self.webView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.webView.navigationDelegate = self;
+    self.webView.UIDelegate = self;
+    self.webView.customUserAgent = kDesktopSafariUA;
+    self.webView.opaque = NO;
+    self.webView.backgroundColor = self.view.backgroundColor;
+    [self.view addSubview:self.webView];
+
+    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    self.spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    self.spinner.color = [UIColor colorWithRed:0.114 green:0.725 blue:0.329 alpha:1.0];
+    self.spinner.hidesWhenStopped = YES;
+    [self.view addSubview:self.spinner];
+
+    [cancelBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [doneBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [titleLbl setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [header.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [header.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [header.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [header.heightAnchor constraintEqualToConstant:62.0],
+
+        [grabber.topAnchor constraintEqualToAnchor:header.topAnchor constant:8.0],
+        [grabber.centerXAnchor constraintEqualToAnchor:header.centerXAnchor],
+        [grabber.widthAnchor constraintEqualToConstant:38.0],
+        [grabber.heightAnchor constraintEqualToConstant:4.0],
+
+        [cancelBtn.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:14.0],
+        [cancelBtn.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-10.0],
+        [cancelBtn.heightAnchor constraintEqualToConstant:32.0],
+
+        [doneBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-14.0],
+        [doneBtn.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-10.0],
+        [doneBtn.heightAnchor constraintEqualToConstant:32.0],
+
+        [titleLbl.leadingAnchor constraintEqualToAnchor:cancelBtn.trailingAnchor constant:8.0],
+        [titleLbl.trailingAnchor constraintEqualToAnchor:doneBtn.leadingAnchor constant:-8.0],
+        [titleLbl.centerYAnchor constraintEqualToAnchor:cancelBtn.centerYAnchor],
+
+        [sep.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
+        [sep.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
+        [sep.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [sep.heightAnchor constraintEqualToConstant:0.5],
+
+        [self.webView.topAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [self.webView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.webView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.webView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+
+        [self.spinner.centerXAnchor constraintEqualToAnchor:self.webView.centerXAnchor],
+        [self.spinner.centerYAnchor constraintEqualToAnchor:self.webView.centerYAnchor],
+    ]];
+
+    [self.spinner startAnimating];
+    NSURL *loginURL = [NSURL URLWithString:@"https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"];
+    [self.webView loadRequest:[NSURLRequest requestWithURL:loginURL]];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if (!self.finished && (self.isBeingDismissed || self.presentingViewController == nil)) {
+        self.finished = YES;
+        @try { [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"cldSpotify"]; } @catch (__unused NSException *e) {}
+        void (^cb)(NSString *) = self.onFinish;
+        self.onFinish = nil;
+        if (cb) cb(self.capturedToken);
+    }
+}
+
+- (void)finishWithToken:(NSString *)token {
+    if (self.finished) return;
+    self.finished = YES;
+    if (token.length) CLDSpotifySaveToken(token, self.capturedExpMs);
+    @try { [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"cldSpotify"]; } @catch (__unused NSException *e) {}
+    void (^cb)(NSString *) = self.onFinish;
+    self.onFinish = nil;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (cb) cb(token);
+    }];
+}
+
+- (void)cancelTap { [self finishWithToken:nil]; }
+
+- (void)doneTap {
+    if (self.capturedToken.length) {
+        [self finishWithToken:self.capturedToken];
         return;
     }
-    NSURL *savedFolder = CLDResolveSpotifyFolderURL();
-    [hud finishWithTitle:(trackTitle.length ? trackTitle : CLDL(@"Трек скачан"))
-                subtitle:CLDL(@"Выбери «На моём iPhone → Spotify» → Сохранить")];
+    __weak typeof(self) ws = self;
+    CLDSpotifyHasSessionCookie(^(BOOL hasCookie) {
+        if (!ws || ws.finished) return;
+        if (!hasCookie) {
+            [ws finishWithToken:nil];
+            return;
+        }
+        // User signed in (sp_dc exists) — ensure open.spotify.com mints the Bearer token
+        ws.awaitingOpenPlayer = YES;
+        [ws.spinner startAnimating];
+        if (![ws.webView.URL.host.lowercaseString isEqualToString:@"open.spotify.com"]) {
+            [ws.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://open.spotify.com/"]]];
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (ws && !ws.finished) [ws finishWithToken:ws.capturedToken];
+        });
+    });
+}
 
-    // Present iOS's native 1-step file exporter directly (always allowed by iOS FileProvider,
-    // no cross-app sandbox Error 513, and no 2-picker dismissal race!).
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [CLDMusicDocPicker.shared exportFile:audioFile toDirectory:savedFolder from:CLDMusicRootVC() completion:^(BOOL saved) {
-            if (saved) {
+- (void)userContentController:(__unused WKUserContentController *)ucc didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (self.finished || ![message.body isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *d = (NSDictionary *)message.body;
+    NSString *tok = [d[@"token"] isKindOfClass:NSString.class] ? d[@"token"] : nil;
+    BOOL anon = [d[@"anon"] boolValue];
+    double expMs = [d[@"exp"] doubleValue];
+    if (!tok.length || anon) return;
+
+    __weak typeof(self) ws = self;
+    CLDSpotifyHasSessionCookie(^(BOOL hasCookie) {
+        if (!ws || ws.finished || !hasCookie) return;
+        ws.capturedToken = tok;
+        ws.capturedExpMs = expMs;
+        CLDLog(@"spotify auth captured token (len=%lu)", (unsigned long)tok.length);
+        [ws finishWithToken:tok];
+    });
+}
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    NSURL *u = action.request.URL;
+    NSString *scheme = u.scheme.lowercaseString;
+    if ([scheme isEqualToString:@"spotify"] || [scheme isEqualToString:@"itms-apps"] || [scheme isEqualToString:@"itms-appss"]) {
+        // Keep login inside our WebView instead of bouncing to the native Spotify app
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    decisionHandler(WKNavigationActionPolicyAllow);
+}
+
+- (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(__unused WKWebViewConfiguration *)configuration
+    forNavigationAction:(WKNavigationAction *)navigationAction windowFeatures:(__unused WKWindowFeatures *)windowFeatures {
+    if (!navigationAction.targetFrame.isMainFrame && navigationAction.request.URL) {
+        [webView loadRequest:navigationAction.request];
+    }
+    return nil;
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    [self.spinner stopAnimating];
+    if (self.finished) return;
+    NSString *host = webView.URL.host.lowercaseString ?: @"";
+    if ([host isEqualToString:@"accounts.spotify.com"] && [webView.URL.path containsString:@"/status"]) {
+        // Login completed on accounts.spotify.com/status — jump straight to open.spotify.com to mint token
+        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://open.spotify.com/"]]];
+    }
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self.spinner stopAnimating];
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self.spinner stopAnimating];
+}
+@end
+
+// Silent background token refresher using saved sp_dc cookie on open.spotify.com
+@interface CLDSpotifyTokenHarvester : NSObject <WKNavigationDelegate, WKScriptMessageHandler>
+@property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) NSMutableArray<void (^)(NSString *)> *callbacks;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL sawAnonymousOnly;
+@end
+
+static CLDSpotifyTokenHarvester *gSpotifyHarvester = nil;
+
+@implementation CLDSpotifyTokenHarvester
+- (void)dealloc {
+    @try {
+        [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"cldSpotify"];
+    } @catch (__unused NSException *e) {}
+    [self.webView removeFromSuperview];
+}
+
++ (void)harvestToken:(void (^)(NSString *token))completion {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gSpotifyHarvester && !gSpotifyHarvester.finished) {
+            if (completion) [gSpotifyHarvester.callbacks addObject:[completion copy]];
+            return;
+        }
+        CLDSpotifyTokenHarvester *h = [CLDSpotifyTokenHarvester new];
+        h.callbacks = [NSMutableArray array];
+        if (completion) [h.callbacks addObject:[completion copy]];
+        gSpotifyHarvester = h;
+        [h start];
+    });
+}
+
+- (void)start {
+    WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
+    WKUserContentController *ucc = [WKUserContentController new];
+    [ucc addScriptMessageHandler:[CLDWeakScriptHandler proxyWithTarget:self] name:@"cldSpotify"];
+    [ucc addUserScript:[[WKUserScript alloc] initWithSource:CLDSpotifyTokenInterceptorJS()
+                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                           forMainFrameOnly:NO]];
+    cfg.userContentController = ucc;
+
+    self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 2, 2) configuration:cfg];
+    self.webView.alpha = 0.01;
+    self.webView.userInteractionEnabled = NO;
+    self.webView.navigationDelegate = self;
+    self.webView.customUserAgent = kDesktopSafariUA;
+    UIView *hostView = CLDMusicRootVC().view;
+    if (hostView) [hostView addSubview:self.webView];
+
+    [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://open.spotify.com/"]]];
+
+    __weak typeof(self) ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [ws finishWithToken:nil];
+    });
+}
+
+- (void)finishWithToken:(NSString *)token {
+    if (self.finished) return;
+    self.finished = YES;
+    @try {
+        [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"cldSpotify"];
+    } @catch (__unused NSException *e) {}
+    [self.webView stopLoading];
+    [self.webView removeFromSuperview];
+    self.webView.navigationDelegate = nil;
+    self.webView = nil;
+
+    NSArray<void (^)(NSString *)> *cbs = [self.callbacks copy];
+    [self.callbacks removeAllObjects];
+    if (gSpotifyHarvester == self) gSpotifyHarvester = nil;
+
+    for (void (^cb)(NSString *) in cbs) {
+        cb(token);
+    }
+}
+
+- (void)userContentController:(__unused WKUserContentController *)ucc didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (self.finished || ![message.body isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *d = (NSDictionary *)message.body;
+    NSString *tok = [d[@"token"] isKindOfClass:NSString.class] ? d[@"token"] : nil;
+    BOOL anon = [d[@"anon"] boolValue];
+    double expMs = [d[@"exp"] doubleValue];
+    if (anon) {
+        self.sawAnonymousOnly = YES;
+        return;
+    }
+    if (!tok.length) return;
+
+    __weak typeof(self) ws = self;
+    CLDSpotifyHasSessionCookie(^(BOOL hasCookie) {
+        if (!ws || ws.finished) return;
+        if (!hasCookie) {
+            [ws finishWithToken:nil];
+            return;
+        }
+        CLDSpotifySaveToken(tok, expMs);
+        CLDLog(@"spotify harvester refreshed token (len=%lu)", (unsigned long)tok.length);
+        [ws finishWithToken:tok];
+    });
+}
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    NSString *scheme = action.request.URL.scheme.lowercaseString;
+    if ([scheme isEqualToString:@"spotify"] || [scheme isEqualToString:@"itms-apps"] || [scheme isEqualToString:@"itms-appss"]) {
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    decisionHandler(WKNavigationActionPolicyAllow);
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    if (self.finished) return;
+    NSString *host = webView.URL.host.lowercaseString ?: @"";
+    if ([host containsString:@"accounts.spotify.com"]) {
+        // Redirected to login page — sp_dc expired
+        [self finishWithToken:nil];
+        return;
+    }
+    __weak typeof(self) ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (ws && !ws.finished && ws.sawAnonymousOnly) {
+            [ws finishWithToken:nil];
+        }
+    });
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error.code != NSURLErrorCancelled) [self finishWithToken:nil];
+}
+@end
+
+static void CLDSpotifyPresentLogin(BOOL clearExisting, void (^completion)(NSString *token)) {
+    void (^openSheet)(void) = ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *root = CLDMusicRootVC();
+            if (!root) { if (completion) completion(nil); return; }
+            CLDSpotifyAuthVC *vc = [CLDSpotifyAuthVC new];
+            vc.onFinish = completion;
+            vc.modalPresentationStyle = UIModalPresentationPageSheet;
+            [CLDPickerHost present:vc from:root];
+        });
+    };
+    if (clearExisting) {
+        CLDSpotifyLogout(openSheet);
+    } else {
+        openSheet();
+    }
+}
+
+static void CLDSpotifyEnsureToken(BOOL forceRefresh, BOOL allowLogin, void (^completion)(NSString *token)) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *cached = [ud stringForKey:kPrefSpotifyToken];
+    double exp = [ud doubleForKey:kPrefSpotifyTokenExp];
+    double now = NSDate.date.timeIntervalSince1970;
+    if (!forceRefresh && cached.length > 30 && exp > now + 90.0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(cached);
+        });
+        return;
+    }
+    CLDSpotifyHasSessionCookie(^(BOOL hasCookie) {
+        if (hasCookie) {
+            [CLDSpotifyTokenHarvester harvestToken:^(NSString *fresh) {
+                if (fresh.length) {
+                    if (completion) completion(fresh);
+                } else if (allowLogin) {
+                    CLDSpotifyPresentLogin(NO, completion);
+                } else {
+                    if (completion) completion(nil);
+                }
+            }];
+        } else if (allowLogin) {
+            CLDSpotifyPresentLogin(NO, completion);
+        } else {
+            if (completion) completion(nil);
+        }
+    });
+}
+
+static void CLDSpotifyAPIRequest(NSString *method, NSString *urlStr, NSString *token,
+                                 NSDictionary *jsonBody,
+                                 void (^completion)(NSInteger status, id json, NSError *err)) {
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url || !token.length) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(0, nil, nil);
+        });
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:15.0];
+    req.HTTPMethod = method;
+    [req setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    if (jsonBody) {
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        req.HTTPBody = [NSJSONSerialization dataWithJSONObject:jsonBody options:0 error:nil];
+    }
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(code, json, err);
+        });
+    }] resume];
+}
+
+static void CLDSpotifyFetchPlaylists(NSString *token,
+                                     void (^completion)(NSString *uid, NSArray<NSDictionary *> *playlists, BOOL authErr)) {
+    CLDSpotifyAPIRequest(@"GET", @"https://api.spotify.com/v1/me", token, nil, ^(NSInteger code, id meJSON, __unused NSError *err) {
+        if (code == 401 || code == 403) {
+            if (completion) completion(nil, nil, YES);
+            return;
+        }
+        NSString *uid = ([meJSON isKindOfClass:NSDictionary.class] && [meJSON[@"id"] isKindOfClass:NSString.class])
+                        ? meJSON[@"id"] : ([NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyUID] ?: @"");
+        if (uid.length) {
+            [NSUserDefaults.standardUserDefaults setObject:uid forKey:kPrefSpotifyUID];
+        }
+        CLDSpotifyAPIRequest(@"GET", @"https://api.spotify.com/v1/me/playlists?limit=30", token, nil, ^(NSInteger pCode, id pJSON, __unused NSError *pErr) {
+            if (pCode == 401 || pCode == 403) {
+                if (completion) completion(uid, nil, YES);
+                return;
+            }
+            NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+            NSArray *items = ([pJSON isKindOfClass:NSDictionary.class] && [pJSON[@"items"] isKindOfClass:NSArray.class])
+                             ? pJSON[@"items"] : nil;
+            for (id it in items) {
+                if (![it isKindOfClass:NSDictionary.class]) continue;
+                NSString *pid = [it[@"id"] isKindOfClass:NSString.class] ? it[@"id"] : nil;
+                NSString *name = [it[@"name"] isKindOfClass:NSString.class] ? it[@"name"] : nil;
+                if (!pid.length || !name.length) continue;
+                BOOL collab = [it[@"collaborative"] boolValue];
+                NSString *ownerID = ([it[@"owner"] isKindOfClass:NSDictionary.class] && [it[@"owner"][@"id"] isKindOfClass:NSString.class])
+                                    ? it[@"owner"][@"id"] : @"";
+                if (!uid.length || collab || !ownerID.length || [ownerID isEqualToString:uid]) {
+                    [out addObject:@{@"id": pid, @"name": name}];
+                }
+            }
+            if (completion) completion(uid, out, NO);
+        });
+    });
+}
+
+static void CLDSpotifyCreatePlaylist(NSString *token, NSString *uid, NSString *title,
+                                     void (^completion)(NSString *playlistID, NSString *playlistTitle)) {
+    NSString *plName = title.length ? title : @"MeowTok";
+    NSDictionary *body = @{@"name": plName, @"public": @NO, @"description": @"Added from TikTok via MeowTok"};
+    CLDSpotifyAPIRequest(@"POST", @"https://api.spotify.com/v1/me/playlists", token, body, ^(NSInteger code, id json, __unused NSError *err) {
+        NSString *pid = ([json isKindOfClass:NSDictionary.class] && [json[@"id"] isKindOfClass:NSString.class]) ? json[@"id"] : nil;
+        if (pid.length) {
+            if (completion) completion(pid, plName);
+            return;
+        }
+        if ((code == 404 || code == 405 || code == 400) && uid.length) {
+            NSString *legacyURL = [NSString stringWithFormat:@"https://api.spotify.com/v1/users/%@/playlists", CLDEncodeQueryValue(uid)];
+            CLDSpotifyAPIRequest(@"POST", legacyURL, token, body, ^(__unused NSInteger c2, id j2, __unused NSError *e2) {
+                NSString *pid2 = ([j2 isKindOfClass:NSDictionary.class] && [j2[@"id"] isKindOfClass:NSString.class]) ? j2[@"id"] : nil;
+                if (completion) completion(pid2, pid2.length ? plName : nil);
+            });
+            return;
+        }
+        if (completion) completion(nil, nil);
+    });
+}
+
+static void CLDSpotifyLoadPlaylistsAndPick(NSString *tok, CLDDownloadHUD *hud, BOOL allowRefresh, void (^completion)(BOOL ready)) {
+    CLDSpotifyFetchPlaylists(tok, ^(NSString *uid, NSArray<NSDictionary *> *playlists, BOOL authErr) {
+        if (authErr && allowRefresh) {
+            CLDSpotifyEnsureToken(YES, YES, ^(NSString *refreshed) {
+                if (refreshed.length) {
+                    CLDSpotifyLoadPlaylistsAndPick(refreshed, hud, NO, completion);
+                } else {
+                    [hud failWithTitle:CLDL(@"Не удалось войти в Spotify")];
+                    if (completion) completion(NO);
+                }
+            });
+            return;
+        }
+        [hud dismiss];
+        UIViewController *top = CLDMusicTopVC();
+        if (!top) { if (completion) completion(NO); return; }
+
+        NSMutableArray<NSString *> *titles = [NSMutableArray array];
+        NSMutableArray<NSString *> *symbols = [NSMutableArray array];
+        [titles addObject:CLDL(@"Любимые треки")];
+        [symbols addObject:@"heart.fill"];
+        [titles addObject:CLDL(@"+ Создать плейлист «MeowTok»")];
+        [symbols addObject:@"plus.circle.fill"];
+
+        NSUInteger maxCount = MIN(playlists.count, (NSUInteger)8);
+        for (NSUInteger i = 0; i < maxCount; i++) {
+            [titles addObject:playlists[i][@"name"]];
+            [symbols addObject:@"music.note.list"];
+        }
+
+        [CLDSheet showActionsFrom:top
+                            title:CLDL(@"Плейлист Spotify")
+                         subtitle:CLDL(@"Треки будут добавляться сразу сюда в 1 нажатие")
+                          actions:titles
+                          symbols:symbols
+                      destructive:-1
+                           onPick:^(NSInteger idx) {
+            if (idx < 0) { if (completion) completion(NO); return; }
+            if (idx == 0) {
+                [NSUserDefaults.standardUserDefaults setObject:kSpotifyLikedPlaylistID forKey:kPrefSpotifyPlaylistID];
+                [NSUserDefaults.standardUserDefaults setObject:CLDL(@"Любимые треки") forKey:kPrefSpotifyPlaylistTitle];
+                if (completion) completion(YES);
+            } else if (idx == 1) {
                 CLDDownloadHUD *h2 = [CLDDownloadHUD showInKeyWindow];
-                [h2 finishWithTitle:CLDL(@"Сохранено для Spotify") subtitle:CLDL(@"Открой «Локальные файлы» в Spotify")];
+                [h2 setTitle:@"Spotify" subtitle:CLDL(@"Создаю плейлист «MeowTok»…")];
+                [h2 setProgress:0.5];
+                CLDSpotifyCreatePlaylist(tok, uid, @"MeowTok", ^(NSString *newID, NSString *newTitle) {
+                    if (newID.length) {
+                        [NSUserDefaults.standardUserDefaults setObject:newID forKey:kPrefSpotifyPlaylistID];
+                        [NSUserDefaults.standardUserDefaults setObject:(newTitle ?: @"MeowTok") forKey:kPrefSpotifyPlaylistTitle];
+                        [h2 finishWithTitle:CLDL(@"Плейлист создан") subtitle:(newTitle ?: @"MeowTok")];
+                        if (completion) completion(YES);
+                    } else {
+                        [h2 failWithTitle:CLDL(@"Не удалось создать плейлист")];
+                        if (completion) completion(NO);
+                    }
+                });
+            } else {
+                NSDictionary *pl = playlists[(NSUInteger)(idx - 2)];
+                [NSUserDefaults.standardUserDefaults setObject:pl[@"id"] forKey:kPrefSpotifyPlaylistID];
+                [NSUserDefaults.standardUserDefaults setObject:pl[@"name"] forKey:kPrefSpotifyPlaylistTitle];
+                if (completion) completion(YES);
             }
         }];
+    });
+}
+
+static void CLDSpotifyPickPlaylist(void (^completion)(BOOL ready)) {
+    CLDSpotifyEnsureToken(NO, YES, ^(NSString *token) {
+        if (!token.length) { if (completion) completion(NO); return; }
+        CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
+        [hud setTitle:@"Spotify" subtitle:CLDL(@"Загружаю плейлисты…")];
+        [hud setProgress:0.35];
+        CLDSpotifyLoadPlaylistsAndPick(token, hud, YES, completion);
+    });
+}
+
+static BOOL CLDSpotifyIsValidTrackID(NSString *s) {
+    if (![s isKindOfClass:NSString.class] || s.length != 22) return NO;
+    static NSCharacterSet *inv;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inv = [[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"] invertedSet];
+    });
+    return [s rangeOfCharacterFromSet:inv].location == NSNotFound;
+}
+
+static NSString *CLDSpotifyTrackIDFromString(NSString *s) {
+    if (![s isKindOfClass:NSString.class] || s.length < 22) return nil;
+    NSRange r = [s rangeOfString:@"spotify:track:" options:NSCaseInsensitiveSearch];
+    if (r.location != NSNotFound) {
+        NSUInteger start = NSMaxRange(r);
+        if (start + 22 <= s.length) {
+            NSString *cand = [s substringWithRange:NSMakeRange(start, 22)];
+            if (CLDSpotifyIsValidTrackID(cand)) return cand;
+        }
+    }
+    NSRange r2 = [s rangeOfString:@"spotify.com/" options:NSCaseInsensitiveSearch];
+    if (r2.location != NSNotFound) {
+        NSRange tr = [s rangeOfString:@"/track/" options:NSCaseInsensitiveSearch
+                                range:NSMakeRange(r2.location, s.length - r2.location)];
+        if (tr.location != NSNotFound) {
+            NSUInteger start = NSMaxRange(tr);
+            if (start + 22 <= s.length) {
+                NSString *cand = [s substringWithRange:NSMakeRange(start, 22)];
+                if (CLDSpotifyIsValidTrackID(cand)) return cand;
+            }
+        }
+    }
+    return nil;
+}
+
+static NSString *CLDSpotifyExtractDirectTrackIDFromItem(id item) {
+    if (!item) return nil;
+    if ([item isKindOfClass:NSString.class]) return CLDSpotifyTrackIDFromString((NSString *)item);
+    if ([item isKindOfClass:NSURL.class]) return CLDSpotifyTrackIDFromString([(NSURL *)item absoluteString]);
+
+    for (NSString *k in @[@"h5URL", @"h5Url", @"externalURL", @"externalUrl", @"deepLink", @"universalLink", @"url", @"link", @"uri"]) {
+        id v = CLDSafeKV(item, k);
+        NSString *tid = nil;
+        if ([v isKindOfClass:NSString.class]) tid = CLDSpotifyTrackIDFromString((NSString *)v);
+        else if ([v isKindOfClass:NSURL.class]) tid = CLDSpotifyTrackIDFromString([(NSURL *)v absoluteString]);
+        if (tid.length) return tid;
+    }
+
+    NSString *partner = @"";
+    for (NSString *k in @[@"partnerName", @"platformName", @"name", @"source", @"appName"]) {
+        id v = CLDSafeKV(item, k);
+        if ([v isKindOfClass:NSString.class] && [(NSString *)v length]) {
+            partner = [(NSString *)v lowercaseString];
+            break;
+        }
+    }
+    if ([partner containsString:@"spotify"]) {
+        for (NSString *k in @[@"partnerSongId", @"partnerSongID", @"externalSongKey", @"songId", @"songID", @"trackId", @"trackID", @"id"]) {
+            id v = CLDSafeKV(item, k);
+            if ([v isKindOfClass:NSString.class]) {
+                NSString *sv = (NSString *)v;
+                NSString *tid = CLDSpotifyTrackIDFromString(sv) ?: (CLDSpotifyIsValidTrackID(sv) ? sv : nil);
+                if (tid.length) return tid;
+            }
+        }
+    }
+    return nil;
+}
+
+static NSString *CLDSpotifyExtractDirectTrackID(id musicModel, NSArray *externalModels) {
+    NSMutableArray *candidates = [NSMutableArray array];
+    if ([externalModels isKindOfClass:NSArray.class]) [candidates addObjectsFromArray:externalModels];
+
+    NSArray *models = musicModel ? @[musicModel] : @[];
+    id pgc = musicModel ? CLDSafeKV(musicModel, @"matchedPGCSound") : nil;
+    if (pgc) models = [models arrayByAddingObject:pgc];
+
+    for (id m in models) {
+        NSString *direct = CLDSpotifyExtractDirectTrackIDFromItem(m);
+        if (direct.length) return direct;
+        for (NSString *k in @[@"externalMusicModels", @"externalSongInfo", @"externalSongInfos", @"musicLinks"]) {
+            id arr = CLDSafeKV(m, k);
+            if ([arr isKindOfClass:NSArray.class]) [candidates addObjectsFromArray:(NSArray *)arr];
+            else if (arr) [candidates addObject:arr];
+        }
+    }
+    for (id item in candidates) {
+        NSString *tid = CLDSpotifyExtractDirectTrackIDFromItem(item);
+        if (tid.length) return tid;
+    }
+    return nil;
+}
+
+static NSString *CLDSpotifyStripDecorations(NSString *raw) {
+    if (!raw.length) return @"";
+    NSString *s = raw;
+    NSArray<NSString *> *patterns = @[
+        @"\\([^)]*(sped\\s*up|slowed|reverb|tiktok|official|lyric|audio|video|remix|edit|version|bass\\s*boosted|nightcore|8d|mashup)[^)]*\\)",
+        @"\\[[^\\]]*(sped\\s*up|slowed|reverb|tiktok|official|lyric|audio|video|remix|edit|version|bass\\s*boosted|nightcore|8d|mashup)[^\\]]*\\]",
+        @"(?i)\\b(sped\\s*up|slowed\\s*\\+?\\s*reverb|slowed|tiktok\\s*version|official\\s*audio|official\\s*video|lyrics?)\\b"
+    ];
+    for (NSString *pat in patterns) {
+        NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:pat options:NSRegularExpressionCaseInsensitive error:nil];
+        if (rx) s = [rx stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@" "];
+    }
+    s = [[s componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"|#•·—–"]] componentsJoinedByString:@" "];
+    while ([s containsString:@"  "]) s = [s stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+static void CLDSpotifySearchTrack(NSString *token, NSArray<NSString *> *queries, NSUInteger idx,
+                                  NSString *expectedArtist,
+                                  void (^completion)(NSString *trackID, NSString *foundName, NSString *foundArtist, BOOL authErr)) {
+    if (idx >= queries.count) {
+        if (completion) completion(nil, nil, nil, NO);
+        return;
+    }
+    NSString *q = queries[idx];
+    if (!q.length) {
+        CLDSpotifySearchTrack(token, queries, idx + 1, expectedArtist, completion);
+        return;
+    }
+    NSString *urlStr = [NSString stringWithFormat:@"https://api.spotify.com/v1/search?q=%@&type=track&limit=5", CLDEncodeQueryValue(q)];
+    CLDSpotifyAPIRequest(@"GET", urlStr, token, nil, ^(NSInteger code, id json, __unused NSError *err) {
+        if (code == 401 || code == 403) {
+            if (completion) completion(nil, nil, nil, YES);
+            return;
+        }
+        NSArray *items = ([json isKindOfClass:NSDictionary.class]
+                          && [json[@"tracks"] isKindOfClass:NSDictionary.class]
+                          && [json[@"tracks"][@"items"] isKindOfClass:NSArray.class])
+                         ? json[@"tracks"][@"items"] : nil;
+        if (items.count > 0) {
+            NSDictionary *best = [items.firstObject isKindOfClass:NSDictionary.class] ? items.firstObject : nil;
+            NSString *loExp = expectedArtist.lowercaseString;
+            if (loExp.length >= 2 && ![loExp isEqualToString:@"tiktok"]) {
+                for (id it in items) {
+                    if (![it isKindOfClass:NSDictionary.class]) continue;
+                    NSArray *arts = [it[@"artists"] isKindOfClass:NSArray.class] ? it[@"artists"] : nil;
+                    BOOL matched = NO;
+                    for (id a in arts) {
+                        NSString *an = ([a isKindOfClass:NSDictionary.class] && [a[@"name"] isKindOfClass:NSString.class]) ? [a[@"name"] lowercaseString] : @"";
+                        if (an.length && ([an containsString:loExp] || [loExp containsString:an])) { matched = YES; break; }
+                    }
+                    if (matched) { best = it; break; }
+                }
+            }
+            NSString *tid = [best[@"id"] isKindOfClass:NSString.class] ? best[@"id"] : nil;
+            NSString *tName = [best[@"name"] isKindOfClass:NSString.class] ? best[@"name"] : @"";
+            NSString *tArtist = @"";
+            NSArray *arts = [best[@"artists"] isKindOfClass:NSArray.class] ? best[@"artists"] : nil;
+            if (arts.count && [arts.firstObject isKindOfClass:NSDictionary.class] && [arts.firstObject[@"name"] isKindOfClass:NSString.class]) {
+                tArtist = arts.firstObject[@"name"];
+            }
+            if (tid.length) {
+                if (completion) completion(tid, tName, tArtist, NO);
+                return;
+            }
+        }
+        CLDSpotifySearchTrack(token, queries, idx + 1, expectedArtist, completion);
+    });
+}
+
+static void CLDSpotifyAddTrackID(NSString *token, NSString *trackID, NSString *trackLabel,
+                                 NSString *playlistID, NSString *playlistTitle,
+                                 CLDDownloadHUD *hud, BOOL allowRetry) {
+    BOOL isLiked = [playlistID isEqualToString:kSpotifyLikedPlaylistID];
+    NSString *plDisplay = playlistTitle.length ? playlistTitle : (isLiked ? CLDL(@"Любимые треки") : @"Spotify");
+    [hud setTitle:@"Spotify" subtitle:[NSString stringWithFormat:CLDL(@"Добавляю в «%@»…"), plDisplay]];
+    [hud setProgress:0.78];
+
+    void (^handleResult)(NSInteger, id, BOOL) = ^(NSInteger code, id json, BOOL isFallback) {
+        if (code >= 200 && code < 300) {
+            NSString *sub = trackLabel.length
+                ? [NSString stringWithFormat:@"%@ → «%@»", trackLabel, plDisplay]
+                : [NSString stringWithFormat:CLDL(@"Плейлист «%@»"), plDisplay];
+            [hud finishWithTitle:CLDL(@"Добавлено в Spotify") subtitle:sub];
+            return;
+        }
+        if ((code == 401 || code == 403) && allowRetry) {
+            CLDSpotifyEnsureToken(YES, YES, ^(NSString *fresh) {
+                if (fresh.length) {
+                    CLDSpotifyAddTrackID(fresh, trackID, trackLabel, playlistID, playlistTitle, hud, NO);
+                } else {
+                    [hud failWithTitle:CLDL(@"Нужен повторный вход в Spotify")];
+                }
+            });
+            return;
+        }
+        if (!isFallback && (code == 404 || code == 405 || code == 410 || code == 400)) {
+            // Try modern Spotify Web API alias (/me/library or /playlists/{id}/items) before reporting error
+            if (isLiked) {
+                NSString *u2 = [NSString stringWithFormat:@"https://api.spotify.com/v1/me/library?uris=%@",
+                                CLDEncodeQueryValue([@"spotify:track:" stringByAppendingString:trackID])];
+                CLDSpotifyAPIRequest(@"PUT", u2, token, nil, ^(NSInteger c2, id j2, __unused NSError *e2) {
+                    if (c2 >= 200 && c2 < 300) {
+                        NSString *sub = trackLabel.length
+                            ? [NSString stringWithFormat:@"%@ → «%@»", trackLabel, plDisplay]
+                            : [NSString stringWithFormat:CLDL(@"Плейлист «%@»"), plDisplay];
+                        [hud finishWithTitle:CLDL(@"Добавлено в Spotify") subtitle:sub];
+                    } else {
+                        CLDLog(@"spotify like fallback failed: HTTP %ld %@", (long)c2, j2);
+                        [hud failWithTitle:[NSString stringWithFormat:CLDL(@"Spotify: ошибка HTTP %ld"), (long)c2]];
+                    }
+                });
+                return;
+            } else {
+                NSString *u2 = [NSString stringWithFormat:@"https://api.spotify.com/v1/playlists/%@/items", CLDEncodeQueryValue(playlistID)];
+                NSDictionary *b2 = @{@"uris": @[[@"spotify:track:" stringByAppendingString:trackID]]};
+                CLDSpotifyAPIRequest(@"POST", u2, token, b2, ^(NSInteger c2, id j2, __unused NSError *e2) {
+                    if (c2 >= 200 && c2 < 300) {
+                        NSString *sub = trackLabel.length
+                            ? [NSString stringWithFormat:@"%@ → «%@»", trackLabel, plDisplay]
+                            : [NSString stringWithFormat:CLDL(@"Плейлист «%@»"), plDisplay];
+                        [hud finishWithTitle:CLDL(@"Добавлено в Spotify") subtitle:sub];
+                    } else if (c2 == 404 && allowRetry) {
+                        // Saved playlist was deleted — prompt user to pick a new one and retry
+                        [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefSpotifyPlaylistID];
+                        [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefSpotifyPlaylistTitle];
+                        [hud dismiss];
+                        CLDSpotifyPickPlaylist(^(BOOL ready) {
+                            if (!ready) return;
+                            NSString *npid = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistID];
+                            NSString *npt = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistTitle];
+                            if (npid.length) {
+                                CLDSpotifyAddTrackID(token, trackID, trackLabel, npid, npt, [CLDDownloadHUD showInKeyWindow], NO);
+                            }
+                        });
+                    } else {
+                        CLDLog(@"spotify playlist items fallback failed: HTTP %ld %@", (long)c2, j2);
+                        [hud failWithTitle:[NSString stringWithFormat:CLDL(@"Spotify: ошибка HTTP %ld"), (long)c2]];
+                    }
+                });
+                return;
+            }
+        }
+        CLDLog(@"spotify add failed: HTTP %ld %@", (long)code, json);
+        [hud failWithTitle:[NSString stringWithFormat:CLDL(@"Spotify: ошибка HTTP %ld"), (long)code]];
+    };
+
+    if (isLiked) {
+        CLDSpotifyAPIRequest(@"PUT", @"https://api.spotify.com/v1/me/tracks", token, @{@"ids": @[trackID]}, ^(NSInteger code, id json, __unused NSError *err) {
+            handleResult(code, json, NO);
+        });
+    } else {
+        NSString *u = [NSString stringWithFormat:@"https://api.spotify.com/v1/playlists/%@/tracks", CLDEncodeQueryValue(playlistID)];
+        NSDictionary *body = @{@"uris": @[[@"spotify:track:" stringByAppendingString:trackID]]};
+        CLDSpotifyAPIRequest(@"POST", u, token, body, ^(NSInteger code, id json, __unused NSError *err) {
+            handleResult(code, json, NO);
+        });
+    }
+}
+
+static void CLDSpotifyPromptManualOrFallback(NSString *initialQuery, id musicModel, id aweme, NSString *fallbackQuery,
+                                             NSString *token, NSString *playlistID, NSString *playlistTitle) {
+    UIViewController *top = CLDMusicTopVC();
+    if (!top) return;
+    NSString *sub = initialQuery.length
+        ? [NSString stringWithFormat:CLDL(@"По запросу «%@» трек не найден. Введи название песни или найди в Spotify."), initialQuery]
+        : CLDL(@"У этого «Оригинального звука» нет названия трека. Введи название, чтобы добавить прямо в плейлист.");
+    [CLDSheet showActionsFrom:top
+                        title:CLDL(@"Трек не найден в Spotify")
+                     subtitle:sub
+                      actions:@[CLDL(@"Ввести название трека"), CLDL(@"Открыть поиск в Spotify"), CLDL(@"Скачать MP3 в Файлы")]
+                      symbols:@[@"magnifyingglass", @"arrow.up.forward.app", @"square.and.arrow.down"]
+                  destructive:-1
+                       onPick:^(NSInteger idx) {
+        if (idx == 0) {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:CLDL(@"Поиск трека в Spotify")
+                                                                        message:CLDL(@"Введи исполнителя и название — добавим сразу в плейлист")
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+            [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+                tf.placeholder = CLDL(@"Исполнитель — Название");
+                tf.text = initialQuery;
+                tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+            }];
+            [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+            [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Добавить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+                NSString *q = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (!q.length) return;
+                CLDDownloadHUD *h = [CLDDownloadHUD showInKeyWindow];
+                [h setTitle:@"Spotify" subtitle:[NSString stringWithFormat:CLDL(@"Ищу «%@»…"), q]];
+                [h setProgress:0.4];
+                CLDSpotifySearchTrack(token, @[q], 0, @"", ^(NSString *tid, NSString *fn, NSString *fa, BOOL authErr) {
+                    if (authErr) {
+                        CLDSpotifyEnsureToken(YES, YES, ^(NSString *fresh) {
+                            if (!fresh.length) { [h failWithTitle:CLDL(@"Нужен повторный вход в Spotify")]; return; }
+                            CLDSpotifySearchTrack(fresh, @[q], 0, @"", ^(NSString *tid2, NSString *fn2, NSString *fa2, __unused BOOL ae2) {
+                                if (tid2.length) {
+                                    NSString *lbl = (fa2.length && fn2.length) ? [NSString stringWithFormat:@"%@ — %@", fa2, fn2] : (fn2 ?: q);
+                                    CLDSpotifyAddTrackID(fresh, tid2, lbl, playlistID, playlistTitle, h, NO);
+                                } else {
+                                    [h failWithTitle:CLDL(@"Трек не найден в Spotify")];
+                                }
+                            });
+                        });
+                        return;
+                    }
+                    if (tid.length) {
+                        NSString *lbl = (fa.length && fn.length) ? [NSString stringWithFormat:@"%@ — %@", fa, fn] : (fn ?: q);
+                        CLDSpotifyAddTrackID(token, tid, lbl, playlistID, playlistTitle, h, YES);
+                    } else {
+                        [h failWithTitle:CLDL(@"Трек не найден в Spotify")];
+                    }
+                });
+            }]];
+            UIViewController *root = CLDMusicRootVC();
+            if (root) [CLDPickerHost present:ac from:root];
+        } else if (idx == 1) {
+            NSString *enc = CLDEncodeQueryValue(initialQuery.length ? initialQuery : (fallbackQuery ?: @""));
+            NSURL *appURL = [NSURL URLWithString:[NSString stringWithFormat:@"spotify:search:%@", enc]];
+            NSURL *webURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://open.spotify.com/search/%@", enc]];
+            [UIApplication.sharedApplication openURL:appURL options:@{} completionHandler:^(BOOL ok) {
+                if (!ok) [UIApplication.sharedApplication openURL:webURL options:@{} completionHandler:nil];
+            }];
+        } else if (idx == 2) {
+            CLDDownloadToFilesOnly(musicModel, aweme, fallbackQuery, nil);
+        }
+    }];
+}
+
+static void CLDSpotifyRunSearchAndAdd(NSString *tok, NSArray<NSString *> *queries, NSString *cleanArtist,
+                                      NSString *title, id musicModel, id aweme, NSString *fallbackQuery,
+                                      NSString *playlistID, NSString *playlistTitle, CLDDownloadHUD *hud,
+                                      BOOL allowRefresh, void (^done)(void)) {
+    CLDSpotifySearchTrack(tok, queries, 0, cleanArtist, ^(NSString *tid, NSString *fn, NSString *fa, BOOL authErr) {
+        if (authErr && allowRefresh) {
+            CLDSpotifyEnsureToken(YES, YES, ^(NSString *fresh) {
+                if (fresh.length) {
+                    CLDSpotifyRunSearchAndAdd(fresh, queries, cleanArtist, title, musicModel, aweme, fallbackQuery, playlistID, playlistTitle, hud, NO, done);
+                } else {
+                    [hud failWithTitle:CLDL(@"Нужен повторный вход в Spotify")];
+                    if (done) done();
+                }
+            });
+            return;
+        }
+        if (tid.length) {
+            NSString *lbl = (fa.length && fn.length) ? [NSString stringWithFormat:@"%@ — %@", fa, fn] : (fn.length ? fn : title);
+            CLDSpotifyAddTrackID(tok, tid, lbl, playlistID, playlistTitle, hud, YES);
+            if (done) done();
+        } else {
+            [hud dismiss];
+            if (done) done();
+            CLDSpotifyPromptManualOrFallback(queries.firstObject ?: title, musicModel, aweme, fallbackQuery, tok, playlistID, playlistTitle);
+        }
+    });
+}
+
+static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id aweme, NSString *fallbackQuery, void (^done)(void)) {
+    NSString *title = nil, *artist = nil, *fileStem = nil;
+    CLDExtractTrackMeta(musicModel, fallbackQuery, &title, &artist, &fileStem);
+
+    // Detect raw generic «Оригинальный звук» with no matched PGC song
+    id pgc = musicModel ? CLDSafeKV(musicModel, @"matchedPGCSound") : nil;
+    NSString *pgcTitle = pgc ? CLDFirstNonEmpty(pgc, @[@"mixedTitle", @"title", @"musicName", @"songTitle"]) : @"";
+    NSString *rawTitle = musicModel ? CLDFirstNonEmpty(musicModel, @[@"musicShowName", @"title", @"musicName", @"UGCMusicTitle"]) : @"";
+    BOOL isUntitledOriginal = (!pgcTitle.length && CLDIsGenericOriginalTitle(rawTitle.length ? rawTitle : fallbackQuery));
+
+    NSString *directTrackID = CLDSpotifyExtractDirectTrackID(musicModel, externalModels);
+
+    void (^proceedWithAuthAndPlaylist)(NSString *, NSString *, NSString *) = ^(NSString *token, NSString *playlistID, NSString *playlistTitle) {
+        if (directTrackID.length) {
+            CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
+            NSString *lbl = (artist.length && ![artist isEqualToString:@"TikTok"])
+                ? [NSString stringWithFormat:@"%@ — %@", artist, title] : title;
+            CLDSpotifyAddTrackID(token, directTrackID, lbl, playlistID, playlistTitle, hud, YES);
+            if (done) done();
+            return;
+        }
+
+        if (isUntitledOriginal) {
+            if (done) done();
+            CLDSpotifyPromptManualOrFallback(@"", musicModel, aweme, fallbackQuery, token, playlistID, playlistTitle);
+            return;
+        }
+
+        NSMutableArray<NSString *> *queries = [NSMutableArray array];
+        NSString *cleanTitle = CLDSpotifyStripDecorations(title);
+        NSString *cleanArtist = (![artist isEqualToString:@"TikTok"]) ? CLDSpotifyStripDecorations(artist) : @"";
+        if (cleanTitle.length && cleanArtist.length
+            && [cleanTitle.lowercaseString rangeOfString:cleanArtist.lowercaseString].location == NSNotFound) {
+            [queries addObject:[NSString stringWithFormat:@"%@ %@", cleanTitle, cleanArtist]];
+        }
+        if (cleanTitle.length && ![queries containsObject:cleanTitle]) {
+            [queries addObject:cleanTitle];
+        }
+        if (title.length && ![queries containsObject:title]) {
+            [queries addObject:title];
+        }
+
+        CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
+        [hud setTitle:@"Spotify" subtitle:[NSString stringWithFormat:CLDL(@"Ищу «%@»…"), cleanTitle.length ? cleanTitle : title]];
+        [hud setProgress:0.35];
+
+        CLDSpotifyRunSearchAndAdd(token, queries, cleanArtist, title, musicModel, aweme, fallbackQuery, playlistID, playlistTitle, hud, YES, done);
+    };
+
+    // Check if we already have token + playlist ready
+    NSString *savedPlID = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistID];
+    NSString *savedPlTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistTitle];
+    NSString *cachedTok = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyToken];
+    double cachedExp = [NSUserDefaults.standardUserDefaults doubleForKey:kPrefSpotifyTokenExp];
+    BOOL tokenHot = (cachedTok.length > 30 && cachedExp > NSDate.date.timeIntervalSince1970 + 90.0);
+
+    if (tokenHot && savedPlID.length) {
+        proceedWithAuthAndPlaylist(cachedTok, savedPlID, savedPlTitle);
+        return;
+    }
+
+    CLDDownloadHUD *prepHud = nil;
+    if (!tokenHot && savedPlID.length) {
+        prepHud = [CLDDownloadHUD showInKeyWindow];
+        [prepHud setTitle:@"Spotify" subtitle:CLDL(@"Подключаюсь к Spotify…")];
+        [prepHud setProgress:0.2];
+    }
+
+    CLDSpotifyEnsureToken(NO, YES, ^(NSString *token) {
+        [prepHud dismiss];
+        if (!token.length) {
+            if (done) done();
+            return;
+        }
+        NSString *plID = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistID];
+        NSString *plTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistTitle];
+        if (plID.length) {
+            proceedWithAuthAndPlaylist(token, plID, plTitle);
+        } else {
+            CLDSpotifyPickPlaylist(^(BOOL ready) {
+                if (!ready) { if (done) done(); return; }
+                NSString *newPlID = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistID];
+                NSString *newPlTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistTitle];
+                NSString *freshTok = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyToken] ?: token;
+                if (newPlID.length && freshTok.length) {
+                    proceedWithAuthAndPlaylist(freshTok, newPlID, newPlTitle);
+                } else {
+                    if (done) done();
+                }
+            });
+        }
     });
 }
 
@@ -1366,15 +2453,15 @@ static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSStr
     });
 }
 
-#pragma mark - Public Entry Points (Download from TikTok → Yandex Music / Spotify)
+#pragma mark - Public Entry Points (Yandex Music UGC / Direct Spotify API / Optional MP3 Export)
 
-static void CLDDownloadAndDispatch(id musicModel, id aweme, NSString *fallbackQuery, BOOL toSpotify, void (^done)(void)) {
+static void CLDDownloadToFilesOnly(id musicModel, id aweme, NSString *fallbackQuery, void (^done)(void)) {
     NSString *title = nil, *artist = nil, *fileStem = nil;
     CLDExtractTrackMeta(musicModel, fallbackQuery, &title, &artist, &fileStem);
     NSArray<NSURL *> *urls = CLDExtractAudioURLs(musicModel, aweme);
 
     CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
-    [hud setTitle:(toSpotify ? @"Spotify" : CLDL(@"Яндекс Музыка"))
+    [hud setTitle:CLDL(@"Скачивание MP3")
          subtitle:[NSString stringWithFormat:CLDL(@"Скачиваю «%@»…"), title]];
     [hud setProgress:0.15];
 
@@ -1390,43 +2477,67 @@ static void CLDDownloadAndDispatch(id musicModel, id aweme, NSString *fallbackQu
             [hud failWithTitle:errMsg ?: CLDL(@"Не удалось скачать аудио")];
             return;
         }
-        if (toSpotify) {
-            [hud setProgress:0.85];
-            NSString *cpErr = nil;
-            if (CLDCopyFileIntoBookmarkedSpotifyFolder(fileURL, &cpErr)) {
-                [hud finishWithTitle:CLDL(@"Добавлено в Spotify") subtitle:CLDL(@"Плейлист «Локальные файлы»")];
-            } else {
-                CLDPromptSpotifyFolderAndSave(fileURL, title, hud);
-            }
+        [hud dismiss];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [CLDMusicDocPicker.shared exportFile:fileURL from:CLDMusicRootVC() completion:^(BOOL saved) {
+                if (saved) {
+                    CLDDownloadHUD *h2 = [CLDDownloadHUD showInKeyWindow];
+                    [h2 finishWithTitle:CLDL(@"Аудио сохранено") subtitle:fileURL.lastPathComponent];
+                }
+            }];
+        });
+    });
+}
+
+static void CLDDownloadAndDispatchYandex(id musicModel, id aweme, NSString *fallbackQuery, void (^done)(void)) {
+    NSString *title = nil, *artist = nil, *fileStem = nil;
+    CLDExtractTrackMeta(musicModel, fallbackQuery, &title, &artist, &fileStem);
+    NSArray<NSURL *> *urls = CLDExtractAudioURLs(musicModel, aweme);
+
+    CLDDownloadHUD *hud = [CLDDownloadHUD showInKeyWindow];
+    [hud setTitle:CLDL(@"Яндекс Музыка")
+         subtitle:[NSString stringWithFormat:CLDL(@"Скачиваю «%@»…"), title]];
+    [hud setProgress:0.15];
+
+    if (!urls.count) {
+        [hud failWithTitle:CLDL(@"Не найден аудиофайл этого звука")];
+        if (done) done();
+        return;
+    }
+
+    CLDDownloadAudioFromURLList(urls, 0, title, artist, fileStem, hud, ^(NSURL *fileURL, NSString *errMsg) {
+        if (done) done();
+        if (!fileURL) {
+            [hud failWithTitle:errMsg ?: CLDL(@"Не удалось скачать аудио")];
+            return;
+        }
+        NSNumber *kind = [NSUserDefaults.standardUserDefaults objectForKey:kPrefYMPlaylistKind];
+        NSString *plTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMPlaylistTitle] ?: @"MeowTok";
+        NSString *token = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMToken] ?: @"";
+        if (kind && token.length) {
+            CLDYandexUploadAudioToPlaylist(fileURL, kind, plTitle, hud, YES);
         } else {
-            NSNumber *kind = [NSUserDefaults.standardUserDefaults objectForKey:kPrefYMPlaylistKind];
-            NSString *plTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMPlaylistTitle] ?: @"MeowTok";
-            NSString *token = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMToken] ?: @"";
-            if (kind && token.length) {
-                CLDYandexUploadAudioToPlaylist(fileURL, kind, plTitle, hud, YES);
-            } else {
-                [hud finishWithTitle:CLDL(@"Трек скачан") subtitle:CLDL(@"Выбери плейлист Яндекс Музыки")];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    CLDYandexPickPlaylist(^(BOOL ready) {
-                        if (!ready) return;
-                        NSNumber *nk = [NSUserDefaults.standardUserDefaults objectForKey:kPrefYMPlaylistKind];
-                        NSString *nt = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMPlaylistTitle] ?: @"MeowTok";
-                        if (nk) {
-                            CLDYandexUploadAudioToPlaylist(fileURL, nk, nt, [CLDDownloadHUD showInKeyWindow], YES);
-                        }
-                    });
+            [hud finishWithTitle:CLDL(@"Трек скачан") subtitle:CLDL(@"Выбери плейлист Яндекс Музыки")];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                CLDYandexPickPlaylist(^(BOOL ready) {
+                    if (!ready) return;
+                    NSNumber *nk = [NSUserDefaults.standardUserDefaults objectForKey:kPrefYMPlaylistKind];
+                    NSString *nt = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMPlaylistTitle] ?: @"MeowTok";
+                    if (nk) {
+                        CLDYandexUploadAudioToPlaylist(fileURL, nk, nt, [CLDDownloadHUD showInKeyWindow], YES);
+                    }
                 });
-            }
+            });
         }
     });
 }
 
 void CLDMusicOpenInYandex(id musicModel, __unused NSArray *externalModels, NSString *fallbackQuery, void (^done)(void)) {
-    CLDDownloadAndDispatch(musicModel, nil, fallbackQuery, NO, done);
+    CLDDownloadAndDispatchYandex(musicModel, nil, fallbackQuery, done);
 }
 
-void CLDMusicOpenInSpotify(id musicModel, __unused NSArray *externalModels, NSString *fallbackQuery, void (^done)(void)) {
-    CLDDownloadAndDispatch(musicModel, nil, fallbackQuery, YES, done);
+void CLDMusicOpenInSpotify(id musicModel, NSArray *externalModels, NSString *fallbackQuery, void (^done)(void)) {
+    CLDSpotifyAddFromTikTok(musicModel, externalModels, nil, fallbackQuery, done);
 }
 
 #pragma mark - Crisp Vector Platform Icons
@@ -1630,7 +2741,7 @@ static UIImage *CLDSpotifyIcon(CGFloat sz) {
     _ymBtn.userInteractionEnabled = NO;
     _ymBtn.alpha = 0.7;
     __weak typeof(self) ws = self;
-    CLDDownloadAndDispatch([self resolveMusicModel], [self resolveNearbyAweme], [self scrapeVisibleHeaderTitle], NO, ^{
+    CLDDownloadAndDispatchYandex([self resolveMusicModel], [self resolveNearbyAweme], [self scrapeVisibleHeaderTitle], ^{
         ws.ymBtn.userInteractionEnabled = YES;
         ws.ymBtn.alpha = 1.0;
     });
@@ -1641,7 +2752,7 @@ static UIImage *CLDSpotifyIcon(CGFloat sz) {
     _spBtn.userInteractionEnabled = NO;
     _spBtn.alpha = 0.7;
     __weak typeof(self) ws = self;
-    CLDDownloadAndDispatch([self resolveMusicModel], [self resolveNearbyAweme], [self scrapeVisibleHeaderTitle], YES, ^{
+    CLDSpotifyAddFromTikTok([self resolveMusicModel], self.externalModels, [self resolveNearbyAweme], [self scrapeVisibleHeaderTitle], ^{
         ws.spBtn.userInteractionEnabled = YES;
         ws.spBtn.alpha = 1.0;
     });
@@ -1678,25 +2789,44 @@ static UIImage *CLDSpotifyIcon(CGFloat sz) {
     [[UIImpactFeedbackGenerator new] impactOccurred];
     UIViewController *top = CLDMusicTopVC();
     if (!top) return;
-    BOOL hasBm = [NSUserDefaults.standardUserDefaults dataForKey:kPrefSpotifyBookmark].length > 0;
+    NSString *cur = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistTitle];
+    NSString *sub = cur.length ? [NSString stringWithFormat:CLDL(@"Текущий плейлист: «%@»"), cur]
+                               : CLDL(@"Аккаунт и плейлист Spotify ещё не выбраны");
+    __weak typeof(self) ws = self;
     [CLDSheet showActionsFrom:top
                         title:CLDL(@"Настройки Spotify")
-                     subtitle:(hasBm ? CLDL(@"Папка Spotify подключена (плейлист «Локальные файлы»)") : CLDL(@"Папка «На моём iPhone → Spotify» ещё не выбрана"))
-                      actions:@[CLDL(@"Выбрать папку Spotify"), CLDL(@"Открыть Spotify"), CLDL(@"Сбросить папку")]
-                      symbols:@[@"folder.badge.gearshape", @"arrow.up.forward.app", @"trash"]
-                  destructive:2
+                     subtitle:sub
+                      actions:@[
+                          CLDL(@"Выбрать / создать плейлист"),
+                          CLDL(@"Войти в другой аккаунт Spotify"),
+                          CLDL(@"Открыть Spotify"),
+                          CLDL(@"Скачать MP3 в Файлы"),
+                          CLDL(@"Выйти из Spotify")
+                      ]
+                      symbols:@[
+                          @"music.note.list",
+                          @"person.crop.circle.badge.plus",
+                          @"arrow.up.forward.app",
+                          @"square.and.arrow.down",
+                          @"rectangle.portrait.and.arrow.right"
+                      ]
+                  destructive:4
                        onPick:^(NSInteger idx) {
         if (idx == 0) {
-            [CLDMusicDocPicker.shared pickFolderFrom:CLDMusicTopVC() completion:^(NSURL *folderURL) {
-                if (folderURL && CLDSaveBookmarkForSpotifyFolder(folderURL)) {
-                    CLDDownloadHUD *h = [CLDDownloadHUD showInKeyWindow];
-                    [h finishWithTitle:CLDL(@"Папка Spotify сохранена") subtitle:folderURL.lastPathComponent];
-                }
-            }];
+            CLDSpotifyPickPlaylist(nil);
         } else if (idx == 1) {
-            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"spotify:"] options:@{} completionHandler:nil];
+            CLDSpotifyPresentLogin(YES, ^(NSString *tok) {
+                if (tok.length) CLDSpotifyPickPlaylist(nil);
+            });
         } else if (idx == 2) {
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefSpotifyBookmark];
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"spotify:"] options:@{} completionHandler:nil];
+        } else if (idx == 3) {
+            CLDDownloadToFilesOnly([ws resolveMusicModel], [ws resolveNearbyAweme], [ws scrapeVisibleHeaderTitle], nil);
+        } else if (idx == 4) {
+            CLDSpotifyLogout(^{
+                CLDDownloadHUD *h = [CLDDownloadHUD showInKeyWindow];
+                [h finishWithTitle:CLDL(@"Вышли из Spotify") subtitle:CLDL(@"При следующем нажатии откроется вход")];
+            });
         }
     }];
 }
