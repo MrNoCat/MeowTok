@@ -740,6 +740,9 @@ static CFTimeInterval gLaunchAt;
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
+    // Both AutoScroll (kAutoScrollRemoved) and Mood (CLDMoodOn() == NO) are currently off:
+    // skip installing idle 4 Hz main-thread timers and feed hooks until re-enabled.
+    if (kAutoScrollRemoved && !CLDMoodOn()) return;
     gLaunchAt = CACurrentMediaTime();
     %init;
     if (!kAutoScrollRemoved) %init(AutoScrollTakeover);

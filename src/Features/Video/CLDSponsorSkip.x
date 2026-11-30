@@ -1840,6 +1840,19 @@ static void CLDSponsorAudioSync(void) {
 }
 %end
 
+static void CLDSponsorSyncPollTimer(BOOL foreground) {
+    BOOL want = foreground && CLDSponsorOn();
+    if (want && !gPollTimer) {
+        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(__unused NSTimer *t) {
+            @try { CLDSponsorPollTimerTick(); } @catch (__unused NSException *e) {}
+        }];
+        gPollTimer.tolerance = 0.015;
+    } else if (!want && gPollTimer) {
+        [gPollTimer invalidate];
+        gPollTimer = nil;
+    }
+}
+
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
@@ -1850,10 +1863,7 @@ BOOL CLDModDisabled(void);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDLoadCachedLearnedPack();
         if (CLDSponsorOn()) CLDSponsorRefreshLearned(nil);
-        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(__unused NSTimer *t) {
-            @try { CLDSponsorPollTimerTick(); } @catch (__unused NSException *e) {}
-        }];
-        gPollTimer.tolerance = 0.015;
+        CLDSponsorSyncPollTimer(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
 
         static NSString *was = nil;
         NSString *(^state)(void) = ^NSString *{
@@ -1868,8 +1878,10 @@ BOOL CLDModDisabled(void);
         };
         was = state();
         if (CLDSponsorOn()) CLDSponsorAudioSync();
-        [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) {
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) {
+            CLDSponsorSyncPollTimer(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
             NSString *now = state();
             if (![now isEqualToString:was]) {
                 was = now;
@@ -1877,5 +1889,9 @@ BOOL CLDModDisabled(void);
                 CLDRebuildActiveSegments();
             }
         }];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) { CLDSponsorSyncPollTimer(YES); }];
+        [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) { CLDSponsorSyncPollTimer(NO); }];
     });
 }

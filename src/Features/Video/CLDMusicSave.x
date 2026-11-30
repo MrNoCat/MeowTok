@@ -616,18 +616,67 @@ static void CLDPromptSpotifyFolderAndSave(NSURL *audioFile, NSString *trackTitle
 @implementation CLDYandexAuthVC
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.view.backgroundColor = [UIColor colorWithRed:0.07 green:0.06 blue:0.10 alpha:1.0];
 
-    UINavigationBar *nav = [[UINavigationBar alloc] initWithFrame:CGRectZero];
-    nav.translatesAutoresizingMaskIntoConstraints = NO;
-    nav.barStyle = UIBarStyleBlack;
-    nav.translucent = NO;
-    nav.barTintColor = [UIColor colorWithRed:0.09 green:0.08 blue:0.13 alpha:1.0];
-    UINavigationItem *item = [[UINavigationItem alloc] initWithTitle:CLDL(@"Вход в Яндекс Музыку")];
-    item.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:CLDL(@"Отмена") style:UIBarButtonItemStylePlain target:self action:@selector(cancelTap)];
-    item.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:CLDL(@"Готово") style:UIBarButtonItemStyleDone target:self action:@selector(doneTap)];
-    nav.items = @[item];
-    [self.view addSubview:nav];
+    // Custom balanced dark header bar (avoids iOS 26 Liquid Glass UINavigationBar pill overflow & misalignment)
+    UIView *header = [UIView new];
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+    header.backgroundColor = [UIColor colorWithRed:0.09 green:0.08 blue:0.13 alpha:1.0];
+    [self.view addSubview:header];
+
+    UIView *grabber = [UIView new];
+    grabber.translatesAutoresizingMaskIntoConstraints = NO;
+    grabber.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.24];
+    grabber.layer.cornerRadius = 2.0;
+    [header addSubview:grabber];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [cancelBtn setTitle:CLDL(@"Отмена") forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[UIColor colorWithWhite:0.95 alpha:0.92] forState:UIControlStateNormal];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    cancelBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.11];
+    cancelBtn.layer.cornerRadius = 16.0;
+    cancelBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    cancelBtn.layer.borderWidth = 0.7;
+    cancelBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    cancelBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 13, 0, 13);
+    [cancelBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [cancelBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [cancelBtn addTarget:self action:@selector(cancelTap) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:cancelBtn];
+
+    UIButton *doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    doneBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [doneBtn setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
+    [doneBtn setTitleColor:[UIColor colorWithRed:0.09 green:0.08 blue:0.10 alpha:1.0] forState:UIControlStateNormal];
+    doneBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightBold];
+    doneBtn.backgroundColor = [UIColor colorWithRed:1.0 green:0.80 blue:0.0 alpha:1.0];
+    doneBtn.layer.cornerRadius = 16.0;
+    doneBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    doneBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
+    [doneBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [doneBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [doneBtn addTarget:self action:@selector(doneTap) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:doneBtn];
+
+    UILabel *titleLbl = [UILabel new];
+    titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    titleLbl.text = CLDL(@"Яндекс Музыка");
+    titleLbl.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+    titleLbl.textColor = [UIColor colorWithWhite:0.97 alpha:1.0];
+    titleLbl.textAlignment = NSTextAlignmentCenter;
+    titleLbl.adjustsFontSizeToFitWidth = YES;
+    titleLbl.minimumScaleFactor = 0.80;
+    titleLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [titleLbl setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [header addSubview:titleLbl];
+
+    UIView *divider = [UIView new];
+    divider.translatesAutoresizingMaskIntoConstraints = NO;
+    divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    [header addSubview:divider];
 
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
@@ -635,6 +684,8 @@ static void CLDPromptSpotifyFolderAndSave(NSURL *audioFile, NSString *trackTitle
     _webView.translatesAutoresizingMaskIntoConstraints = NO;
     _webView.navigationDelegate = self;
     _webView.customUserAgent = kDesktopSafariUA;
+    _webView.opaque = NO;
+    _webView.backgroundColor = self.view.backgroundColor;
     [self.view addSubview:_webView];
 
     _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
@@ -644,10 +695,35 @@ static void CLDPromptSpotifyFolderAndSave(NSURL *audioFile, NSString *trackTitle
     [self.view addSubview:_spinner];
 
     [NSLayoutConstraint activateConstraints:@[
-        [nav.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
-        [nav.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [nav.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_webView.topAnchor constraintEqualToAnchor:nav.bottomAnchor],
+        [header.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [header.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [header.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [header.heightAnchor constraintEqualToConstant:60.0],
+
+        [grabber.topAnchor constraintEqualToAnchor:header.topAnchor constant:7.0],
+        [grabber.centerXAnchor constraintEqualToAnchor:header.centerXAnchor],
+        [grabber.widthAnchor constraintEqualToConstant:36.0],
+        [grabber.heightAnchor constraintEqualToConstant:4.0],
+
+        [cancelBtn.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16.0],
+        [cancelBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor constant:5.0],
+        [cancelBtn.heightAnchor constraintEqualToConstant:32.0],
+
+        [doneBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16.0],
+        [doneBtn.centerYAnchor constraintEqualToAnchor:cancelBtn.centerYAnchor],
+        [doneBtn.heightAnchor constraintEqualToConstant:32.0],
+
+        [titleLbl.centerXAnchor constraintEqualToAnchor:header.centerXAnchor],
+        [titleLbl.centerYAnchor constraintEqualToAnchor:cancelBtn.centerYAnchor],
+        [titleLbl.leadingAnchor constraintGreaterThanOrEqualToAnchor:cancelBtn.trailingAnchor constant:10.0],
+        [titleLbl.trailingAnchor constraintLessThanOrEqualToAnchor:doneBtn.leadingAnchor constant:-10.0],
+
+        [divider.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
+        [divider.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
+        [divider.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [divider.heightAnchor constraintEqualToConstant:0.5],
+
+        [_webView.topAnchor constraintEqualToAnchor:header.bottomAnchor],
         [_webView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_webView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_webView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
@@ -657,6 +733,16 @@ static void CLDPromptSpotifyFolderAndSave(NSURL *audioFile, NSString *trackTitle
 
     [_spinner startAnimating];
     [_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kYMOAuthURL]]];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if (self.isBeingDismissed && !_finished) {
+        _finished = YES;
+        void (^cb)(BOOL) = self.onFinish;
+        self.onFinish = nil;
+        if (cb) cb(NO);
+    }
 }
 
 - (void)cancelTap {

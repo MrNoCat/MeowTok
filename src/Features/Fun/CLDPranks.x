@@ -483,6 +483,9 @@ void CLDScreamerPickSound(UIViewController *host, void (^done)(NSString *)) {
     [CLDPickerHost present:p from:host];
 }
 
+static NSTimer *gLagTimer;
+static NSTimer *gScreamTimer;
+
 @interface CLDPrankClock : NSObject
 @end
 @implementation CLDPrankClock
@@ -493,6 +496,30 @@ void CLDScreamerPickSound(UIViewController *host, void (^done)(NSString *)) {
 }
 @end
 
+static void CLDPranksSyncTimers(BOOL foreground) {
+    BOOL wantLag = foreground && [CLDSettings.shared boolForKey:@"fun.lags"];
+    BOOL wantScream = foreground && ([CLDSettings.shared boolForKey:@"fun.screamer"] || [CLDSettings.shared boolForKey:@"fun.avariyka"]);
+
+    if (wantLag && !gLagTimer) {
+        gLagTimer = [NSTimer timerWithTimeInterval:0.05 target:CLDPrankClock.class selector:@selector(lag:) userInfo:nil repeats:YES];
+        gLagTimer.tolerance = 0.015;
+        [NSRunLoop.mainRunLoop addTimer:gLagTimer forMode:NSRunLoopCommonModes];
+    } else if (!wantLag && gLagTimer) {
+        [gLagTimer invalidate];
+        gLagTimer = nil;
+        CLDLagStop();
+    }
+
+    if (wantScream && !gScreamTimer) {
+        gScreamTimer = [NSTimer timerWithTimeInterval:5.0 target:CLDPrankClock.class selector:@selector(scream:) userInfo:nil repeats:YES];
+        gScreamTimer.tolerance = 1.0;
+        [NSRunLoop.mainRunLoop addTimer:gScreamTimer forMode:NSRunLoopCommonModes];
+    } else if (!wantScream && gScreamTimer) {
+        [gScreamTimer invalidate];
+        gScreamTimer = nil;
+    }
+}
+
 %ctor {
     if (CLDModDisabled()) return;
     %init;
@@ -500,10 +527,15 @@ void CLDScreamerPickSound(UIViewController *host, void (^done)(NSString *)) {
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) { gKeyboard = YES; }];
         [nc addObserverForName:UIKeyboardWillHideNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) { gKeyboard = NO; }];
-        NSTimer *lag = [NSTimer timerWithTimeInterval:0.05 target:CLDPrankClock.class selector:@selector(lag:) userInfo:nil repeats:YES];
-        [NSRunLoop.mainRunLoop addTimer:lag forMode:NSRunLoopCommonModes];
-        NSTimer *scream = [NSTimer timerWithTimeInterval:5 target:CLDPrankClock.class selector:@selector(scream:) userInfo:nil repeats:YES];
-        scream.tolerance = 1;
-        [NSRunLoop.mainRunLoop addTimer:scream forMode:NSRunLoopCommonModes];
+        [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDPranksSyncTimers(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
+        }];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDPranksSyncTimers(YES);
+        }];
+        [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDPranksSyncTimers(NO);
+        }];
+        CLDPranksSyncTimers(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
     });
 }

@@ -35,6 +35,10 @@ UIImage *CLDNewYearSnowflakeImage(CGFloat size, BOOL ornate);
 UIImage *CLDNewYearStarImage(CGFloat size, UIColor *color);
 UIImage *CLDNewYearSantaHatImage(CGFloat size);
 UIImage *CLDNewYearDesignTilePreview(CGSize size);
+// Multi-color festive vector icons for the bottom tab bar:
+// role 0 = Главная (snowy chalet), 1 = Друзья (friends in Santa hats),
+// 2 = Входящие (festive gift-envelope with ribbon bow), 3 = Профиль (Santa-hat profile)
+UIImage * _Nullable CLDNewYearTabIcon(NSInteger role, BOOL selected, CGFloat size);
 
 // Sculpted wavy snow cap + frost shimmer attached to the top edge of any card / bar
 void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, BOOL enabled);

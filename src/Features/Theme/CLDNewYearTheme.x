@@ -163,9 +163,19 @@ UIImage *CLDNewYearSnowflakeImage(CGFloat size, BOOL ornate) {
 }
 
 UIImage *CLDNewYearStarImage(CGFloat size, UIColor *color) {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 24; });
+    UIColor *col = color ?: [CLDTheme colorFromHex:0xFFD670];
+    CGFloat r = 1, g = 0.84, b = 0.44, a = 1;
+    [col getRed:&r green:&g blue:&b alpha:&a];
+    NSString *key = [NSString stringWithFormat:@"st_%.0f_%.2f_%.2f_%.2f_%.2f", size, r, g, b, a];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
         CGFloat cx = size * 0.5, cy = size * 0.5;
         CGFloat outer = size * 0.46, inner = size * 0.16;
         UIBezierPath *p = [UIBezierPath bezierPath];
@@ -176,9 +186,271 @@ UIImage *CLDNewYearStarImage(CGFloat size, UIColor *color) {
             if (i == 0) [p moveToPoint:pt]; else [p addLineToPoint:pt];
         }
         [p closePath];
-        [(color ?: [CLDTheme colorFromHex:0xFFD670]) setFill];
+        [col setFill];
         [p fill];
     }];
+    if (img) [cache setObject:img forKey:key];
+    return img;
+}
+
+#pragma mark - Custom Multi-Color New Year Tab Bar Icons (Главная, Друзья, Входящие, Профиль)
+
+static void CLDDrawMiniSantaHat(CGContextRef cg, CGPoint baseLeft, CGPoint baseRight, CGFloat height, BOOL tiltRight) {
+    CGFloat w = fabs(baseRight.x - baseLeft.x);
+    CGFloat cx = (baseLeft.x + baseRight.x) * 0.5;
+    CGFloat y0 = (baseLeft.y + baseRight.y) * 0.5;
+    CGFloat dir = tiltRight ? 1.0 : -1.0;
+
+    // Crimson velvet cone
+    UIBezierPath *cone = [UIBezierPath bezierPath];
+    [cone moveToPoint:CGPointMake(baseLeft.x + w * 0.06, y0)];
+    [cone addQuadCurveToPoint:CGPointMake(cx + dir * w * 0.52, y0 - height * 0.88)
+                 controlPoint:CGPointMake(cx - dir * w * 0.05, y0 - height * 1.15)];
+    [cone addQuadCurveToPoint:CGPointMake(baseRight.x - w * 0.06, y0)
+                 controlPoint:CGPointMake(cx + dir * w * 0.34, y0 - height * 0.44)];
+    [cone closePath];
+    [[CLDTheme colorFromHex:0xE63946] setFill];
+    [cone fill];
+
+    // Warm subtle highlight on velvet
+    UIBezierPath *hi = [UIBezierPath bezierPath];
+    [hi moveToPoint:CGPointMake(cx - dir * w * 0.14, y0 - height * 0.25)];
+    [hi addQuadCurveToPoint:CGPointMake(cx + dir * w * 0.24, y0 - height * 0.78)
+               controlPoint:CGPointMake(cx, y0 - height * 0.78)];
+    hi.lineWidth = MAX(0.9, w * 0.10);
+    hi.lineCapStyle = kCGLineCapRound;
+    [[UIColor colorWithRed:1.0 green:0.65 blue:0.68 alpha:0.55] setStroke];
+    [hi stroke];
+
+    // Fluffy white fur cuff
+    CGFloat cuffH = MAX(2.2, height * 0.28);
+    UIBezierPath *cuff = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(baseLeft.x - w * 0.04, y0 - cuffH * 0.55, w * 1.08, cuffH)
+                                                    cornerRadius:cuffH * 0.5];
+    [[CLDTheme colorFromHex:0xFFFFFF] setFill];
+    [cuff fill];
+    [[UIColor colorWithRed:0.70 green:0.84 blue:0.96 alpha:0.60] setStroke];
+    cuff.lineWidth = 0.55;
+    [cuff stroke];
+
+    // Snowy pom-pom at tip
+    CGFloat pr = MAX(1.5, height * 0.22);
+    CGPoint tip = CGPointMake(cx + dir * w * 0.56, y0 - height * 0.76);
+    UIBezierPath *pom = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(tip.x - pr, tip.y - pr, pr * 2, pr * 2)];
+    [[CLDTheme colorFromHex:0xFFFFFF] setFill];
+    [pom fill];
+    (void)cg;
+}
+
+UIImage *CLDNewYearTabIcon(NSInteger role, BOOL selected, CGFloat size) {
+    if (role < 0 || role > 3) return nil;
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 48; });
+
+    NSInteger palIdx = CLDNewYearPaletteIndex();
+    NSString *key = [NSString stringWithFormat:@"nytab_%ld_%d_%ld_%.0f", (long)role, selected, (long)palIdx, size];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+
+    CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+    UIColor *gold   = [CLDTheme colorFromHex:pal.accent];
+    UIColor *ruby   = [CLDTheme colorFromHex:(palIdx == 1 ? 0x38BDF8 : 0xE63946)];
+    UIColor *frost  = [CLDTheme colorFromHex:pal.frost];
+    UIColor *ink    = [CLDTheme colorFromHex:pal.pillFg];
+
+    // Foreground body tone contrasts crisply on golden pill (selected) or dark winter bar (unselected)
+    UIColor *bodyFill   = selected ? [ink colorWithAlphaComponent:0.95] : [frost colorWithAlphaComponent:0.86];
+    UIColor *bodyStroke = selected ? [ink colorWithAlphaComponent:0.98] : [frost colorWithAlphaComponent:0.94];
+    UIColor *snowWhite  = [UIColor colorWithRed:0.97 green:0.99 blue:1.0 alpha:1.0];
+
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef cg = ctx.CGContext;
+        CGFloat s = size;
+
+        if (role == 0) {
+            // === ГЛАВНАЯ: Cozy Snow-Roofed Christmas Chalet with Glowing Window & Star ===
+            // Little chimney on the right slope
+            UIBezierPath *chim = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.65, s * 0.18, s * 0.13, s * 0.24) cornerRadius:s * 0.03];
+            [bodyFill setFill];
+            [chim fill];
+            // Snow puff on top of chimney
+            UIBezierPath *chimSnow = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.63, s * 0.16, s * 0.17, s * 0.08) cornerRadius:s * 0.04];
+            [snowWhite setFill];
+            [chimSnow fill];
+
+            // House walls
+            UIBezierPath *walls = [UIBezierPath bezierPath];
+            [walls moveToPoint:CGPointMake(s * 0.21, s * 0.45)];
+            [walls addLineToPoint:CGPointMake(s * 0.50, s * 0.22)];
+            [walls addLineToPoint:CGPointMake(s * 0.79, s * 0.45)];
+            [walls addLineToPoint:CGPointMake(s * 0.79, s * 0.84)];
+            [walls addQuadCurveToPoint:CGPointMake(s * 0.73, s * 0.89) controlPoint:CGPointMake(s * 0.79, s * 0.89)];
+            [walls addLineToPoint:CGPointMake(s * 0.27, s * 0.89)];
+            [walls addQuadCurveToPoint:CGPointMake(s * 0.21, s * 0.84) controlPoint:CGPointMake(s * 0.21, s * 0.89)];
+            [walls closePath];
+            [bodyFill setFill];
+            [walls fill];
+
+            // Arched holiday door (crimson/ruby with golden doorknob or festive wreath)
+            UIBezierPath *door = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.30, s * 0.59, s * 0.19, s * 0.30)
+                                                       byRoundingCorners:UIRectCornerTopLeft | UIRectCornerTopRight
+                                                             cornerRadii:CGSizeMake(s * 0.095, s * 0.095)];
+            [ruby setFill];
+            [door fill];
+            // Tiny green/gold Christmas wreath on door
+            UIBezierPath *wreath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(s * 0.355, s * 0.66, s * 0.08, s * 0.08)];
+            [[CLDTheme colorFromHex:0x34D399] setStroke];
+            wreath.lineWidth = MAX(1.1, s * 0.048);
+            [wreath stroke];
+
+            // Warm glowing cozy window on right
+            CGRect winR = CGRectMake(s * 0.54, s * 0.58, s * 0.17, s * 0.17);
+            UIBezierPath *win = [UIBezierPath bezierPathWithRoundedRect:winR cornerRadius:s * 0.035];
+            [(selected ? [CLDTheme colorFromHex:0xFFE07D] : gold) setFill];
+            [win fill];
+            // Window cross mullion
+            UIBezierPath *cross = [UIBezierPath bezierPath];
+            [cross moveToPoint:CGPointMake(CGRectGetMidX(winR), CGRectGetMinY(winR))];
+            [cross addLineToPoint:CGPointMake(CGRectGetMidX(winR), CGRectGetMaxY(winR))];
+            [cross moveToPoint:CGPointMake(CGRectGetMinX(winR), CGRectGetMidY(winR))];
+            [cross addLineToPoint:CGPointMake(CGRectGetMaxX(winR), CGRectGetMidY(winR))];
+            [bodyFill setStroke];
+            cross.lineWidth = MAX(0.8, s * 0.032);
+            [cross stroke];
+
+            // Thick fluffy snowy pitched roof draping past eaves
+            UIBezierPath *roof = [UIBezierPath bezierPath];
+            [roof moveToPoint:CGPointMake(s * 0.11, s * 0.49)];
+            [roof addLineToPoint:CGPointMake(s * 0.50, s * 0.16)];
+            [roof addLineToPoint:CGPointMake(s * 0.89, s * 0.49)];
+            roof.lineWidth = MAX(3.0, s * 0.135);
+            roof.lineCapStyle = kCGLineCapRound;
+            roof.lineJoinStyle = kCGLineJoinRound;
+            [snowWhite setStroke];
+            [roof stroke];
+
+            // Subtle icy shadow line under roof snow
+            UIBezierPath *roofEdge = [UIBezierPath bezierPath];
+            [roofEdge moveToPoint:CGPointMake(s * 0.15, s * 0.52)];
+            [roofEdge addLineToPoint:CGPointMake(s * 0.50, s * 0.23)];
+            [roofEdge addLineToPoint:CGPointMake(s * 0.85, s * 0.52)];
+            roofEdge.lineWidth = MAX(0.9, s * 0.036);
+            roofEdge.lineCapStyle = kCGLineCapRound;
+            roofEdge.lineJoinStyle = kCGLineJoinRound;
+            [[UIColor colorWithRed:0.65 green:0.84 blue:0.98 alpha:0.65] setStroke];
+            [roofEdge stroke];
+
+            // Tiny gleaming golden star floating above roof peak
+            UIImage *star = CLDNewYearStarImage(s * 0.24, selected ? ruby : gold);
+            [star drawInRect:CGRectMake(s * 0.50 - star.size.width * 0.5, s * 0.01, star.size.width, star.size.height)];
+        } else if (role == 1) {
+            // === ДРУЗЬЯ: Two Festive Friends Wearing Santa Hats ===
+            // Secondary friend (right/back)
+            UIBezierPath *h2 = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(s * 0.55, s * 0.34, s * 0.22, s * 0.22)];
+            [[bodyFill colorWithAlphaComponent:selected ? 0.78 : 0.72] setFill];
+            [h2 fill];
+            UIBezierPath *b2 = [UIBezierPath bezierPath];
+            [b2 moveToPoint:CGPointMake(s * 0.52, s * 0.84)];
+            [b2 addQuadCurveToPoint:CGPointMake(s * 0.90, s * 0.84) controlPoint:CGPointMake(s * 0.71, s * 0.54)];
+            [b2 closePath];
+            [b2 fill];
+            CLDDrawMiniSantaHat(cg, CGPointMake(s * 0.55, s * 0.37), CGPointMake(s * 0.78, s * 0.37), s * 0.20, YES);
+
+            // Primary friend (left/front)
+            UIBezierPath *h1 = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(s * 0.21, s * 0.31, s * 0.26, s * 0.26)];
+            [bodyFill setFill];
+            [h1 fill];
+            UIBezierPath *b1 = [UIBezierPath bezierPath];
+            [b1 moveToPoint:CGPointMake(s * 0.11, s * 0.87)];
+            [b1 addQuadCurveToPoint:CGPointMake(s * 0.62, s * 0.87) controlPoint:CGPointMake(s * 0.365, s * 0.52)];
+            [b1 closePath];
+            [b1 fill];
+            // Cute cozy festive scarf around primary friend's neck
+            UIBezierPath *scarf = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.26, s * 0.56, s * 0.18, s * 0.085) cornerRadius:s * 0.042];
+            [ruby setFill];
+            [scarf fill];
+            CLDDrawMiniSantaHat(cg, CGPointMake(s * 0.20, s * 0.35), CGPointMake(s * 0.48, s * 0.35), s * 0.24, NO);
+
+            // Tiny festive sparkle star between hats
+            UIImage *star = CLDNewYearStarImage(s * 0.22, selected ? ruby : gold);
+            [star drawInRect:CGRectMake(s * 0.44, s * 0.06, star.size.width, star.size.height)];
+        } else if (role == 2) {
+            // === ВХОДЯЩИЕ: Festive Christmas Gift Box / Holiday Envelope with Satin Bow ===
+            // Gift body
+            CGRect boxR = CGRectMake(s * 0.16, s * 0.42, s * 0.68, s * 0.44);
+            UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:boxR cornerRadius:s * 0.10];
+            [bodyFill setFill];
+            [box fill];
+
+            // Lid overhanging slightly
+            CGRect lidR = CGRectMake(s * 0.12, s * 0.30, s * 0.76, s * 0.17);
+            UIBezierPath *lid = [UIBezierPath bezierPathWithRoundedRect:lidR cornerRadius:s * 0.065];
+            [bodyStroke setFill];
+            [lid fill];
+
+            // Subtle lid shadow divider
+            UIBezierPath *lidLine = [UIBezierPath bezierPath];
+            [lidLine moveToPoint:CGPointMake(s * 0.16, s * 0.47)];
+            [lidLine addLineToPoint:CGPointMake(s * 0.84, s * 0.47)];
+            [[UIColor colorWithWhite:0 alpha:selected ? 0.18 : 0.25] setStroke];
+            lidLine.lineWidth = MAX(0.8, s * 0.032);
+            [lidLine stroke];
+
+            // Vertical & horizontal festive crimson/ice satin ribbon
+            UIBezierPath *vRib = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.435, s * 0.30, s * 0.13, s * 0.56) cornerRadius:s * 0.02];
+            [ruby setFill];
+            [vRib fill];
+            UIBezierPath *hRib = [UIBezierPath bezierPathWithRect:CGRectMake(s * 0.16, s * 0.60, s * 0.68, s * 0.10)];
+            [ruby setFill];
+            [hRib fill];
+
+            // Sculpted two-loop ribbon bow on top of lid
+            UIBezierPath *bowL = [UIBezierPath bezierPath];
+            [bowL moveToPoint:CGPointMake(s * 0.50, s * 0.31)];
+            [bowL addCurveToPoint:CGPointMake(s * 0.50, s * 0.25)
+                    controlPoint1:CGPointMake(s * 0.24, s * 0.32)
+                    controlPoint2:CGPointMake(s * 0.24, s * 0.09)];
+            bowL.lineWidth = MAX(2.0, s * 0.085);
+            bowL.lineCapStyle = kCGLineCapRound;
+            [ruby setStroke];
+            [bowL stroke];
+
+            UIBezierPath *bowR = [UIBezierPath bezierPath];
+            [bowR moveToPoint:CGPointMake(s * 0.50, s * 0.31)];
+            [bowR addCurveToPoint:CGPointMake(s * 0.50, s * 0.25)
+                    controlPoint1:CGPointMake(s * 0.76, s * 0.32)
+                    controlPoint2:CGPointMake(s * 0.76, s * 0.09)];
+            bowR.lineWidth = MAX(2.0, s * 0.085);
+            bowR.lineCapStyle = kCGLineCapRound;
+            [ruby setStroke];
+            [bowR stroke];
+
+            // Golden knot dot in center of bow
+            UIBezierPath *knot = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(s * 0.445, s * 0.245, s * 0.11, s * 0.11)];
+            [(selected ? [CLDTheme colorFromHex:0xFFE07D] : gold) setFill];
+            [knot fill];
+
+            // Sparkle star at top right
+            UIImage *star = CLDNewYearStarImage(s * 0.22, selected ? ruby : gold);
+            [star drawInRect:CGRectMake(s * 0.76, s * 0.07, star.size.width, star.size.height)];
+        } else if (role == 3) {
+            // === ПРОФИЛЬ: Festive User Wearing Santa Hat ===
+            UIBezierPath *head = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(s * 0.34, s * 0.32, s * 0.32, s * 0.32)];
+            [bodyFill setFill];
+            [head fill];
+            UIBezierPath *body = [UIBezierPath bezierPath];
+            [body moveToPoint:CGPointMake(s * 0.18, s * 0.87)];
+            [body addQuadCurveToPoint:CGPointMake(s * 0.82, s * 0.87) controlPoint:CGPointMake(s * 0.50, s * 0.52)];
+            [body closePath];
+            [body fill];
+            CLDDrawMiniSantaHat(cg, CGPointMake(s * 0.33, s * 0.36), CGPointMake(s * 0.67, s * 0.36), s * 0.26, YES);
+        }
+    }];
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (img) [cache setObject:img forKey:key];
+    return img;
 }
 
 UIImage *CLDNewYearSantaHatImage(CGFloat size) {
@@ -322,6 +594,7 @@ UIImage *CLDNewYearDesignTilePreview(CGSize size) {
 #pragma mark - Sculpted Snow Cap (Card / Bar / Sheet Top Drift)
 
 static const void *kSnowCapLayerKey = &kSnowCapLayerKey;
+static const void *kSnowCapSigKey   = &kSnowCapSigKey;
 
 void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, BOOL enabled) {
     if (!view) return;
@@ -330,11 +603,19 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         if (host) {
             [host removeFromSuperlayer];
             objc_setAssociatedObject(view, kSnowCapLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, kSnowCapSigKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         }
         return;
     }
     CGFloat W = view.bounds.size.width, H = view.bounds.size.height;
     if (W < 36 || H < 18) return;
+
+    NSInteger palIdx = CLDNewYearPaletteIndex();
+    NSString *sig = [NSString stringWithFormat:@"%.1f|%.1f|%.1f|%.1f|%ld", W, H, cornerRadius, depth, (long)palIdx];
+    NSString *prevSig = objc_getAssociatedObject(view, kSnowCapSigKey);
+    if (host && host.superlayer == view.layer && [prevSig isEqualToString:sig]) {
+        return;   // O(1) fast path: skip redundant CGPath recomputation during layout passes
+    }
 
     CAShapeLayer *shadowL = nil;
     CAShapeLayer *snowL = nil;
@@ -366,13 +647,14 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         }
         if (host.superlayer != view.layer) [view.layer addSublayer:host];
     }
+    objc_setAssociatedObject(view, kSnowCapSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
-    CGFloat capH = MIN(MAX(depth, 5.0), MIN(13.0, H * 0.28));
+    CGFloat capH = MIN(MAX(depth, 5.0), MIN(13.5, H * 0.28));
     CGFloat r = MIN(cornerRadius, MIN(W, H) * 0.5);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    host.frame = CGRectMake(0, 0, W, capH + 8);
+    host.frame = CGRectMake(0, 0, W, capH + 9);
     host.cornerRadius = r;
     host.cornerCurve = kCACornerCurveContinuous;
     host.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
@@ -383,39 +665,43 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
     [drift addLineToPoint:CGPointMake(W, 0)];
     [drift addLineToPoint:CGPointMake(W, capH * 0.62)];
 
-    NSInteger lumps = MAX(3, MIN(7, (NSInteger)round(W / 64.0)));
+    NSInteger lumps = MAX(3, MIN(7, (NSInteger)round(W / 60.0)));
     CGFloat segW = W / (CGFloat)lumps;
     for (NSInteger i = lumps; i >= 1; i--) {
         CGFloat x1 = i * segW;
         CGFloat x0 = (i - 1) * segW;
         CGFloat mid = (x0 + x1) * 0.5;
-        // Vary depth organically across the width (deeper near edges and middle mounds)
-        CGFloat edgeBoost = (i == 1 || i == lumps) ? 1.05 : ((i % 2 == 0) ? 0.92 : 0.65);
+        CGFloat edgeBoost = (i == 1 || i == lumps) ? 1.08 : ((i % 2 == 0) ? 0.94 : 0.66);
         CGFloat yPeak = capH * edgeBoost;
-        CGFloat yDip = capH * ((i - 1) == 0 ? 0.58 : ((i % 2 == 0) ? 0.36 : 0.48));
-        [drift addQuadCurveToPoint:CGPointMake(x0, yDip) controlPoint:CGPointMake(mid, yPeak + 2.2)];
+        CGFloat yDip = capH * ((i - 1) == 0 ? 0.58 : ((i % 2 == 0) ? 0.34 : 0.46));
+        [drift addQuadCurveToPoint:CGPointMake(x0, yDip) controlPoint:CGPointMake(mid, yPeak + 2.4)];
     }
     [drift closePath];
 
-    CGAffineTransform shiftDown = CGAffineTransformMakeTranslation(0, 1.8);
+    CGAffineTransform shiftDown = CGAffineTransformMakeTranslation(0, 2.0);
     CGPathRef shadowPath = CGPathCreateCopyByTransformingPath(drift.CGPath, &shiftDown);
     shadowL.path = shadowPath;
     CGPathRelease(shadowPath);
-    shadowL.fillColor = [UIColor colorWithRed:0.55 green:0.82 blue:1.0 alpha:0.26].CGColor;
+    shadowL.fillColor = [UIColor colorWithRed:0.52 green:0.82 blue:1.0 alpha:0.30].CGColor;
 
     CLDNewYearPalette pal = CLDNewYearCurrentPalette();
     snowL.path = drift.CGPath;
-    snowL.fillColor = [[CLDTheme colorFromHex:pal.frost] colorWithAlphaComponent:0.90].CGColor;
+    snowL.fillColor = [[CLDTheme colorFromHex:pal.frost] colorWithAlphaComponent:0.93].CGColor;
 
-    // Tiny icy crystal glints along top edge
+    // Crisp 4-point diamond frost glints glistening across the snowdrift
     UIBezierPath *glints = [UIBezierPath bezierPath];
-    for (int k = 0; k < 3; k++) {
-        CGFloat gx = W * (0.18 + k * 0.32);
-        CGFloat gy = capH * 0.34;
-        [glints appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(gx - 1.1, gy - 1.1, 2.2, 2.2)]];
+    for (int k = 0; k < 5; k++) {
+        CGFloat gx = W * (0.12 + k * 0.19);
+        CGFloat gy = capH * ((k % 2 == 0) ? 0.34 : 0.48);
+        CGFloat gr = (k % 2 == 0) ? 1.7 : 1.2;
+        [glints moveToPoint:CGPointMake(gx, gy - gr)];
+        [glints addLineToPoint:CGPointMake(gx + gr * 0.55, gy)];
+        [glints addLineToPoint:CGPointMake(gx, gy + gr)];
+        [glints addLineToPoint:CGPointMake(gx - gr * 0.55, gy)];
+        [glints closePath];
     }
     glintL.path = glints.CGPath;
-    glintL.fillColor = [UIColor colorWithWhite:1 alpha:0.95].CGColor;
+    glintL.fillColor = [UIColor colorWithWhite:1.0 alpha:0.96].CGColor;
     [CATransaction commit];
 }
 
@@ -580,6 +866,27 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         bulbPulse.timingFunction = twinkle.timingFunction;
         bulbPulse.removedOnCompletion = NO;
         [bulb addAnimation:bulbPulse forKey:@"ny.bulb"];
+
+        // Delicate hanging golden star charm every 3rd position for extra festive depth
+        if (!_compact && (i % 3 == 1)) {
+            UIImage *charmImg = CLDNewYearStarImage(12, [CLDTheme colorFromHex:pal.accent]);
+            CALayer *charm = [CALayer layer];
+            charm.contents = (__bridge id)charmImg.CGImage;
+            charm.frame = CGRectMake(px - 5.5, py + bh + 4.5, 11, 11);
+            charm.opacity = 0.85;
+            [self.layer addSublayer:charm];
+
+            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+            spin.fromValue = @(0.78);
+            spin.toValue = @(1.12);
+            spin.duration = 1.8 + (i % 3) * 0.35;
+            spin.autoreverses = YES;
+            spin.repeatCount = HUGE_VALF;
+            spin.beginTime = CACurrentMediaTime() - (i * 0.5);
+            spin.timingFunction = twinkle.timingFunction;
+            spin.removedOnCompletion = NO;
+            [charm addAnimation:spin forKey:@"ny.charm"];
+        }
     }
 }
 @end
@@ -830,17 +1137,23 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
     activePill.layer.borderColor = [acc colorWithAlphaComponent:0.65].CGColor;
     [_miniTab addSubview:activePill];
 
-    NSArray<NSString *> *syms = @[@"house.fill", @"person.2", @"snowflake", @"envelope", @"person"];
     UIStackView *icons = [UIStackView new];
     icons.translatesAutoresizingMaskIntoConstraints = NO;
     icons.axis = UILayoutConstraintAxisHorizontal;
     icons.distribution = UIStackViewDistributionFillEqually;
     icons.alignment = UIStackViewAlignmentCenter;
-    UIImageSymbolConfiguration *sc = [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightSemibold];
-    for (NSUInteger i = 0; i < syms.count; i++) {
-        UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:syms[i] withConfiguration:sc]];
+    UIImageSymbolConfiguration *sc = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold];
+    NSArray<UIImage *> *tabImgs = @[
+        CLDNewYearTabIcon(0, YES, 18) ?: [UIImage systemImageNamed:@"house.fill" withConfiguration:sc],
+        CLDNewYearTabIcon(1, NO,  18) ?: [UIImage systemImageNamed:@"person.2" withConfiguration:sc],
+        [UIImage systemImageNamed:@"plus.circle.fill" withConfiguration:sc],
+        CLDNewYearTabIcon(2, NO,  18) ?: [UIImage systemImageNamed:@"envelope" withConfiguration:sc],
+        CLDNewYearTabIcon(3, NO,  18) ?: [UIImage systemImageNamed:@"person" withConfiguration:sc],
+    ];
+    for (NSUInteger i = 0; i < tabImgs.count; i++) {
+        UIImageView *iv = [[UIImageView alloc] initWithImage:tabImgs[i]];
         iv.contentMode = UIViewContentModeScaleAspectFit;
-        iv.tintColor = (i == 0) ? acc : (i == 2 ? sec : [txt colorWithAlphaComponent:0.58]);
+        if (i == 2) iv.tintColor = sec;
         [icons addArrangedSubview:iv];
     }
     [_miniTab addSubview:icons];
@@ -941,6 +1254,7 @@ UIView *CLDNewYearMakeLivePreviewView(void) {
 
 @interface CLDNewYearOverlayVC : UIViewController
 - (void)syncDecorations;
+- (void)pauseSnow:(BOOL)paused;
 @end
 
 @implementation CLDNewYearOverlayVC {
@@ -965,6 +1279,10 @@ UIView *CLDNewYearMakeLivePreviewView(void) {
         _lastSize = self.view.bounds.size;
         [self syncDecorations];
     }
+}
+
+- (void)pauseSnow:(BOOL)paused {
+    if (_snow) _snow.birthRate = paused ? 0.0f : 1.0f;
 }
 
 - (void)syncDecorations {
@@ -1061,8 +1379,12 @@ void CLDNewYearRefreshGlobalOverlay(void) {
     [nc addObserverForName:CLDDesignDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
     [nc addObserverForName:CLDNewYearDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
     [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
-    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        CLDNewYearRefreshGlobalOverlay();
+        [gOverlayVC pauseSnow:NO];
+    }];
     [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        [gOverlayVC pauseSnow:YES];
         if (gOverlayWin) gOverlayWin.hidden = YES;   // pause GPU emitter while backgrounded
     }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

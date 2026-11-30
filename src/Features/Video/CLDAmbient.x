@@ -356,19 +356,22 @@ static void CLDAmbientTick(void) {
     id e = active ? CLDRestingEngine(&pv, &host) : nil;
     for (UIView *h in gHosts.allObjects) if (h != host) CLDAmbientOff(h);
     if (!e || CLDInMotion(host)) return;
-    // Where the picture is: the video's size fitted into TikTok's video view.
-    CGSize vs = CGSizeZero;
-    UIImage *img = CLDEngineFrame(e, &vs);
-    if (vs.width < 8) {
-        double w = CLDNumberFrom(e, NSSelectorFromString(@"getVideoWidth")), h = CLDNumberFrom(e, NSSelectorFromString(@"getVideoHeight"));
-        if (w > 8 && h > 8) vs = CGSizeMake(w, h);
-    }
-    if (vs.width < 8 || vs.height < 8) { CLDAmbientOff(host); return; }
-    // 2.1.8 (owner: «видео бешено цвета меняют»): TikTok often FILLS the screen with a video (cropping it,
-    // -[TTVideoEngine scaleMode] 2) instead of fitting it; the fit maths then saw bars where the picture is and the glow
-    // covered the video. Only a fitted video (scaleMode 1 / 0) has bars; a filled one never gets a glow.
+    // Fast-path before ANY GPU pixel readback: filled videos (scaleMode >= 2) have no bars at all!
     double mode = CLDNumberFrom(e, NSSelectorFromString(@"scaleMode"));
     if (mode >= 2) { CLDAmbientOff(host); return; }
+
+    // Check video dimensions first so standard 9:16 vertical videos NEVER trigger copyPixelBuffer / CIContext!
+    CGSize vs = CGSizeZero;
+    double vw = CLDNumberFrom(e, NSSelectorFromString(@"getVideoWidth"));
+    double vh = CLDNumberFrom(e, NSSelectorFromString(@"getVideoHeight"));
+    if (vw > 8 && vh > 8) vs = CGSizeMake(vw, vh);
+
+    UIImage *img = nil;
+    if (vs.width < 8 || vs.height < 8) {
+        img = CLDEngineFrame(e, &vs);
+    }
+    if (vs.width < 8 || vs.height < 8) { CLDAmbientOff(host); return; }
+
     CGRect pb = pv.bounds;
     CGFloat k = MIN(pb.size.width / vs.width, pb.size.height / vs.height);
     CGRect fit = CGRectMake((pb.size.width - vs.width * k) / 2, (pb.size.height - vs.height * k) / 2, vs.width * k, vs.height * k);
@@ -376,6 +379,9 @@ static void CLDAmbientTick(void) {
     CGRect hb = host.bounds;
     BOOL bars = band.size.height < hb.size.height - 48 || band.size.width < hb.size.width - 48;
     if (!bars) { CLDAmbientOff(host); return; }
+
+    // Only now that we know letterbox/pillarbox bars are actually visible, sample the scene color on GPU.
+    if (!img) img = CLDEngineFrame(e, &vs);
     if (!img) img = CLDDrawnFrame(pv, fit);
     if (!img) { CLDAmbientOff(host); CLDAmbientWhy(@"no frame of the video to take the colour from"); return; }
     CLDAmbientGlow *g = objc_getAssociatedObject(host, kGlowKey);
@@ -417,14 +423,40 @@ id CLDPlayingEngine(void) {
 }
 %end
 
+static NSTimer *gAmbientTimer;
+static void CLDAmbientSyncTimer(BOOL foreground) {
+    BOOL want = foreground && CLDAmbientOn();
+    if (want && !gAmbientTimer) {
+        gAmbientTimer = [NSTimer scheduledTimerWithTimeInterval:0.55 repeats:YES block:^(__unused NSTimer *t) {
+            if (!gEngines.count && !gHosts.count) return;
+            @try { CLDAmbientTick(); } @catch (__unused NSException *e) {}
+        }];
+        gAmbientTimer.tolerance = 0.15;
+    } else if (!want && gAmbientTimer) {
+        [gAmbientTimer invalidate];
+        gAmbientTimer = nil;
+        if (!CLDAmbientOn()) {
+            for (UIView *h in gHosts.allObjects) CLDAmbientOff(h);
+        }
+    }
+}
+
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     if (!objc_getClass("TTVideoEngine")) return;
     %init;
-    NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
-        if (!gEngines.count && !gHosts.count) return;
-        @try { CLDAmbientTick(); } @catch (__unused NSException *e) {}
-    }];
-    tick.tolerance = 0.1;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDAmbientSyncTimer(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
+        }];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDAmbientSyncTimer(YES);
+        }];
+        [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDAmbientSyncTimer(NO);
+        }];
+        CLDAmbientSyncTimer(YES);
+    });
 }

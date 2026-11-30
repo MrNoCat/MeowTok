@@ -362,8 +362,9 @@ static NSInteger gLastSelected = -1;   // survives a re-created bar (TikTok may 
 //  Nothing UI   — a flat monochrome bar with a hairline and strict corners; the selected tab an ink
 //                 rounded rectangle with the paper-coloured icon and title and Nothing's red dot.
 static NSInteger CLDBarDesign(void) {
+    if (CLDNewYearEnabled()) return CLDDesignNewYear;
     NSInteger v = [CLDSettings.shared integerForKey:@"design.style"];
-    return v >= 0 && v <= 2 ? v : 0;
+    return v >= 0 && v <= 3 ? v : 0;
 }
 
 #pragma mark - Liquid Glass: the drop
@@ -1635,21 +1636,28 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     } else if (design == CLDDesignNewYear) {   // New Year: deep festive evergreen/midnight capsule with golden rim + snow cap!
         CLDNewYearPalette pal = CLDNewYearCurrentPalette();
         self.backgroundColor = [[CLDTheme colorFromHex:pal.surface] colorWithAlphaComponent:0.95];
-        self.layer.borderWidth = 1.15;
-        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.46].CGColor;
-        iconC = [[CLDTheme colorFromHex:pal.frost] colorWithAlphaComponent:0.72];
+        self.layer.borderWidth = 1.25;
+        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.56].CGColor;
+        self.layer.shadowColor = [CLDTheme colorFromHex:pal.accent].CGColor;
+        self.layer.shadowOpacity = 0.22;
+        iconC = [[CLDTheme colorFromHex:pal.frost] colorWithAlphaComponent:0.84];
         labelC = [CLDTheme colorFromHex:pal.pillFg];
         selIconC = [CLDTheme colorFromHex:pal.pillFg];
         pillC = [CLDTheme colorFromHex:pal.pillBg];
     } else {
         self.layer.borderWidth = 1;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.25;
         self.backgroundColor = CLDAdaptiveTone(0.2, 0.92) ?: CLDTone(0.20, 0.17);
         self.layer.borderColor = (CLDAdaptiveTone(0.38, 1) ?: CLDTone(0.16, 0.30)).CGColor;
     }
-    CLDNewYearApplySnowCap(self, self.layer.cornerRadius > 0 ? self.layer.cornerRadius : 24, 6.5, design == CLDDesignNewYear);
+    CLDNewYearApplySnowCap(self, self.layer.cornerRadius > 0 ? self.layer.cornerRadius : 24, 6.8, design == CLDDesignNewYear);
     NSArray *outline = @[@"house", @"person.2", @"envelope", @"person", @"bag", @"magnifyingglass"];
     NSArray *filled = @[@"house.fill", @"person.2.fill", @"envelope.fill", @"person.fill", @"bag.fill", @"magnifyingglass"];
-    NSMutableString *sig = [NSMutableString stringWithFormat:@"%ld|%d|%.3f|%@|d%ld%d%d", (long)sel, gAvatar != nil, CLDAccentHue(), CLDAdaptiveColor(), (long)design, th.nothingLight, _glassLight];
+    NSMutableString *sig = [NSMutableString stringWithFormat:@"%ld|%d|%.3f|%@|d%ld%d%d|ny%ld%d",
+                            (long)sel, gAvatar != nil, CLDAccentHue(), CLDAdaptiveColor(), (long)design, th.nothingLight, _glassLight,
+                            (long)(design == CLDDesignNewYear ? CLDNewYearPaletteIndex() : -1),
+                            (int)(design == CLDDesignNewYear ? CLDNewYearFrostEnabled() : 0)];
     for (NSUInteger i = 0; i < btns.count && i < _items.count; i++) {
         CLDM3Item *it = _items[i];
         UIView *b = btns[i];
@@ -1695,7 +1703,10 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
                 CLDNewYearPalette pal = CLDNewYearCurrentPalette();
                 it.icon.tintColor = [CLDTheme colorFromHex:pal.frost];
                 it.pill.backgroundColor = [CLDTheme colorFromHex:pal.secondary];
+                it.pill.layer.borderWidth = 1.2;
+                it.pill.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.82].CGColor;
             } else {
+                it.pill.layer.borderWidth = 0;
                 it.icon.tintColor = design == 1 ? (_glassLight ? UIColor.whiteColor : UIColor.blackColor) : design == 2 ? th.bg : CLDTone(0.60, 0.16);
                 it.pill.backgroundColor = design == 1 ? (_glassLight ? [UIColor colorWithWhite:0.08 alpha:0.92] : [UIColor colorWithWhite:1 alpha:0.94])
                                         : design == 2 ? th.textPrimary : CLDTone(0.12, 0.94);
@@ -1710,12 +1721,26 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
                 edge.backgroundColor = [UIColor colorWithRed:r + (ik - r) * 0.4 green:g + (ik - g) * 0.4 blue:bl + (ik - bl) * 0.4 alpha:1].CGColor;
             } else [edge removeFromSuperlayer];
         } else if (it.avatar) {
+            it.pill.layer.borderWidth = (design == CLDDesignNewYear && on) ? 1.0 : 0;
+            if (design == CLDDesignNewYear && on) {
+                it.pill.layer.borderColor = [[CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] colorWithAlphaComponent:0.70].CGColor;
+            }
             it.icon.image = gAvatar;
         } else {
-            // 2.1.24: Material 3 and Liquid Glass draw the reference's own tab icons (Material Symbols); Nothing keeps its own
-            UIImage *g = design != 2 ? CLDTabGlyph(role, on, 24) : nil;
-            it.icon.image = g ?: CLDSymbol(role >= 0 ? (on ? filled : outline)[role] : @"circle", 22, UIImageSymbolWeightRegular);
-            it.icon.tintColor = on ? selIconC : iconC;
+            it.pill.layer.borderWidth = (design == CLDDesignNewYear && on) ? 1.0 : 0;
+            if (design == CLDDesignNewYear && on) {
+                it.pill.layer.borderColor = [[CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] colorWithAlphaComponent:0.70].CGColor;
+            }
+            UIImage *ny = (design == CLDDesignNewYear && role >= 0 && role <= 3) ? CLDNewYearTabIcon(role, on, 27) : nil;
+            if (ny) {
+                it.icon.image = ny;
+                it.icon.tintColor = nil;
+            } else {
+                // 2.1.24: Material 3 and Liquid Glass draw the reference's own tab icons (Material Symbols); Nothing keeps its own
+                UIImage *g = design != 2 ? CLDTabGlyph(role, on, 24) : nil;
+                it.icon.image = g ?: CLDSymbol(role >= 0 ? (on ? filled : outline)[role] : @"circle", 22, UIImageSymbolWeightRegular);
+                it.icon.tintColor = on ? selIconC : iconC;
+            }
         }
         // Unread count from TikTok's own button.
         NSArray *ur = objc_getAssociatedObject(b, kUnreadKey);
@@ -1727,7 +1752,11 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         if (role == 2 && show && count == 0) count = CLDInboxUnreadCount();
         it.badge.hidden = !show;
         it.badge.text = count > 0 ? (count > 99 ? @"99+" : [NSString stringWithFormat:@"%ld", (long)count]) : nil;
-        it.badge.backgroundColor = design == 2 ? th.nothingRed : design == 1 ? UIColor.systemRedColor : CLDTheme.shared.accentBright;
+        it.badge.backgroundColor = design == 2 ? th.nothingRed
+                                 : design == CLDDesignNewYear ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().secondary]
+                                 : design == 1 ? UIColor.systemRedColor : CLDTheme.shared.accentBright;
+        it.badge.layer.borderWidth = (design == CLDDesignNewYear) ? 0.9 : 0;
+        if (design == CLDDesignNewYear) it.badge.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.85].CGColor;
         // Nothing UI's signature: a small red dot on the selected tab's ink pill.
         UIView *dot = [it.pill viewWithTag:4242];
         if (design == 2 && !it.plus) {
@@ -1780,18 +1809,29 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
 
 // The account's avatar in the chosen shape (turning with it), and the unread badge on the icon's corner.
 - (void)finishItem:(CLDM3Item *)it {
+    static const void *kAvatarMaskSigKey = &kAvatarMaskSigKey;
     if (it.avatar) {
-        CAShapeLayer *m = [CAShapeLayer layer];
         NSInteger shape = [CLDSettings.shared integerForKey:@"avatar.shape"];
         BOOL spin = [CLDSettings.shared boolForKey:@"avatar.spin"] && [CLDSettings.shared boolForKey:@"feature.avatarShape"] && shape != 0;
-        m.frame = it.icon.bounds;
-        m.path = (spin ? [CLDShapes spinPathForShape:shape inRect:it.icon.bounds] : [CLDShapes avatarPathForShape:shape inRect:it.icon.bounds]).CGPath;
         double secs = [[CLDSettings.shared objectForKey:@"avatar.spinSpeed"] doubleValue];
-        [CLDShapes spinLayer:m seconds:secs >= 1 && secs <= 30 ? secs : 8 on:spin base:it.icon.layer];   // the tab's avatar turns too (0.46)
-        it.icon.layer.mask = m;
+        secs = (secs >= 1 && secs <= 30) ? secs : 8;
+        CGRect ib = it.icon.bounds;
+        NSString *maskSig = [NSString stringWithFormat:@"%ld|%d|%.1f|%.1f|%.1f", (long)shape, spin, secs, ib.size.width, ib.size.height];
+        NSString *prevSig = objc_getAssociatedObject(it.icon, kAvatarMaskSigKey);
+        if (![prevSig isEqualToString:maskSig] || ![it.icon.layer.mask isKindOfClass:CAShapeLayer.class]) {
+            CAShapeLayer *m = [it.icon.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)it.icon.layer.mask : [CAShapeLayer layer];
+            m.frame = ib;
+            m.path = (spin ? [CLDShapes spinPathForShape:shape inRect:ib] : [CLDShapes avatarPathForShape:shape inRect:ib]).CGPath;
+            [CLDShapes spinLayer:m seconds:secs on:spin base:it.icon.layer];   // the tab's avatar turns too (0.46)
+            if (it.icon.layer.mask != m) it.icon.layer.mask = m;
+            objc_setAssociatedObject(it.icon, kAvatarMaskSigKey, maskSig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        }
         it.icon.contentMode = UIViewContentModeScaleAspectFill;
     } else {
-        it.icon.layer.mask = nil;
+        if (it.icon.layer.mask) {
+            it.icon.layer.mask = nil;
+            objc_setAssociatedObject(it.icon, kAvatarMaskSigKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        }
         it.icon.contentMode = UIViewContentModeScaleAspectFit;
     }
     CGFloat bw = MAX(16, [it.badge sizeThatFits:CGSizeMake(60, 16)].width + 8);
@@ -3067,11 +3107,14 @@ BOOL CLDModDisabled(void);
         }];
     }
     %init(M3Profile);
-    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *n) {
+    void (^repaintBar)(NSNotification *) = ^(__unused NSNotification *n) {
         gProfile = [CLDSettings.shared boolForKey:@"feature.m3Profile"];
-        // 0.85: a new design system shows on the bar at once (no relaunch).
+        // 0.85: a new design system / New Year palette shows on the bar at once (no relaunch).
         CLDM3TabBar *cap = gCapsule;
         if (cap) [UIView animateWithDuration:0.35 animations:^{ [cap sync:NO]; [cap setNeedsLayout]; [cap layoutIfNeeded]; }];
-    }];
+    };
+    NSNotificationCenter *ncBar = NSNotificationCenter.defaultCenter;
+    [ncBar addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:repaintBar];
+    [ncBar addObserverForName:CLDDesignDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:repaintBar];
+    [ncBar addObserverForName:CLDNewYearDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:repaintBar];
 }
