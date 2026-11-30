@@ -560,6 +560,7 @@ static void CLDSpotifyAddTrackID(NSString *token, NSString *trackID, NSString *t
 static NSString *CLDSpotifyTokenInterceptorJS(void) {
     return
     @"(function(){"
+     "if(location.hostname!=='open.spotify.com')return;"
      "if(window.__cldSpHooked)return;"
      "window.__cldSpHooked=true;"
      "function post(tok,exp,anon){"
@@ -668,19 +669,29 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
     [ud setDouble:expSec forKey:kPrefSpotifyTokenExp];
 }
 
-// Built-in dark Spotify Login sheet (captures sp_dc cookie + live Web Player Bearer token automatically)
+// Built-in dark Spotify Login sheet (authentic iOS Safari UA on accounts.spotify.com,
+// Safari Desktop Mode on open.spotify.com to capture live Web Player Bearer token automatically)
 @interface CLDSpotifyAuthVC : UIViewController <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) UIProgressView *progressView;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UIView *errorOverlay;
+@property (nonatomic, strong) UILabel *errorDetailLbl;
 @property (nonatomic, copy) NSString *capturedToken;
 @property (nonatomic, assign) double capturedExpMs;
 @property (nonatomic, copy) void (^onFinish)(NSString *token);
 @property (nonatomic, assign) BOOL finished;
 @property (nonatomic, assign) BOOL awaitingOpenPlayer;
+@property (nonatomic, assign) BOOL observingProgress;
+@property (nonatomic, assign) NSUInteger loadSeq;
 @end
 
 @implementation CLDSpotifyAuthVC
 - (void)dealloc {
+    if (self.observingProgress) {
+        self.observingProgress = NO;
+        @try { [self.webView removeObserver:self forKeyPath:@"estimatedProgress"]; } @catch (__unused NSException *e) {}
+    }
     @try {
         [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"cldSpotify"];
     } @catch (__unused NSException *e) {}
@@ -706,23 +717,33 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
     cancelBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [cancelBtn setTitle:CLDL(@"Отмена") forState:UIControlStateNormal];
     [cancelBtn setTitleColor:[UIColor colorWithWhite:0.88 alpha:1.0] forState:UIControlStateNormal];
-    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
     cancelBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
     cancelBtn.layer.cornerRadius = 16.0;
     cancelBtn.layer.cornerCurve = kCACornerCurveContinuous;
-    cancelBtn.contentEdgeInsets = UIEdgeInsetsMake(6, 13, 6, 13);
+    cancelBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
     [cancelBtn addTarget:self action:@selector(cancelTap) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:cancelBtn];
+
+    UIButton *reloadBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    reloadBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [reloadBtn setImage:[UIImage systemImageNamed:@"arrow.clockwise"] forState:UIControlStateNormal];
+    reloadBtn.tintColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+    reloadBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    reloadBtn.layer.cornerRadius = 16.0;
+    reloadBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    [reloadBtn addTarget:self action:@selector(retryLoginTap) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:reloadBtn];
 
     UIButton *doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     doneBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [doneBtn setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
     [doneBtn setTitleColor:[UIColor colorWithWhite:0.06 alpha:1.0] forState:UIControlStateNormal];
-    doneBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+    doneBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
     doneBtn.backgroundColor = [UIColor colorWithRed:0.114 green:0.725 blue:0.329 alpha:1.0]; // #1DB954
     doneBtn.layer.cornerRadius = 16.0;
     doneBtn.layer.cornerCurve = kCACornerCurveContinuous;
-    doneBtn.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
+    doneBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 13, 0, 13);
     [doneBtn addTarget:self action:@selector(doneTap) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:doneBtn];
 
@@ -730,10 +751,10 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
     titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
     titleLbl.text = CLDL(@"Вход в Spotify");
     titleLbl.textColor = UIColor.whiteColor;
-    titleLbl.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+    titleLbl.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     titleLbl.textAlignment = NSTextAlignmentCenter;
     titleLbl.adjustsFontSizeToFitWidth = YES;
-    titleLbl.minimumScaleFactor = 0.78;
+    titleLbl.minimumScaleFactor = 0.75;
     [header addSubview:titleLbl];
 
     UIView *sep = [UIView new];
@@ -741,55 +762,128 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
     sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     [header addSubview:sep];
 
+    self.progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleBar];
+    self.progressView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.progressView.progressTintColor = [UIColor colorWithRed:0.114 green:0.725 blue:0.329 alpha:1.0];
+    self.progressView.trackTintColor = UIColor.clearColor;
+    self.progressView.progress = 0.08f;
+    [self.view addSubview:self.progressView];
+
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
+    cfg.allowsInlineMediaPlayback = YES;
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = YES;
+    // Authentic Mobile Safari UA suffix (no fake macOS UA mismatch on accounts.spotify.com / reCAPTCHA!)
+    cfg.applicationNameForUserAgent = @"Version/18.0 Mobile/15E148 Safari/604.1";
     WKUserContentController *ucc = [WKUserContentController new];
     [ucc addScriptMessageHandler:[CLDWeakScriptHandler proxyWithTarget:self] name:@"cldSpotify"];
+    // Main-frame only + strictly guarded to open.spotify.com so accounts.spotify.com & reCAPTCHA stay untouched
     [ucc addUserScript:[[WKUserScript alloc] initWithSource:CLDSpotifyTokenInterceptorJS()
                                               injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                           forMainFrameOnly:NO]];
+                                           forMainFrameOnly:YES]];
     cfg.userContentController = ucc;
 
     self.webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
     self.webView.translatesAutoresizingMaskIntoConstraints = NO;
     self.webView.navigationDelegate = self;
     self.webView.UIDelegate = self;
-    self.webView.customUserAgent = kDesktopSafariUA;
     self.webView.opaque = NO;
     self.webView.backgroundColor = self.view.backgroundColor;
+    [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:NSKeyValueObservingOptionNew context:NULL];
+    self.observingProgress = YES;
     [self.view addSubview:self.webView];
 
-    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
     self.spinner.translatesAutoresizingMaskIntoConstraints = NO;
     self.spinner.color = [UIColor colorWithRed:0.114 green:0.725 blue:0.329 alpha:1.0];
     self.spinner.hidesWhenStopped = YES;
     [self.view addSubview:self.spinner];
+
+    // Clear error overlay with Retry & open.spotify.com fallback (never leave a blank dark box on network/VPN failure)
+    self.errorOverlay = [UIView new];
+    self.errorOverlay.translatesAutoresizingMaskIntoConstraints = NO;
+    self.errorOverlay.backgroundColor = self.view.backgroundColor;
+    self.errorOverlay.hidden = YES;
+    [self.view addSubview:self.errorOverlay];
+
+    UIStackView *errStack = [UIStackView new];
+    errStack.translatesAutoresizingMaskIntoConstraints = NO;
+    errStack.axis = UILayoutConstraintAxisVertical;
+    errStack.alignment = UIStackViewAlignmentCenter;
+    errStack.spacing = 12.0;
+    [self.errorOverlay addSubview:errStack];
+
+    UIImageView *errIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"wifi.exclamationmark"]];
+    errIcon.tintColor = [UIColor colorWithRed:0.114 green:0.725 blue:0.329 alpha:1.0];
+    errIcon.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:36 weight:UIImageSymbolWeightMedium];
+    [errStack addArrangedSubview:errIcon];
+
+    UILabel *errTitle = [UILabel new];
+    errTitle.text = CLDL(@"Не удалось загрузить Spotify");
+    errTitle.textColor = UIColor.whiteColor;
+    errTitle.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
+    errTitle.textAlignment = NSTextAlignmentCenter;
+    [errStack addArrangedSubview:errTitle];
+
+    self.errorDetailLbl = [UILabel new];
+    self.errorDetailLbl.textColor = [UIColor colorWithWhite:0.74 alpha:1.0];
+    self.errorDetailLbl.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
+    self.errorDetailLbl.textAlignment = NSTextAlignmentCenter;
+    self.errorDetailLbl.numberOfLines = 0;
+    [errStack addArrangedSubview:self.errorDetailLbl];
+
+    UIButton *retryBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [retryBtn setTitle:CLDL(@"Повторить") forState:UIControlStateNormal];
+    [retryBtn setTitleColor:[UIColor colorWithWhite:0.06 alpha:1.0] forState:UIControlStateNormal];
+    retryBtn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
+    retryBtn.backgroundColor = [UIColor colorWithRed:0.114 green:0.725 blue:0.329 alpha:1.0];
+    retryBtn.layer.cornerRadius = 21.0;
+    retryBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    retryBtn.contentEdgeInsets = UIEdgeInsetsMake(11, 28, 11, 28);
+    [retryBtn addTarget:self action:@selector(retryLoginTap) forControlEvents:UIControlEventTouchUpInside];
+    [errStack addArrangedSubview:retryBtn];
+
+    UIButton *altBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [altBtn setTitle:CLDL(@"Открыть open.spotify.com") forState:UIControlStateNormal];
+    [altBtn setTitleColor:[UIColor colorWithWhite:0.90 alpha:1.0] forState:UIControlStateNormal];
+    altBtn.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+    altBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    altBtn.layer.cornerRadius = 18.0;
+    altBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    altBtn.contentEdgeInsets = UIEdgeInsetsMake(9, 20, 9, 20);
+    [altBtn addTarget:self action:@selector(openPlayerDirectlyTap) forControlEvents:UIControlEventTouchUpInside];
+    [errStack addArrangedSubview:altBtn];
 
     [cancelBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [doneBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [titleLbl setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
 
     [NSLayoutConstraint activateConstraints:@[
-        [header.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [header.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
         [header.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [header.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [header.heightAnchor constraintEqualToConstant:62.0],
+        [header.heightAnchor constraintEqualToConstant:60.0],
 
-        [grabber.topAnchor constraintEqualToAnchor:header.topAnchor constant:8.0],
+        [grabber.topAnchor constraintEqualToAnchor:header.topAnchor constant:7.0],
         [grabber.centerXAnchor constraintEqualToAnchor:header.centerXAnchor],
-        [grabber.widthAnchor constraintEqualToConstant:38.0],
+        [grabber.widthAnchor constraintEqualToConstant:36.0],
         [grabber.heightAnchor constraintEqualToConstant:4.0],
 
         [cancelBtn.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:14.0],
-        [cancelBtn.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-10.0],
+        [cancelBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor constant:5.0],
         [cancelBtn.heightAnchor constraintEqualToConstant:32.0],
 
+        [reloadBtn.leadingAnchor constraintEqualToAnchor:cancelBtn.trailingAnchor constant:6.0],
+        [reloadBtn.centerYAnchor constraintEqualToAnchor:cancelBtn.centerYAnchor],
+        [reloadBtn.widthAnchor constraintEqualToConstant:32.0],
+        [reloadBtn.heightAnchor constraintEqualToConstant:32.0],
+
         [doneBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-14.0],
-        [doneBtn.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-10.0],
+        [doneBtn.centerYAnchor constraintEqualToAnchor:cancelBtn.centerYAnchor],
         [doneBtn.heightAnchor constraintEqualToConstant:32.0],
 
-        [titleLbl.leadingAnchor constraintEqualToAnchor:cancelBtn.trailingAnchor constant:8.0],
-        [titleLbl.trailingAnchor constraintEqualToAnchor:doneBtn.leadingAnchor constant:-8.0],
+        [titleLbl.leadingAnchor constraintEqualToAnchor:reloadBtn.trailingAnchor constant:6.0],
+        [titleLbl.trailingAnchor constraintEqualToAnchor:doneBtn.leadingAnchor constant:-6.0],
         [titleLbl.centerYAnchor constraintEqualToAnchor:cancelBtn.centerYAnchor],
 
         [sep.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
@@ -797,18 +891,79 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
         [sep.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
         [sep.heightAnchor constraintEqualToConstant:0.5],
 
-        [self.webView.topAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [self.progressView.topAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [self.progressView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.progressView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.progressView.heightAnchor constraintEqualToConstant:2.5],
+
+        [self.webView.topAnchor constraintEqualToAnchor:self.progressView.bottomAnchor],
         [self.webView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.webView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.webView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
         [self.spinner.centerXAnchor constraintEqualToAnchor:self.webView.centerXAnchor],
         [self.spinner.centerYAnchor constraintEqualToAnchor:self.webView.centerYAnchor],
+
+        [self.errorOverlay.topAnchor constraintEqualToAnchor:header.bottomAnchor],
+        [self.errorOverlay.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.errorOverlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.errorOverlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+
+        [errStack.centerYAnchor constraintEqualToAnchor:self.errorOverlay.centerYAnchor constant:-20.0],
+        [errStack.leadingAnchor constraintEqualToAnchor:self.errorOverlay.leadingAnchor constant:28.0],
+        [errStack.trailingAnchor constraintEqualToAnchor:self.errorOverlay.trailingAnchor constant:-28.0],
     ]];
 
+    [self loadSpotifyURLString:@"https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"];
+}
+
+- (void)loadSpotifyURLString:(NSString *)urlStr {
+    self.loadSeq++;
+    NSUInteger seq = self.loadSeq;
+    self.errorOverlay.hidden = YES;
+    self.progressView.hidden = NO;
+    self.progressView.progress = 0.08f;
     [self.spinner startAnimating];
-    NSURL *loginURL = [NSURL URLWithString:@"https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"];
-    [self.webView loadRequest:[NSURLRequest requestWithURL:loginURL]];
+
+    NSURL *u = [NSURL URLWithString:urlStr];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:20.0];
+    [self.webView loadRequest:req];
+
+    __weak typeof(self) ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!ws || ws.finished || ws.loadSeq != seq) return;
+        if (ws.webView.isLoading && ws.webView.estimatedProgress < 0.25) {
+            [ws showLoadErrorText:CLDL(@"Страница слишком долго не отвечает.\nЕсли вы в РФ — включите VPN для Spotify и нажмите «Повторить».")];
+        }
+    });
+}
+
+- (void)showLoadErrorText:(NSString *)msg {
+    [self.spinner stopAnimating];
+    self.progressView.hidden = YES;
+    self.errorDetailLbl.text = msg;
+    self.errorOverlay.hidden = NO;
+}
+
+- (void)retryLoginTap {
+    [self loadSpotifyURLString:@"https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"];
+}
+
+- (void)openPlayerDirectlyTap {
+    [self loadSpotifyURLString:@"https://open.spotify.com/"];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if ([keyPath isEqualToString:@"estimatedProgress"] && object == self.webView) {
+        double p = self.webView.estimatedProgress;
+        self.progressView.progress = (float)MAX(0.08, p);
+        self.progressView.hidden = (p >= 0.99);
+        if (p >= 0.65) [self.spinner stopAnimating];
+    } else {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    }
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -850,11 +1005,8 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
         }
         // User signed in (sp_dc exists) — ensure open.spotify.com mints the Bearer token
         ws.awaitingOpenPlayer = YES;
-        [ws.spinner startAnimating];
-        if (![ws.webView.URL.host.lowercaseString isEqualToString:@"open.spotify.com"]) {
-            [ws.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://open.spotify.com/"]]];
-        }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [ws loadSpotifyURLString:@"https://open.spotify.com/"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (ws && !ws.finished) [ws finishWithToken:ws.capturedToken];
         });
     });
@@ -878,15 +1030,19 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
     });
 }
 
-- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+- (void)webView:(WKWebView *)webView
+decidePolicyForNavigationAction:(WKNavigationAction *)action
+                    preferences:(WKWebpagePreferences *)preferences
+                decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences *))decisionHandler {
     NSURL *u = action.request.URL;
-    NSString *scheme = u.scheme.lowercaseString;
+    NSString *scheme = u.scheme.lowercaseString ?: @"";
     if ([scheme isEqualToString:@"spotify"] || [scheme isEqualToString:@"itms-apps"] || [scheme isEqualToString:@"itms-appss"]) {
-        // Keep login inside our WebView instead of bouncing to the native Spotify app
-        decisionHandler(WKNavigationActionPolicyCancel);
+        decisionHandler(WKNavigationActionPolicyCancel, preferences);
         return;
     }
-    decisionHandler(WKNavigationActionPolicyAllow);
+    NSString *host = u.host.lowercaseString ?: @"";
+    preferences.preferredContentMode = [host isEqualToString:@"open.spotify.com"] ? WKContentModeDesktop : WKContentModeMobile;
+    decisionHandler(WKNavigationActionPolicyAllow, preferences);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(__unused WKWebViewConfiguration *)configuration
@@ -897,21 +1053,44 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
     return nil;
 }
 
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    self.errorOverlay.hidden = YES;
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     [self.spinner stopAnimating];
+    self.progressView.hidden = YES;
     if (self.finished) return;
     NSString *host = webView.URL.host.lowercaseString ?: @"";
     if ([host isEqualToString:@"accounts.spotify.com"] && [webView.URL.path containsString:@"/status"]) {
         // Login completed on accounts.spotify.com/status — jump straight to open.spotify.com to mint token
-        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://open.spotify.com/"]]];
+        [self loadSpotifyURLString:@"https://open.spotify.com/"];
     }
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self.spinner stopAnimating];
+    if (error.code == NSURLErrorCancelled || error.code == 102) return;
+    CLDLog(@"spotify auth nav failed (%ld): %@", (long)error.code, error.localizedDescription);
+    NSString *msg = [NSString stringWithFormat:@"%@ (код %ld)\n\n%@",
+                     error.localizedDescription ?: CLDL(@"Ошибка сети"), (long)error.code,
+                     CLDL(@"Если вы в РФ — включите VPN для Spotify и нажмите «Повторить».")];
+    [self showLoadErrorText:msg];
 }
+
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self.spinner stopAnimating];
+    if (error.code == NSURLErrorCancelled || error.code == 102) return;
+    CLDLog(@"spotify auth provisional failed (%ld): %@", (long)error.code, error.localizedDescription);
+    NSString *msg = [NSString stringWithFormat:@"%@ (код %ld)\n\n%@",
+                     error.localizedDescription ?: CLDL(@"Нет соединения с Spotify"), (long)error.code,
+                     CLDL(@"Если вы в РФ — включите VPN для Spotify и нажмите «Повторить».")];
+    [self showLoadErrorText:msg];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    if (!self.finished) {
+        CLDLog(@"spotify auth WebContent terminated — reloading");
+        [webView reload];
+    }
 }
 @end
 
@@ -950,18 +1129,19 @@ static CLDSpotifyTokenHarvester *gSpotifyHarvester = nil;
 - (void)start {
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
+    cfg.defaultWebpagePreferences.preferredContentMode = WKContentModeDesktop;
+    cfg.applicationNameForUserAgent = @"Version/18.0 Safari/605.1.15";
     WKUserContentController *ucc = [WKUserContentController new];
     [ucc addScriptMessageHandler:[CLDWeakScriptHandler proxyWithTarget:self] name:@"cldSpotify"];
     [ucc addUserScript:[[WKUserScript alloc] initWithSource:CLDSpotifyTokenInterceptorJS()
                                               injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                           forMainFrameOnly:NO]];
+                                           forMainFrameOnly:YES]];
     cfg.userContentController = ucc;
 
     self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 2, 2) configuration:cfg];
     self.webView.alpha = 0.01;
     self.webView.userInteractionEnabled = NO;
     self.webView.navigationDelegate = self;
-    self.webView.customUserAgent = kDesktopSafariUA;
     UIView *hostView = CLDMusicRootVC().view;
     if (hostView) [hostView addSubview:self.webView];
 
