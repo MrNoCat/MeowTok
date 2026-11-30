@@ -90,21 +90,28 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *CLDSponsorBrandWords(voi
             @"natriavpn": @[@"natria", @"натрия впн", @"натрия vpn", @"натриа впн", @"натриа vpn",
                             @"натрий впн", @"натрий vpn", @"натриявпн", @"натрии впн", @"натрию впн",
                             @"натрия випиэн", @"натрия ви пи эн", @"натрий випиэн", @"натреа", @"натриа", @"натрия"],
-            @"vpn":       @[@"planet vpn", @"hitvpn", @"хит впн", @"blancvpn", @"бланк впн", @"amnezia vpn", @"амнезия впн",
-                            @"surfshark", @"nordvpn", @"expressvpn", @"protonvpn", @"adguard vpn", @"outline vpn", @"vless",
+            @"vpn":       @[@"planet vpn", @"hitvpn", @"хит впн", @"хитвпн", @"blancvpn", @"бланк впн", @"бланквпн",
+                            @"amnezia vpn", @"амнезия впн", @"дядя ваня впн", @"дядя ваня", @"дед впн", @"ded vpn",
+                            @"бабка впн", @"red shield", @"hidemyname", @"surfshark", @"nordvpn", @"expressvpn",
+                            @"protonvpn", @"adguard vpn", @"outline vpn", @"vless",
                             @"лучший впн", @"найкращий впн", @"быстрый впн", @"швидкий впн", @"рабочий впн",
-                            @"впн без рекламы", @"впн без реклами", @"впн в телеграме", @"впн в телеграмі", @"бот впн", @"впн бот"],
+                            @"впн без рекламы", @"впн без реклами", @"впн в телеграме", @"впн в телеграмі", @"впн в тг",
+                            @"впн в телеге", @"бот впн", @"впн бот"],
             @"cases":     @[@"kupikod", @"купикод", @"купи код", @"купікод", @"playerok", @"плеерок", @"плеєрок",
                             @"funpay", @"фанпей", @"case battle", @"кейс батл", @"кейсбатл", @"ggdrop", @"ггдроп", @"гг дроп",
                             @"forcedrop", @"форсдроп", @"форс дроп", @"csgorun", @"csgo run", @"ксгоран",
+                            @"bulldrop", @"буллдроп", @"ggstandoff", @"ггстандофф", @"skinclub", @"скинклаб",
+                            @"mycsgo", @"майксго", @"csfail", @"hellstore", @"дешевые гемы", @"робуксы дешево",
                             @"пополнение стим", @"пополнение steam", @"пополнить стим", @"поповнення стім", @"поповнити стім",
                             @"голда дешево", @"выбивай скины", @"вибивай скіни", @"открывай кейсы", @"відкривай кейси", @"крути кейсы"],
             @"betting":   @[@"1win", @"1вин", @"ванвин", @"1xbet", @"1хбет", @"melbet", @"мелбет", @"fonbet", @"фонбет",
                             @"winline", @"винлайн", @"betboom", @"бетбум", @"лига ставок", @"ліга ставок",
+                            @"olimpbet", @"олимпбет", @"vavada", @"вавада", @"dragon money", @"драгон мани",
                             @"фрибет", @"фрібет", @"фриспин", @"фріспін", @"слоты онлайн", @"онлайн казино",
-                            @"бонус к депозиту", @"бонус до депозиту", @"промокод на депозит", @"stake.com", @"bet365"],
+                            @"бездепозитный бонус", @"бонус к депозиту", @"бонус до депозиту", @"промокод на депозит", @"stake.com", @"bet365"],
             @"outro":     @[@"подписывайся на телеграм", @"підписуйся на телеграм", @"мой телеграм канал", @"мій телеграм канал",
                             @"мой тг канал", @"мій тг канал", @"мой тгк", @"мій тгк", @"залетай в тгк", @"залітай в тгк",
+                            @"переходи в мой тг", @"фулл в тг", @"продолжение в тг", @"мой телеграмм",
                             @"заходи в мой телеграм", @"ссылка на тг в шапке", @"посилання на тг в шапці",
                             @"подпишись и поставь лайк", @"підпишись і постав лайк", @"ставь лайк и подписывайся",
                             @"subscribe and like", @"follow my telegram", @"join my telegram"],
@@ -656,6 +663,7 @@ static id CLDCurrentEngine(void) {
     return playing ?: e;
 }
 
+static void CLDSponsorPollTimerTick(void);
 static void CLDRebuildActiveSegments(void) {
     if (!gRawSegments.count) {
         gMergedSegments = nil;
@@ -668,6 +676,10 @@ static void CLDRebuildActiveSegments(void) {
         gMergedSegments = CLDMergeSegments(active, gLastCues);
     }
     [NSNotificationCenter.defaultCenter postNotificationName:CLDSponsorBlocksDidUpdateNotification object:nil];
+    if (gMergedSegments.count) {
+        // Immediately evaluate current playback position (0 ms delay for intro ads at 0.0 s!).
+        CLDSponsorPollTimerTick();
+    }
 }
 
 // Merge incoming segments without duplicating overlapping intervals.
@@ -1180,6 +1192,7 @@ static NSString *CLDExtractSmallestVideoURL(id aweme) {
 
 static void CLDHidePillNow(void);
 void CLDSponsorAudioNewVideo(void);
+void CLDSponsorAudioAfterSeek(double quietSec);
 void CLDSponsorSpeechNewVideo(void);
 void CLDSponsorAudioCancelPreScan(void);
 void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid), void (^completion)(NSArray<NSDictionary *> *hits));
@@ -1272,12 +1285,13 @@ static void CLDSponsorPrepare(id aweme) {
         }
     });
 
-    // 3. Debounced (0.85 s) low-priority audio pre-scan for Rubup / Musor Drop / Natria VPN:
-    //    - Skipped completely on quick swipes (< 0.85 s), short clips (< 12 s), repeated videos,
-    //      or whenever SQLite/Cloud/subtitles already found segments (saves ~85% bandwidth & prevents buffering lag!).
-    BOOL anyBuiltinOn = CLDSponsorEnabled(@"rubup") || CLDSponsorEnabled(@"musordrop") || CLDSponsorEnabled(@"natriavpn");
+    // 3. Debounced low-priority audio pre-scan for Rubup / Musor Drop / Natria VPN + learned ads:
+    //    - Faster (0.30 s) when the video description already hints a brand/promo, 0.75 s otherwise.
+    //    - Skipped on quick swipes, short clips (< 12 s), repeated videos, or if SQLite/Cloud already has segments.
+    BOOL anyBuiltinOn = CLDSponsorEnabled(@"rubup") || CLDSponsorEnabled(@"musordrop") || CLDSponsorEnabled(@"natriavpn") || CLDSponsorEnabled(@"generic");
     if (scanURL.length && anyBuiltinOn) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        double scanDelay = descHint.length ? 0.30 : 0.75;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(scanDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (![gAweme isEqualToString:aid]) return;
             if (gRawSegments.count > 0) return;
             if (!CLDMarkOnce(&gPreScannedIDs, aid)) return;
@@ -1425,9 +1439,15 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
     p.layer.borderWidth = 1.0;
     p.layer.borderColor = [acc colorWithAlphaComponent:0.50].CGColor;
 
+    UIColor *catColor = acc;
+    if ([cat isEqualToString:@"outro"]) catColor = [UIColor colorWithRed:1.00 green:0.92 blue:0.00 alpha:1.0];
+    else if ([cat isEqualToString:@"vpn"] || [cat isEqualToString:@"natriavpn"]) catColor = [UIColor colorWithRed:0.00 green:0.90 blue:1.00 alpha:1.0];
+    else if ([cat isEqualToString:@"cases"] || [cat isEqualToString:@"betting"]) catColor = [UIColor colorWithRed:1.00 green:0.52 blue:0.05 alpha:1.0];
+    else if (cat.length) catColor = [UIColor colorWithRed:0.00 green:0.84 blue:0.22 alpha:1.0];
+
     UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"forward.end.fill"
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]]];
-    ic.tintColor = acc;
+    ic.tintColor = catColor;
 
     // Minimal clean text: NEVER print sponsor brand names — pure YouTube SponsorBlock style!
     UILabel *l = [UILabel new];
@@ -1559,10 +1579,29 @@ static void CLDSeek(double t) {
     }
 }
 
+// Seek with 1-shot keyframe snap-back verification (fixes H.264/HEVC GOP snap back into the ad!).
+static void CLDSeekVerified(double to, double dur, NSString *aid) {
+    CLDSeek(to);
+    CLDSponsorAudioAfterSeek(1.2);
+    if (!aid.length || dur <= 0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!CLDSponsorOn() || ![gAweme isEqualToString:aid] || gActiveSlider.isTracking) return;
+        double now = CLDEngineTime(CLDCurrentEngine(), @"currentPlaybackTime");
+        // If TTVideoEngine snapped back > 1.1 s before target (still inside the ad!), nudge forward once.
+        if (now >= 0 && now < to - 1.1 && now > 0.2) {
+            double nudge = MIN(to + 0.75, dur - 0.15);
+            if (nudge > now + 0.5) {
+                CLDSeek(nudge);
+                CLDSponsorAudioAfterSeek(1.0);
+            }
+        }
+    });
+}
+
 static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
     if (!CLDSponsorOn() || gIsOfficialAd || !gMergedSegments.count || dur <= 0) return;
     if (gActiveSlider.isTracking) return;
-    if (CACurrentMediaTime() - gSkipAt < 1.3) return;
+    if (CACurrentMediaTime() - gSkipAt < 0.85) return;
 
     NSInteger mode = CLDSponsorMode();
     double thresh = CLDSponsorThreshold();
@@ -1571,7 +1610,7 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
         if (seg.videoID.length && gAweme.length && ![seg.videoID isEqualToString:gAweme]) continue;
         double st = seg.start, en = seg.end;
         if (t >= st - 0.30 && t < en - 0.25 && ![gLetPlay containsObject:@(round(st))]) {
-            double to = MIN(en + 0.12, dur - 0.20);
+            double to = MIN(en + 0.12, dur - 0.18);
             if (!CLDIsSafeSkipRange(st, to, dur)) continue;
             double saved = MAX(1.0, to - t);
             BOOL useManual = (mode == 1) || (seg.confidence < thresh && !seg.verified);
@@ -1584,7 +1623,7 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
                 return;
             }
             gSkipAt = CACurrentMediaTime();
-            CLDSeek(to);
+            CLDSeekVerified(to, dur, gAweme);
             if (CLDSponsorStatsOn()) {
                 [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:st category:seg.category savedSec:saved manual:NO];
             }
@@ -1604,9 +1643,26 @@ static void CLDSponsorTickSlider(UISlider *s) {
     CLDEvaluateTime(t, dur, s);
 }
 
+static __weak id gLastSeenEngine;
 static void CLDSponsorPollTimerTick(void) {
-    if (!CLDSponsorOn() || gIsOfficialAd || !gMergedSegments.count) return;
+    if (!CLDSponsorOn()) return;
     id e = CLDCurrentEngine();
+    // Detect video switches across Feed, Profile, Reposts, Search, and Inbox without ever wiping valid gAweme!
+    if (e && e != gLastSeenEngine) {
+        gLastSeenEngine = e;
+        @try {
+            UIView *pv = [e valueForKey:@"playerView"];
+            if ([pv isKindOfClass:UIView.class] && pv.window) {
+                Class dl = NSClassFromString(@"CLDDownloader");
+                SEL f = NSSelectorFromString(@"findAwemeFromView:");
+                if ([dl respondsToSelector:f]) {
+                    id aw = ((id (*)(id, SEL, id))objc_msgSend)(dl, f, pv);
+                    if (aw) CLDSponsorPrepare(aw);
+                }
+            }
+        } @catch (__unused NSException *ex) {}
+    }
+    if (gIsOfficialAd || !gMergedSegments.count) return;
     double t = CLDEngineTime(e, @"currentPlaybackTime");
     double dur = CLDSponsorCurrentDuration();
     if (dur <= 0 && e) { dur = CLDEngineTime(e, @"duration"); if (dur > 0) gDuration = dur; }
@@ -1647,6 +1703,9 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
         seg.verified = builtinVerified;
         BOOL saveLocal = builtinVerified && CLDIsSafeSkipRange(start, to, dur);
         CLDAdoptSegments(gAweme, @[seg], saveLocal);
+        if (saveLocal && CLDSponsorCloudOn()) {
+            CLDUploadSegmentToCloud(seg, dur, nil);
+        }
     }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
     if (CLDSponsorMode() == 1) {
@@ -1654,7 +1713,7 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
         return;
     }
     gSkipAt = CACurrentMediaTime();
-    CLDSeek(to);
+    CLDSeekVerified(to, dur, gAweme);
     if (CLDSponsorStatsOn()) {
         [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:start category:sid savedSec:saved manual:NO];
     }
@@ -1791,10 +1850,10 @@ BOOL CLDModDisabled(void);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDLoadCachedLearnedPack();
         if (CLDSponsorOn()) CLDSponsorRefreshLearned(nil);
-        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(__unused NSTimer *t) {
+        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(__unused NSTimer *t) {
             @try { CLDSponsorPollTimerTick(); } @catch (__unused NSException *e) {}
         }];
-        gPollTimer.tolerance = 0.02;
+        gPollTimer.tolerance = 0.015;
 
         static NSString *was = nil;
         NSString *(^state)(void) = ^NSString *{

@@ -680,7 +680,20 @@ void CLDSponsorAudioNewVideo(void) {
     });
 }
 
-#pragma mark - background video audio pre-scanner (detects Rubup / Musor Drop / Natria VPN BEFORE the ad starts!)
+// Called right after a SponsorBlock skip seek so residual audio from the skipped ad never re-triggers.
+void CLDSponsorAudioAfterSeek(double quietSec) {
+    if (!gQ) return;
+    double q = MAX(0.6, MIN(4.0, quietSec));
+    dispatch_async(gQ, ^{
+        gRead = atomic_load(&gWritten);
+        CLDFPReset(&gLive, gLiveRate ?: 44100);
+        double target = CFAbsoluteTimeGetCurrent() + q;
+        if (target > gQuietUntil) gQuietUntil = target;
+        memset(gCandAt, 0, sizeof gCandAt);
+    });
+}
+
+#pragma mark - background video audio pre-scanner (detects Rubup / Musor Drop / Natria VPN + learned ads BEFORE they start!)
 
 static dispatch_queue_t gScanQ;
 static _Atomic uint64_t gScanGen;
@@ -688,8 +701,11 @@ static NSURLSessionDownloadTask *gScanTask;
 
 void CLDSponsorAudioCancelPreScan(void) {
     atomic_fetch_add_explicit(&gScanGen, 1, memory_order_relaxed);
-    NSURLSessionDownloadTask *t = gScanTask;
-    gScanTask = nil;
+    NSURLSessionDownloadTask *t = nil;
+    @synchronized (NSProcessInfo.processInfo) {
+        t = gScanTask;
+        gScanTask = nil;
+    }
     [t cancel];
 }
 
@@ -735,19 +751,48 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
     }
     if (trackFP.fpN < FP_K) { free(trackFP.fp); return @[]; }
 
+    // Thread-safe snapshot of community-learned audio fingerprints so pre-scan matches BOTH built-in & learned ads!
+    typedef struct { char sid[32]; uint32_t *fp; size_t n; double dur; BOOL learned; } CLDScanRef;
+    CLDScanRef scanRefs[MAX_TOTAL_REFS];
+    int totalScanRefs = 0;
+    for (int r = 0; r < kRefs && totalScanRefs < MAX_TOTAL_REFS; r++) {
+        if (!gRefs[r].fp || gRefs[r].n < FP_K) continue;
+        strlcpy(scanRefs[totalScanRefs].sid, gRefs[r].sid, sizeof scanRefs[totalScanRefs].sid);
+        scanRefs[totalScanRefs].fp = gRefs[r].fp;
+        scanRefs[totalScanRefs].n = gRefs[r].n;
+        scanRefs[totalScanRefs].dur = gRefs[r].dur;
+        scanRefs[totalScanRefs].learned = NO;
+        totalScanRefs++;
+    }
+    if (gQ) {
+        dispatch_sync(gQ, ^{
+            for (int i = 0; i < gLearnedCount && totalScanRefs < MAX_TOTAL_REFS; i++) {
+                if (!gLearnedRefs[i].fp || gLearnedRefs[i].n < FP_K) continue;
+                uint32_t *copy = malloc(gLearnedRefs[i].n * sizeof(uint32_t));
+                if (!copy) continue;
+                memcpy(copy, gLearnedRefs[i].fp, gLearnedRefs[i].n * sizeof(uint32_t));
+                strlcpy(scanRefs[totalScanRefs].sid, gLearnedRefs[i].sid, sizeof scanRefs[totalScanRefs].sid);
+                scanRefs[totalScanRefs].fp = copy;
+                scanRefs[totalScanRefs].n = gLearnedRefs[i].n;
+                scanRefs[totalScanRefs].dur = gLearnedRefs[i].dur;
+                scanRefs[totalScanRefs].learned = YES;
+                totalScanRefs++;
+            }
+        });
+    }
+
     NSMutableArray<NSDictionary *> *hits = [NSMutableArray array];
     const size_t step = 4; // 64 ms coarse stride, refined ±4 frames around best hit
-    for (int r = 0; r < kRefs; r++) {
+    for (int r = 0; r < totalScanRefs; r++) {
         if (atomic_load(&gScanGen) != myGen) break;
-        uint32_t *refFP = gRefs[r].fp;
-        size_t refN = gRefs[r].n;
-        double refDur = gRefs[r].dur;
+        uint32_t *refFP = scanRefs[r].fp;
+        size_t refN = scanRefs[r].n;
+        double refDur = scanRefs[r].dur;
+        BOOL isLearned = scanRefs[r].learned;
         if (!refFP || refN < FP_K) continue;
-        NSString *sid = @(gRefs[r].sid);
+        NSString *sid = @(scanRefs[r].sid);
         if (enabled && !enabled(sid)) continue;
 
-        // Pick 3 representative anchor slices inside the reference clip (start, early-mid, mid)
-        // so even if part of the banner is talked over or trimmed, we align to the exact 0.0 s start of the ad!
         size_t maxRefO = refN - FP_K;
         size_t anchors[3] = { 0, maxRefO / 2, maxRefO };
         int numAnchors = maxRefO > 24 ? 3 : (maxRefO > 0 ? 2 : 1);
@@ -768,7 +813,6 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
             }
         }
         if (bestErr == INT_MAX) continue;
-        // Refine ±4 frames around bestT for 16 ms accuracy
         size_t rLo = bestT > step ? bestT - step : 0;
         size_t rHi = MIN(trackFP.fpN - FP_K, bestT + step);
         for (size_t t = rLo; t <= rHi; t++) {
@@ -777,28 +821,30 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
             if (errs < bestErr && CLDFPHasRealAudio(trackFP.fp + t, FP_K)) { bestErr = errs; bestT = t; }
         }
         double ber = bestErr / (double)(FP_K * 32);
-        BOOL matched = (ber < 0.27);
-        if (!matched && ber < 0.33 && refN >= FP_K + 32) {
-            // Confirm with a second shifted 64-frame slice at the exact same alignment (bestT - bestO)
+        double hardCut = isLearned ? 0.22 : 0.27;
+        double softCut = isLearned ? 0.28 : 0.33;
+        BOOL matched = (ber < hardCut);
+        if (!matched && ber < softCut && refN >= FP_K + 32) {
             size_t o2 = (bestO + 32 + 64 <= refN) ? (bestO + 32) : (bestO >= 32 ? bestO - 32 : bestO);
             if (o2 != bestO && bestT + o2 >= bestO) {
                 size_t t2 = bestT + o2 - bestO;
                 if (t2 + 64 <= trackFP.fpN && CLDFPHasRealAudio(trackFP.fp + t2, 64)) {
                     int e2 = 0;
                     for (size_t k = 0; k < 64; k++) e2 += __builtin_popcount(trackFP.fp[t2 + k] ^ refFP[o2 + k]);
-                    if (e2 / (double)(64 * 32) < 0.33) matched = YES;
+                    if (e2 / (double)(64 * 32) < softCut) matched = YES;
                 }
             }
         }
         if (matched) {
-            // Exact alignment: frame (bestT - bestO) corresponds to 0.0 s of the reference clip!
             double rawStart = ((double)((long long)bestT - (long long)bestO) * (double)FP_HOP) / FP_SR;
-            // Subtract 0.20 s pre-roll margin so the skip fires right BEFORE the banner pops onto screen!
-            double start = MAX(0.0, rawStart - 0.20);
+            double start = MAX(0.0, rawStart - 0.22);
             double end = MAX(start + 1.5, rawStart + refDur + 0.15);
-            CLDLog(@"sponsor prescan: %s found at %.2f..%.2f s (BER %.2f)", gRefs[r].sid, start, end, ber);
+            CLDLog(@"sponsor prescan: %s%@ found at %.2f..%.2f s (BER %.2f)", scanRefs[r].sid, isLearned ? @" [learned]" : @"", start, end, ber);
             [hits addObject:@{ @"sid": sid, @"start": @(start), @"end": @(end), @"conf": @(ber < 0.24 ? 0.98 : 0.94) }];
         }
+    }
+    for (int r = 0; r < totalScanRefs; r++) {
+        if (scanRefs[r].learned) free(scanRefs[r].fp);
     }
     free(trackFP.fp);
     return hits;
@@ -840,7 +886,7 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
         });
     }];
     task.priority = NSURLSessionTaskPriorityLow;
-    gScanTask = task;
+    @synchronized (NSProcessInfo.processInfo) { gScanTask = task; }
     [task resume];
 }
 
