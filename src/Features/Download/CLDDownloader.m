@@ -8,7 +8,41 @@
 #import "CLDDownloadHUD.h"
 #import "CLDPickerHost.h"
 #import <Photos/Photos.h>
+#import <ImageIO/ImageIO.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+
+static NSString *const kCLDMobileUA = @"TikTok 47.9.0 rv:479014 (iPhone; iOS 18.0; en_US) Cronet";
+
+/// Multi-tier image decoder supporting JPEG, PNG, HEIC, WebP, AVIF, and TikTok's BDImage/YYImage formats.
+static UIImage *CLDDecodeImageData(NSData *d) {
+    if (d.length < 32) return nil;
+    // Tier 1: ImageIO (handles JPEG, PNG, HEIC, WebP on iOS 14+, AVIF on iOS 16+)
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, NULL);
+    if (src) {
+        CGImageRef cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+        CFRelease(src);
+        if (cg) {
+            UIImage *img = [UIImage imageWithCGImage:cg];
+            CGImageRelease(cg);
+            if (img.size.width > 0 && img.size.height > 0) return img;
+        }
+    }
+    // Tier 2: UIKit standard decoder
+    UIImage *uImg = [UIImage imageWithData:d];
+    if (uImg.size.width > 0 && uImg.size.height > 0) return uImg;
+    // Tier 3: TikTok's bundled BDImage / YYImage decoders (handles custom ByteDance HEIF/WebP variants)
+    for (NSString *clsName in @[@"BDImage", @"YYImage"]) {
+        Class c = objc_getClass(clsName.UTF8String);
+        if (c && [c respondsToSelector:@selector(imageWithData:)]) {
+            @try {
+                UIImage *bi = ((UIImage *(*)(id, SEL, NSData *))objc_msgSend)(c, @selector(imageWithData:), d);
+                if ([bi isKindOfClass:UIImage.class] && bi.size.width > 0 && bi.size.height > 0) return bi;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    return nil;
+}
 
 @interface CLDDownloader () <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) NSURLSession *session;
@@ -156,9 +190,22 @@ static NSInteger CLDGearHeight(NSString *gear) {
             CLDLog(@"download: picked %ldp %ld fps %.0f kbps (res %ld fps %ld rate %ld)", (long)[f[@"h"] integerValue], (long)[f[@"f"] integerValue],
                    [f[@"r"] doubleValue] / 1000, (long)res, (long)fpsPick, (long)rate);
         }
+        // Collect ALL mirrors across downloadNoWatermarkURL, h264URL, playURL so CDN 403/404 or ByteVC1 fallback never runs dry
         for (AWEURLModel *m in @[ v.downloadNoWatermarkURL ?: (id)NSNull.null, v.h264URL ?: (id)NSNull.null, v.playURL ?: (id)NSNull.null ]) {
             if ([m isKindOfClass:NSNull.class]) continue;
-            for (NSString *u in m.URLList) if ([u hasPrefix:@"http"]) { [out addObject:u]; break; }
+            NSArray *lists[2] = {
+                [m respondsToSelector:NSSelectorFromString(@"originURLList")] ? [m valueForKey:@"originURLList"] : nil,
+                m.URLList
+            };
+            for (int li = 0; li < 2; li++) {
+                NSArray *lst = lists[li];
+                if (![lst isKindOfClass:NSArray.class]) continue;
+                for (id u in lst) {
+                    if ([u isKindOfClass:NSString.class] && [(NSString *)u hasPrefix:@"http"]) {
+                        [out addObject:u];
+                    }
+                }
+            }
         }
     } @catch (NSException *e) { CLDLog(@"resolve urls failed: %@", e.reason); }
     return out.array;
@@ -170,7 +217,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
     NSString *urlStr = all.firstObject ?: [CLDDownloader noWatermarkURLForAweme:aweme];
     if (!urlStr) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Нет ссылки на видео")]; return; }
     if (all.count) [all removeObjectAtIndex:0];
-    self.videoFallbacks = all.count > 3 ? [[all subarrayWithRange:NSMakeRange(0, 3)] mutableCopy] : all;
+    self.videoFallbacks = all.count > 12 ? [[all subarrayWithRange:NSMakeRange(0, 12)] mutableCopy] : all;
     self.audioFileName = nil;
     [self startURL:urlStr expected:[CLDDownloader expectedSizeForAweme:aweme] title:CLDL(@"Видео") subtitle:CLDL(@"без водяного знака")];
 }
@@ -207,12 +254,27 @@ static NSInteger CLDGearHeight(NSString *gear) {
 
     if (!self.session) {
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
-        cfg.HTTPAdditionalHeaders = @{ @"User-Agent": @"com.ss.iphone.ugc.Ame/TikTok",
-                                       @"Referer": @"https://www.tiktok.com/" };
+        cfg.timeoutIntervalForRequest = 25.0;
+        cfg.timeoutIntervalForResource = 120.0;
+        cfg.HTTPAdditionalHeaders = @{ @"User-Agent": kCLDMobileUA };
         self.session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
     }
     [[self.session downloadTaskWithURL:url] resume];
     CLDLog(@"download started: %@", url.host);
+}
+
+- (BOOL)tryNextVideoFallback {
+    while (self.videoFallbacks.count > 0) {
+        NSString *next = self.videoFallbacks.firstObject;
+        [self.videoFallbacks removeObjectAtIndex:0];
+        NSURL *u = [NSURL URLWithString:next];
+        if (u) {
+            CLDLog(@"download: trying fallback url (%lu left): %@", (unsigned long)self.videoFallbacks.count, u.host);
+            [[self.session downloadTaskWithURL:u] resume];
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (void)finishBusy { self.busy = NO; self.hud = nil; self.videoFallbacks = nil; }
@@ -225,28 +287,49 @@ static NSInteger CLDGearHeight(NSString *gear) {
 + (NSArray<NSArray<NSString *> *> *)photoURLsForAweme:(AWEAwemeModel *)aweme {
     NSMutableArray *out = [NSMutableArray array];
     @try {
-        NSArray *photos = [[(id)aweme valueForKey:@"photoAlbum"] valueForKey:@"photos"];
+        NSArray *photos = nil;
+        if ([(id)aweme respondsToSelector:NSSelectorFromString(@"photoAlbum")]) {
+            id album = [(id)aweme valueForKey:@"photoAlbum"];
+            if ([album respondsToSelector:NSSelectorFromString(@"photos")]) {
+                photos = [album valueForKey:@"photos"];
+            }
+        }
+        if ((![photos isKindOfClass:NSArray.class] || !photos.count) &&
+            [(id)aweme respondsToSelector:NSSelectorFromString(@"imageInfos")]) {
+            photos = [(id)aweme valueForKey:@"imageInfos"];
+        }
         if (![photos isKindOfClass:NSArray.class]) return nil;
         for (id p in photos) {
-            NSMutableArray *urls = [NSMutableArray array];
-            // 2.1.19 (owner: «иногда у людей не скачиваются фотки»): when the original picture's links fail, TikTok's own
-            // ranked copies of the same clean picture (photoRankedURLModels, 47.x) come next, the thumbnail last.
+            NSMutableArray<NSString *> *urls = [NSMutableArray array];
             NSMutableArray *models = [NSMutableArray array];
-            for (NSString *key in @[@"originPhotoURL", @"photoRankedURLModels", @"thumbnailPhotoURL"]) {
+            for (NSString *key in @[@"originPhotoURL", @"displayImage", @"downloadURL", @"photoRankedURLModels", @"labelLarge", @"thumbnailPhotoURL"]) {
                 id m = nil;
                 if (![p respondsToSelector:NSSelectorFromString(key)]) continue;
                 @try { m = [p valueForKey:key]; } @catch (__unused NSException *e) {}
-                if ([m isKindOfClass:NSArray.class]) [models addObjectsFromArray:[(NSArray *)m subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)4, [(NSArray *)m count]))]];
+                if ([m isKindOfClass:NSArray.class]) [models addObjectsFromArray:[(NSArray *)m subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)6, [(NSArray *)m count]))]];
                 else if (m) [models addObject:m];
             }
             for (id m in models) {
-                id list = nil;
-                @try {
-                    if ([m respondsToSelector:NSSelectorFromString(@"originURLList")]) list = [m valueForKey:@"originURLList"];
-                    if (![list isKindOfClass:NSArray.class] || ![(NSArray *)list count]) list = [m respondsToSelector:NSSelectorFromString(@"URLList")] ? [m valueForKey:@"URLList"] : nil;
-                } @catch (__unused NSException *e) {}
-                for (id u in [list isKindOfClass:NSArray.class] ? list : @[])
-                    if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"] && ![urls containsObject:u]) [urls addObject:u];
+                for (NSString *lk in @[@"originURLList", @"URLList", @"urlList"]) {
+                    if (![m respondsToSelector:NSSelectorFromString(lk)]) continue;
+                    id list = nil;
+                    @try { list = [m valueForKey:lk]; } @catch (__unused NSException *e) {}
+                    for (id u in [list isKindOfClass:NSArray.class] ? list : @[]) {
+                        if ([u isKindOfClass:NSString.class] && [(NSString *)u hasPrefix:@"http"] && ![urls containsObject:u]) {
+                            [urls addObject:u];
+                        }
+                    }
+                }
+            }
+            // Prefer standard JPEG/PNG URLs over WebP/AVIF/HEIC when multiple formats exist for the same photo
+            if (urls.count > 1) {
+                [urls sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+                    NSString *la = a.lowercaseString, *lb = b.lowercaseString;
+                    BOOL aStd = [la containsString:@".jpeg"] || [la containsString:@".jpg"] || [la containsString:@".png"];
+                    BOOL bStd = [lb containsString:@".jpeg"] || [lb containsString:@".jpg"] || [lb containsString:@".png"];
+                    if (aStd != bStd) return aStd ? NSOrderedAscending : NSOrderedDescending;
+                    return NSOrderedSame;
+                }];
             }
             if (urls.count) [out addObject:urls];
         }
@@ -278,36 +361,47 @@ static NSInteger CLDGearHeight(NSString *gear) {
         return;
     }
     [self.hud setProgress:(double)i / photos.count];
-    [self fetchURLs:photos[i] index:0 done:^(UIImage *img) {
+    [self fetchURLs:photos[i] index:0 withReferer:NO done:^(UIImage *img) {
         void (^next)(BOOL) = ^(BOOL ok) {
             dispatch_async(dispatch_get_main_queue(), ^{ [self fetchPhoto:i + 1 of:photos saved:saved + (ok ? 1 : 0)]; });
         };
         if (!img) { next(NO); return; }
-        // 2.1.22 (owner: «скачал фото, написало, что сохранилось в галерею, хотя ничего не случилось»): the UIKit fallback
-        // was counted as saved without asking whether it was. Now a picture counts only when Photos says it is saved; the
-        // fallback reports its own result.
+        // Encode to crisp high-quality JPEG so PHPhotoLibrary never rejects WebP/HEIC/AVIF photo data
+        NSData *jpegData = UIImageJPEGRepresentation(img, 0.96);
         [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
-            [PHAssetChangeRequest creationRequestForAssetFromImage:img];
+            if (jpegData.length) {
+                PHAssetCreationRequest *req = [PHAssetCreationRequest creationRequestForAsset];
+                [req addResourceWithType:PHAssetResourceTypePhoto data:jpegData options:nil];
+            } else {
+                [PHAssetChangeRequest creationRequestForAssetFromImage:img];
+            }
         } completionHandler:^(BOOL ok, NSError *err) {
             if (ok) { next(YES); return; }
             CLDLog(@"photos: image save failed (%@), trying the plain way", err.localizedDescription);
-            dispatch_async(dispatch_get_main_queue(), ^{ [CLDImageSaver save:img done:^(BOOL saved) { next(saved); }]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ [CLDImageSaver save:img done:^(BOOL savedOK) { next(savedOK); }]; });
         }];
     }];
 }
 
-- (void)fetchURLs:(NSArray<NSString *> *)urls index:(NSUInteger)k done:(void (^)(UIImage *))done {
+- (void)fetchURLs:(NSArray<NSString *> *)urls index:(NSUInteger)k withReferer:(BOOL)withRef done:(void (^)(UIImage *))done {
     if (k >= urls.count) { done(nil); return; }
     NSURL *url = [NSURL URLWithString:urls[k]];
-    if (!url) { [self fetchURLs:urls index:k + 1 done:done]; return; }
+    if (!url) { [self fetchURLs:urls index:k + 1 withReferer:NO done:done]; return; }
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
-    [r setValue:@"com.ss.iphone.ugc.Ame/TikTok" forHTTPHeaderField:@"User-Agent"];
-    [r setValue:@"https://www.tiktok.com/" forHTTPHeaderField:@"Referer"];
+    r.timeoutInterval = 18.0;
+    [r setValue:kCLDMobileUA forHTTPHeaderField:@"User-Agent"];
+    if (withRef) [r setValue:@"https://www.tiktok.com/" forHTTPHeaderField:@"Referer"];
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        UIImage *img = (d && code < 400) ? [UIImage imageWithData:d] : nil;
-        if (img) done(img);
-        else { CLDLog(@"photo: %ld %@ — next url", (long)code, err.localizedDescription ?: @""); [self fetchURLs:urls index:k + 1 done:done]; }
+        UIImage *img = (d.length > 32 && code < 400) ? CLDDecodeImageData(d) : nil;
+        if (img) {
+            done(img);
+        } else if (!withRef && (code == 403 || code == 401)) {
+            [self fetchURLs:urls index:k withReferer:YES done:done];
+        } else {
+            CLDLog(@"photo: %ld len=%lu %@ — next url", (long)code, (unsigned long)d.length, err.localizedDescription ?: @"");
+            [self fetchURLs:urls index:k + 1 withReferer:NO done:done];
+        }
     }] resume];
 }
 
@@ -327,6 +421,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
     NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 200;
     if (status >= 400) {
         CLDLog(@"download http %ld", (long)status);
+        if (!self.audioFileName && [self tryNextVideoFallback]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:[NSString stringWithFormat:CLDL(@"Сервер ответил %ld"), (long)status]]; [self finishBusy]; });
         return;
     }
@@ -337,20 +432,50 @@ static NSInteger CLDGearHeight(NSString *gear) {
     NSError *moveErr = nil;
     [NSFileManager.defaultManager moveItemAtURL:location toURL:dst error:&moveErr];
     if (moveErr) {
+        if (!self.audioFileName && [self tryNextVideoFallback]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка файла")]; [self finishBusy]; });
         return;
     }
-    if (self.audioFileName) { [self shareAudioFile:dst]; return; }
-    // 2.1.1: a picture-only stream → the next URL (the HUD stays; the user just sees it take a little longer).
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
-    BOOL hasAudio = [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
-    if (!hasAudio && self.videoFallbacks.count) {
-        NSString *next = self.videoFallbacks.firstObject;
-        [self.videoFallbacks removeObjectAtIndex:0];
+    unsigned long long fsize = [[NSFileManager.defaultManager attributesOfItemAtPath:dst.path error:nil] fileSize];
+    if (fsize < 4096) {
         [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-        CLDLog(@"download: the file has no sound — trying the next quality (%lu left)", (unsigned long)self.videoFallbacks.count);
-        NSURL *u = [NSURL URLWithString:next];
-        if (u) { [[self.session downloadTaskWithURL:u] resume]; return; }
+        if (!self.audioFileName && [self tryNextVideoFallback]) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Пустой файл с сервера")]; [self finishBusy]; });
+        return;
+    }
+    if (self.audioFileName) { [self shareAudioFile:dst]; return; }
+    // Check that the downloaded MP4 actually has video + audio tracks and is compatible with iOS Photos
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
+    BOOL hasVideo = [asset tracksWithMediaType:AVMediaTypeVideo].count > 0;
+    BOOL hasAudio = [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
+    BOOL photosOK = UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(dst.path);
+    if ((!hasVideo || !hasAudio || !photosOK) && self.videoFallbacks.count > 0) {
+        CLDLog(@"download: stream video=%d audio=%d photosOK=%d — trying fallback (%lu left)",
+               hasVideo, hasAudio, photosOK, (unsigned long)self.videoFallbacks.count);
+        [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+        if ([self tryNextVideoFallback]) return;
+    }
+    if (!photosOK && hasVideo) {
+        // Last-resort fast transcode for ByteVC1 (hev1) / AV1 streams rejected by Photos
+        AVAssetExportSession *exp = [AVAssetExportSession exportSessionWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
+        if (exp) {
+            NSURL *compat = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+                             [NSString stringWithFormat:@"meowtok_compat_%.0f.mp4", NSDate.date.timeIntervalSince1970]]];
+            [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
+            exp.outputURL = compat;
+            exp.outputFileType = AVFileTypeMPEG4;
+            exp.shouldOptimizeForNetworkUse = YES;
+            [exp exportAsynchronouslyWithCompletionHandler:^{
+                if (exp.status == AVAssetExportSessionStatusCompleted) {
+                    [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                    [self saveVideoToPhotos:compat];
+                } else {
+                    [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
+                    [self saveVideoToPhotos:dst];
+                }
+            }];
+            return;
+        }
     }
     [self saveVideoToPhotos:dst];
 }
@@ -358,6 +483,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if (error) {
         CLDLog(@"download failed: %@", error.localizedDescription);
+        if (!self.audioFileName && [self tryNextVideoFallback]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка загрузки")]; [self finishBusy]; });
     }
 }
