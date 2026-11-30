@@ -155,14 +155,23 @@ enum IPAPatcher {
 
     /// Keeps C copies of the strings alive for the duration of `body`.
     private static func withCStrings<R>(_ strings: [String], _ body: ([UnsafePointer<CChar>]) -> R) -> R {
-        let dup = strings.map { strdup($0)! }
+        var dup: [UnsafeMutablePointer<CChar>] = []
+        dup.reserveCapacity(strings.count)
+        for s in strings {
+            if let p = strdup(s) {
+                dup.append(p)
+            } else if let empty = calloc(1, 1)?.assumingMemoryBound(to: CChar.self) {
+                dup.append(empty)
+            }
+        }
         defer { dup.forEach { free($0) } }
         return body(dup.map { UnsafePointer($0) })
     }
 
     private static func string<T>(_ tuple: inout T) -> String {
         withUnsafeBytes(of: &tuple) { raw in
-            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
+            guard let base = raw.bindMemory(to: CChar.self).baseAddress else { return "" }
+            return String(cString: base)
         }
     }
 }

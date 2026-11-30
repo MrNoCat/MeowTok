@@ -8,8 +8,10 @@ import Foundation
 enum AppPaths {
     static let storage: URL = {
         let fm = FileManager.default
-        var dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MeowPatcher", isDirectory: true)
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        var dir = base.appendingPathComponent("MeowPatcher", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         // ~0.5 GB of TikTok and the built IPAs: not for iCloud backups (they are downloaded / rebuilt anyway).
         var values = URLResourceValues()
@@ -25,7 +27,7 @@ enum AppPaths {
     /// Patcher 1.2.1 and older wrote into Documents (shown in «Файлы → На iPhone → MeowPatcher»).
     static func migrateFromDocuments() {
         let fm = FileManager.default
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         guard let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil), !items.isEmpty else { return }
         try? fm.createDirectory(at: inputDir, withIntermediateDirectories: true)
         let keep: [(String, URL)] = [

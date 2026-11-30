@@ -131,7 +131,10 @@ enum AccountAPI {
     static func saveSession(_ s: String) { Keychain.write(service, "session", Data(s.utf8)) }
     static func clearSession() { Keychain.delete(service, "session") }
 
-    static func url(_ path: String) -> URL { URL(string: base + path)! }
+    static func url(_ path: String) throws -> URL {
+        guard let u = URL(string: base + path) else { throw AccountError.server("url") }
+        return u
+    }
     static func absolute(_ path: String?) -> URL? {
         guard let path, !path.isEmpty else { return nil }
         if path.hasPrefix("https://") { return URL(string: path) }
@@ -140,7 +143,7 @@ enum AccountAPI {
 
     @discardableResult
     static func call(_ method: String, _ path: String, body: [String: Any]? = nil, auth: Bool = false) async throws -> (Data, Int) {
-        var req = URLRequest(url: url(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        var req = URLRequest(url: try url(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = method
         if let body {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -383,7 +386,7 @@ final class AccountStore: ObservableObject {
     }
 
     func refresh() async {
-        guard AccountAPI.session != nil else { return }
+        guard !AccountAPI.isGitHubOnly, AccountAPI.session != nil else { return }
         lastRefresh = Date()
         do {
             struct Me: Decodable { let user: AccountUser; let owner: Bool; let verified: Bool? }

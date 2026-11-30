@@ -85,6 +85,35 @@ func T(_ ru: String) -> String { L10n.lookup(ru) }
 /// Localized format: every placeholder in the key is `%@` and every argument is a String.
 func T(_ ru: String, _ args: String...) -> String { T(ru, args) }
 
+/// Safe `%@` / `%%` formatter: never invokes C varargs (`NSString stringWithFormat:`),
+/// so a stray `%` or argument count mismatch can never cause an `EXC_BAD_ACCESS` crash.
 func T(_ ru: String, _ args: [String]) -> String {
-    String(format: L10n.lookup(ru), locale: L10n.language.locale, arguments: args.map { NSString(string: $0) })
+    let template = L10n.lookup(ru)
+    guard !args.isEmpty || template.contains("%%") else { return template }
+    var out = ""
+    out.reserveCapacity(template.count + args.count * 12)
+    var i = template.startIndex
+    var argIndex = 0
+    while i < template.endIndex {
+        let ch = template[i]
+        let next = template.index(after: i)
+        if ch == "%", next < template.endIndex {
+            let spec = template[next]
+            if spec == "@" {
+                if argIndex < args.count {
+                    out.append(args[argIndex])
+                    argIndex += 1
+                }
+                i = template.index(after: next)
+                continue
+            } else if spec == "%" {
+                out.append("%")
+                i = template.index(after: next)
+                continue
+            }
+        }
+        out.append(ch)
+        i = next
+    }
+    return out
 }

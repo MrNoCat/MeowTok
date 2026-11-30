@@ -33,7 +33,9 @@ final class LocalServer {
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: Self.port)!)
+        if let port = NWEndpoint.Port(rawValue: Self.port) {
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+        }
         let l = try NWListener(using: params)
         l.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
         l.stateUpdateHandler = { [weak self] state in

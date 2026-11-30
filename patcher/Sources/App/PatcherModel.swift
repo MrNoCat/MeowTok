@@ -149,7 +149,8 @@ final class PatcherModel: ObservableObject {
     static let tiktokURL = inputDir.appendingPathComponent("TikTok.ipa")
     static let tiktokDownloadURL = inputDir.appendingPathComponent("TikTok.downloading")
     static let customIconURL = inputDir.appendingPathComponent("icon.png")
-    static let modsDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    static let modsDir = (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        ?? FileManager.default.temporaryDirectory)
         .appendingPathComponent("mods", isDirectory: true)
 
     init() {
@@ -206,6 +207,7 @@ final class PatcherModel: ObservableObject {
     /// Checked on every launch and after signing in (owner: «каждый заход в патчер проверяет, есть ли у тебя саппорт»):
     /// the beta appears only if the server accepts this account (or the owner's token) right now.
     func checkBeta() async {
+        guard !AccountAPI.isGitHubOnly else { return }
         guard let t = BetaAccess.credential else { return withAnimation(.spring()) { dropBeta() } }
         do {
             let (role, name) = try await BetaAccess.auth(t)

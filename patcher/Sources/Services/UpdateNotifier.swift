@@ -7,31 +7,62 @@ import UserNotifications
 /// notification once per new release. iOS decides when (and whether) refresh runs — usually a few times a day,
 /// never if Background App Refresh is off for the app.
 enum UpdateNotifier {
-    static let taskID = "com.m3owmeres.meowpatcher.refresh"
+    static let defaultTaskID = "com.m3owmeres.meowpatcher.refresh"
     private static let seenKey = "update.seenTag"
     private static let seenPatcherKey = "update.seenPatcher"
+    private static var didRegister = false
+
+    /// Reads the actual permitted background refresh identifier from Info.plist.
+    /// Sideloaders (AltStore, SideStore, Sideloadly, eSign, Feather, etc.) often rewrite CFBundleIdentifier
+    /// or strip UIBackgroundModes / BGTaskSchedulerPermittedIdentifiers — registering an unlisted ID throws
+    /// an uncaught NSInternalInconsistencyException and crashes on launch.
+    private static var permittedTaskID: String? {
+        let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+        guard modes.contains("fetch") else { return nil }
+        let ids = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+        if ids.contains(defaultTaskID) { return defaultTaskID }
+        return ids.first { !$0.isEmpty }
+    }
 
     /// Must run before the app finishes launching (PatcherApp.init).
     static func register() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskID, using: nil) { task in
-            guard let task = task as? BGAppRefreshTask else { return task.setTaskCompleted(success: false) }
-            schedule()
-            let work = Task {
-                let ok = await backgroundCheck()
-                task.setTaskCompleted(success: ok)
+        guard !didRegister, let id = permittedTaskID else { return }
+        didRegister = true
+        if let err = ct_try_objc({
+            _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
+                guard let task = task as? BGAppRefreshTask else { return task.setTaskCompleted(success: false) }
+                schedule()
+                let work = Task {
+                    let ok = await backgroundCheck()
+                    task.setTaskCompleted(success: ok)
+                }
+                task.expirationHandler = { work.cancel() }
             }
-            task.expirationHandler = { work.cancel() }
+        }) {
+            BuildLog.add("BGTaskScheduler register skipped: \(err)")
         }
     }
 
     static func schedule() {
-        let req = BGAppRefreshTaskRequest(identifier: taskID)
-        req.earliestBeginDate = Date(timeIntervalSinceNow: 3 * 3600)
-        try? BGTaskScheduler.shared.submit(req)
+        guard didRegister, let id = permittedTaskID else { return }
+        _ = ct_try_objc {
+            let req = BGAppRefreshTaskRequest(identifier: id)
+            req.earliestBeginDate = Date(timeIntervalSinceNow: 3 * 3600)
+            try? BGTaskScheduler.shared.submit(req)
+        }
+    }
+
+    private static func safeNotificationCenter() -> UNUserNotificationCenter? {
+        var center: UNUserNotificationCenter?
+        if let err = ct_try_objc({ center = UNUserNotificationCenter.current() }) {
+            BuildLog.add("UNUserNotificationCenter unavailable: \(err)")
+            return nil
+        }
+        return center
     }
 
     static func requestPermission() async {
-        let center = UNUserNotificationCenter.current()
+        guard let center = safeNotificationCenter() else { return }
         guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
@@ -84,11 +115,11 @@ enum UpdateNotifier {
     }
 
     private static func post(id: String, title: String, body: String) async {
+        guard let center = safeNotificationCenter() else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        try? await UNUserNotificationCenter.current()
-            .add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 }

@@ -114,13 +114,15 @@ enum CertificateStore {
         let info = try ProvisionInfo.parse(provision)
         if !allowExpired && info.expires < Date() { throw SigningError.expired(info.expires) }
 
+        guard !p12.isEmpty else { throw SigningError.badP12(T("это не файл .p12")) }
         // OpenSSL, not SecPKCS12Import: iOS rejects AES-encrypted (OpenSSL 3) and password-less .p12 files
         // with errSecDecode (-26275), although zsign signs with them fine.
         var cn = [CChar](repeating: 0, count: 256)
         var der = [UInt8](repeating: 0, count: 16 * 1024)
         var derLen: Int32 = 0
-        let rc = p12.withUnsafeBytes { raw in
-            ct_p12_inspect(raw.baseAddress, Int32(p12.count), password, &cn, Int32(cn.count), &der, Int32(der.count), &derLen)
+        let rc = p12.withUnsafeBytes { raw -> Int32 in
+            guard let ptr = raw.baseAddress else { return -1 }
+            return ct_p12_inspect(ptr, Int32(p12.count), password, &cn, Int32(cn.count), &der, Int32(der.count), &derLen)
         }
         switch rc {
         case 0: break
@@ -128,7 +130,8 @@ enum CertificateStore {
         case -2: throw SigningError.badPassword
         default: throw SigningError.badP12(T("внутри нет пары «сертификат + закрытый ключ»"))
         }
-        let certDER = Data(der.prefix(Int(derLen)))
+        let clampedLen = max(0, min(Int(derLen), der.count))
+        let certDER = Data(der.prefix(clampedLen))
         if !info.developerCertificates.isEmpty && !info.developerCertificates.contains(certDER) {
             throw SigningError.certNotInProfile
         }

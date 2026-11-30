@@ -47,10 +47,12 @@ struct BetaView: View {
                 case .versions: versionsCard
                 }
                 // 1.3.4 (owner 27.11): «в разделе беты кнопка «перейти в чат поддержавших»».
-                Link(destination: URL(string: "https://t.me/+H9GTkGeFLsRjYjgy")!) {
-                    Label(T("Перейти в чат поддержавших"), systemImage: "paperplane.fill")
+                if let chatURL = URL(string: "https://t.me/+H9GTkGeFLsRjYjgy") {
+                    Link(destination: chatURL) {
+                        Label(T("Перейти в чат поддержавших"), systemImage: "paperplane.fill")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
                 }
-                .buttonStyle(PrimaryButtonStyle())
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 40)

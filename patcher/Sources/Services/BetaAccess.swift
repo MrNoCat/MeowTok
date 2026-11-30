@@ -91,8 +91,9 @@ enum BetaAccess {
     static func signedHeaders(_ token: String, method: String, url: URL) async -> [String: String] {
         if token.hasPrefix("session:") { return ["X-MeowTok-Session": String(token.dropFirst(8))] }
         var h = headers(token)
-        guard let key = DeviceKey.publicKey() else { return h }
-        var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/beta/challenge")!)
+        guard let key = DeviceKey.publicKey(),
+              let challengeURL = URL(string: "\(ReleaseSource.base)/beta/challenge") else { return h }
+        var req = URLRequest(url: challengeURL)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -210,10 +211,11 @@ enum BetaAccess {
 
     private static func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil,
                             token: String) async throws -> Data {
-        var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/beta/\(path)")!)
+        guard let url = URL(string: "\(ReleaseSource.base)/beta/\(path)") else { throw BetaError.server("url") }
+        var req = URLRequest(url: url)
         req.httpMethod = method
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        (await signedHeaders(token, method: method, url: req.url!)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        (await signedHeaders(token, method: method, url: url)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -283,7 +285,9 @@ enum DeviceKey {
                                 kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
                                 kSecReturnRef as String: true]
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let ref = out else { return nil }
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let ref = out,
+              CFGetTypeID(ref) == SecKeyGetTypeID() else { return nil }
         return (ref as! SecKey)
     }
 

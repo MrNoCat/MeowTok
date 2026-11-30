@@ -419,7 +419,7 @@ struct DownloadSheet: View {
 
     private func tiktokLine(_ r: GHRelease) -> String {
         let base = r.title
-        guard let a = r.tiktokIPA else { return base }
+        guard let a = model.resolvedTikTokAsset(for: r) else { return base }
         return model.hasTikTokForSelected
             ? T("%@ · TikTok %@ уже скачан", base, model.modTarget)
             : T("%@ · TikTok %@ скачается при сборке (%@)", base, model.modTarget, Format.bytes(a.size))

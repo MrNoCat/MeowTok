@@ -53,15 +53,42 @@ struct Pushed<Content: View>: View {
     }
 }
 
-/// With the bar hidden UIKit turns the back swipe off; keep it on whenever there is somewhere to go back to.
-extension UINavigationController: UIGestureRecognizerDelegate {
-    override open func viewDidLoad() {
-        super.viewDidLoad()
-        interactivePopGestureRecognizer?.delegate = self
-    }
+/// Safely re-enables the edge-back swipe when `.navigationBarHidden(true)` is used,
+/// without overriding `UINavigationController.viewDidLoad` (which clobbers UIKit internals on iOS 17–26).
+private struct InteractivePopEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ vc: Controller, context: Context) { vc.attachIfNeeded() }
 
-    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        viewControllers.count > 1
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var attachedNav: UINavigationController?
+
+        deinit {
+            if attachedNav?.interactivePopGestureRecognizer?.delegate === self {
+                attachedNav?.interactivePopGestureRecognizer?.delegate = nil
+            }
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            attachIfNeeded()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            attachIfNeeded()
+        }
+
+        func attachIfNeeded() {
+            guard let nav = navigationController, attachedNav !== nav else { return }
+            attachedNav = nav
+            nav.interactivePopGestureRecognizer?.isEnabled = true
+            nav.interactivePopGestureRecognizer?.delegate = self
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = attachedNav, gestureRecognizer === nav.interactivePopGestureRecognizer else { return true }
+            return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
+        }
     }
 }
 
@@ -110,6 +137,7 @@ struct StoreView: View {
             links
         }
         .background(Backdrop())
+        .background(InteractivePopEnabler().frame(width: 0, height: 0))
         .navigationBarHidden(true)
         .onChange(of: route) { r in
             // «Обновить» from a notification, a beta build picked: MeowTok's page.
@@ -129,7 +157,7 @@ struct StoreView: View {
                         SquircleIcon(
                             systemName: "checkmark.seal.fill",
                             size: 36,
-                            tint: model.identity != nil ? (model.identity!.isExpired ? Palette.warning : Palette.success) : Palette.sky
+                            tint: model.identity.map { $0.isExpired ? Palette.warning : Palette.success } ?? Palette.sky
                         )
                         Spacer()
                         Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundColor(Palette.muted)

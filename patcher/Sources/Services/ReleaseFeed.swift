@@ -7,21 +7,29 @@ enum ReleaseSource {
     static let defaultBase = "https://api.github.com/repos/MrNoCat/MeowTok"
 
     static var base: String {
-        UserDefaults.standard.string(forKey: "source.base").flatMap { $0.hasPrefix("https://") ? $0 : nil } ?? defaultBase
+        UserDefaults.standard.string(forKey: "source.base")
+            .flatMap { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("https://"), URL(string: trimmed)?.host != nil else { return nil }
+                return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+            } ?? defaultBase
     }
 
     static var slug: String { URL(string: base)?.host ?? base }
 
     static var feedURL: URL {
-        if let custom = UserDefaults.standard.string(forKey: "source.feed"),
+        if let custom = UserDefaults.standard.string(forKey: "source.feed")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
            custom.hasPrefix("https://"),
-           let u = URL(string: custom) {
+           let u = URL(string: custom), u.host != nil {
             return u
         }
         if base.contains("api.github.com/") {
-            return URL(string: "\(base)/releases?per_page=15")!
+            if let u = URL(string: "\(base)/releases?per_page=15") { return u }
+        } else if let u = URL(string: "\(base)/releases.json") {
+            return u
         }
-        return URL(string: "\(base)/releases.json")!
+        return URL(string: "\(defaultBase)/releases?per_page=15")!
     }
 
     /// Trusted HTTPS manifest endpoint for on-device itms-services install; points iOS installd to LocalServer on 127.0.0.1.
@@ -29,11 +37,15 @@ enum ReleaseSource {
 
     static func manifestURL(bundleID: String, title: String, version: String) -> URL {
         let hostBase = base.contains("api.github.com/") ? defaultManifestBase : base
-        var c = URLComponents(string: "\(hostBase)/install/manifest.plist")!
+        let fallback = URL(string: "\(defaultManifestBase)/install/manifest.plist")!
+        guard var c = URLComponents(string: "\(hostBase)/install/manifest.plist")
+                ?? URLComponents(string: "\(defaultManifestBase)/install/manifest.plist") else {
+            return fallback
+        }
         c.queryItems = [URLQueryItem(name: "bundle", value: bundleID),
                         URLQueryItem(name: "title", value: title),
                         URLQueryItem(name: "version", value: version)]
-        return c.url!
+        return c.url ?? fallback
     }
 }
 
@@ -148,8 +160,9 @@ struct VersionStatus: Decodable, Equatable {
     static let empty = VersionStatus(revoked: [:], updated: nil)
 
     static func fetch() async throws -> VersionStatus {
-        guard !ReleaseSource.base.contains("api.github.com/") else { return .empty }
-        var req = URLRequest(url: URL(string: "\(ReleaseSource.base)/versions/status.json")!)
+        guard !ReleaseSource.base.contains("api.github.com/"),
+              let url = URL(string: "\(ReleaseSource.base)/versions/status.json") else { return .empty }
+        var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.timeoutInterval = 20
         let (data, resp) = try await URLSession.shared.data(for: req)

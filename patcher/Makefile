@@ -18,6 +18,7 @@ MINIZIP = $(ZSIGN)/third-party/minizip
 APPLICATION_NAME = MeowPatcher
 
 MeowPatcher_FILES = $(shell find Sources -name '*.swift') \
+	Bridge/ObjCTry.m \
 	Bridge/ZSignBridge.cpp \
 	$(filter-out $(ZSIGN)/zsign.cpp,$(wildcard $(ZSIGN)/*.cpp)) \
 	$(wildcard $(ZSIGN)/common/*.cpp) \

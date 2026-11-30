@@ -262,10 +262,13 @@ extern "C" int ct_p12_inspect(const void *data, int len, const char *password,
     std::lock_guard<std::mutex> lock(gLock);
     if (cnBuf && cnBufLen > 0) cnBuf[0] = 0;
     if (derLen) *derLen = 0;
-    // Explicitly loading one provider stops OpenSSL from auto-loading the default one, so load both:
-    // default for AES/PBKDF2 (OpenSSL 3 exports), legacy for RC2-40/3DES (Keychain Access exports).
-    OSSL_PROVIDER_load(NULL, "default");
-    OSSL_PROVIDER_load(NULL, "legacy");
+    if (!data || len <= 0) return -1;
+    // Load OpenSSL providers once (loading default + legacy handles both OpenSSL 3 AES/PBKDF2 and Keychain RC2/3DES).
+    static std::once_flag osslInit;
+    std::call_once(osslInit, []() {
+        OSSL_PROVIDER_load(NULL, "default");
+        OSSL_PROVIDER_load(NULL, "legacy");
+    });
     const unsigned char *p = (const unsigned char *)data;
     PKCS12 *p12 = d2i_PKCS12(NULL, &p, len);
     if (!p12) return -1;
@@ -289,9 +292,12 @@ extern "C" int ct_p12_inspect(const void *data, int len, const char *password,
     } else if (!key || !cert || !X509_check_private_key(cert, key)) {
         rc = -3;
     } else {
-        X509_NAME_get_text_by_NID(X509_get_subject_name(cert), NID_commonName, cnBuf, cnBufLen);
+        X509_NAME *subj = X509_get_subject_name(cert);
+        if (subj && cnBuf && cnBufLen > 0) {
+            X509_NAME_get_text_by_NID(subj, NID_commonName, cnBuf, cnBufLen);
+        }
         int n = i2d_X509(cert, NULL);
-        if (derLen) *derLen = n;
+        if (derLen) *derLen = n > 0 ? n : 0;
         if (der && n > 0 && n <= derCap) {
             unsigned char *q = der;
             i2d_X509(cert, &q);
