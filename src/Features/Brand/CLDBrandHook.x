@@ -181,23 +181,17 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
     ]];
 
     logoWrap.transform = CGAffineTransformIdentity;
-    titleRow.alpha = 0;
-    sub.alpha = 0;
-    w.alpha = 0;
+    titleRow.alpha = 1;
+    sub.alpha = 1;
+    w.alpha = 1;
     w.hidden = NO;
     gSplashWindow = w;
 
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-        w.alpha = 1;
-        titleRow.alpha = 1;
-        sub.alpha = 1;
-    } completion:nil];
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDReleaseSplashPlayback();
-        [UIView animateWithDuration:0.30 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
             w.alpha = 0;
-            vc.view.transform = CGAffineTransformMakeScale(1.05, 1.05);
+            vc.view.transform = CGAffineTransformMakeScale(1.04, 1.04);
         } completion:^(__unused BOOL f) {
             w.hidden = YES;
             if (gSplashWindow == w) gSplashWindow = nil;
@@ -277,7 +271,7 @@ static void CLDShowMeowSplash(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
     dispatch_async(dispatch_get_main_queue(), ^{ CLDShowMeowSplash(); });
     // Hard safety guard so video playback can never remain paused even if scene activation is delayed.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDReleaseSplashPlayback();
     });
 }

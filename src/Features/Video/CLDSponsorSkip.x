@@ -1762,7 +1762,9 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;
     %init;
     if (objc_getClass("TTVideoEngine")) %init(SponsorEngine);
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Defer disk cache load, Mach-O audio symbol rebind, and cloud sync past the first UI frame
+    // so TikTok cold launch stays snappy and responsive.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDLoadCachedLearnedPack();
         if (CLDSponsorOn()) CLDSponsorRefreshLearned(nil);
         gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(__unused NSTimer *t) {

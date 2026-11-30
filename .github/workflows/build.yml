@@ -112,46 +112,9 @@ jobs:
           if [ -f build/appicon.png ]; then
             cp build/appicon.png dist/mod-stage/icon.png
             python3 - <<'PY'
-          from PIL import Image, ImageDraw, ImageFilter
-          src = Image.open('build/appicon.png').convert('RGBA')
-          src.convert('RGB').resize((180, 180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')
-          # Full-screen edge-to-edge MeowTok launch screen (eliminates iOS black Launch Screen completely).
-          def make_launch(w, h, scale, path):
-              top_c, mid_c, bot_c = (139, 92, 246), (91, 54, 184), (36, 20, 77)
-              strip = Image.new('RGB', (1, h))
-              px = strip.load()
-              for y in range(h):
-                  t = y / max(1, h - 1)
-                  if t < 0.5:
-                      k = t * 2.0
-                      c = tuple(int(top_c[i] + (mid_c[i] - top_c[i]) * k) for i in range(3))
-                  else:
-                      k = (t - 0.5) * 2.0
-                      c = tuple(int(mid_c[i] + (bot_c[i] - mid_c[i]) * k) for i in range(3))
-                  px[0, y] = c
-              bg = strip.resize((w, h), Image.BILINEAR).convert('RGBA')
-              cx, cy = w // 2, h // 2 - int(42 * scale)
-              glow_r = int(86 * scale)
-              glow = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-              ImageDraw.Draw(glow).ellipse([cx - glow_r, cy - glow_r, cx + glow_r, cy + glow_r], fill=(255, 255, 255, 48))
-              glow = glow.filter(ImageFilter.GaussianBlur(radius=int(18 * scale)))
-              bg = Image.alpha_composite(bg, glow)
-              sz = int(120 * scale)
-              icon = src.resize((sz, sz), Image.LANCZOS)
-              mask = Image.new('L', (sz, sz), 0)
-              rad = int(30 * scale)
-              ImageDraw.Draw(mask).rounded_rectangle([0, 0, sz - 1, sz - 1], radius=rad, fill=255)
-              bg.paste(icon, (cx - sz // 2, cy - sz // 2), mask)
-              border = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-              bw = max(2, int(2.5 * scale))
-              ImageDraw.Draw(border).rounded_rectangle(
-                  [cx - sz // 2, cy - sz // 2, cx - sz // 2 + sz - 1, cy - sz // 2 + sz - 1],
-                  radius=rad, outline=(255, 255, 255, 145), width=bw
-              )
-              bg = Image.alpha_composite(bg, border)
-              bg.convert('RGB').save(path, 'PNG', optimize=True)
-          make_launch(1320, 2868, 3, 'dist/mod-stage/Bundle/meow_launch_full@3x.png')
-          make_launch(880, 1912, 2, 'dist/mod-stage/Bundle/meow_launch_full@2x.png')
+          from PIL import Image
+          src = Image.open('build/appicon.png').convert('RGB')
+          src.resize((180, 180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')
           PY
           fi
           curl -fsSL -o dist/mod-stage/Bundle/cld_nunito.ttf \
@@ -217,13 +180,11 @@ jobs:
           MeowTok ${{ env.MOD_VER }} & MeowPatcher ${{ env.PATCHER_VER }} (by @m3owmeres)
 
           Что нового:
-          • Прямое скачивание и перенос звуков TikTok (включая «Оригинальный звук») в плейлисты Яндекс Музыки и Spotify вместо поиска по названию:
-            - Автоматическое скачивание реального аудиофайла с TikTok + прописывание ID3v2.3 / iTunes метаданных (название и автор трека)
-            - Яндекс Музыка: встроенный вход в Яндекс ID (1 раз) → выбор существующего или создание плейлиста «MeowTok» → прямая UGC-загрузка трека сразу в выбранный плейлист в 1 нажатие
-            - Spotify: однократная привязка папки «На моём iPhone → Spotify» → автоматическое копирование скачанных треков прямо в плейлист «Локальные файлы» Spotify в 1 нажатие
-            - Долгое нажатие на кнопку «Яндекс Музыка» или «Spotify» открывает быстрые настройки (сменить плейлист / сменить папку / выйти из аккаунта)
-          • Поправлен верхний заголовок MeowPatcher (ровно в одну строку) и убрана карточка Telegram с главного экрана MeowPatcher
-          • Исправлено выравнивание точного времени в чате: время всегда стоит ровно по единой линии под пузырём (слева у входящих, справа у исходящих, в одну строку с «Просмотрено» и аккуратно рядом с эмодзи-реакциями, без ложных съездов вбок)
+          • Ускорен запуск MeowTok:
+            - Полностью удалён статичный фиолетовый экран запуска (`meow_launch_full`) — теперь показывается только динамический акцентный экран запуска MeowTok с иконкой, названием и версией
+            - Сплеш появляется сразу на первом кадре (без задержки fade-in) и держится всего 0.40 с вместо 1.15 с, а видео в ленте запускается без пауз
+            - Тяжёлая инициализация SponsorBlock (Mach-O rebind, чтение кэша, синхронизация) вынесена за пределы первого кадра старта, чтобы TikTok открывался заметно быстрее
+          • Включены все улучшения v1.3.10: скачивание треков TikTok напрямую в плейлисты Яндекс Музыки / Spotify и ровное выравнивание точного времени в чатах
           NOTES
 
       - name: Publish GitHub Release
