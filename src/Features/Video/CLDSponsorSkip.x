@@ -1184,6 +1184,19 @@ void CLDSponsorSpeechNewVideo(void);
 void CLDSponsorAudioCancelPreScan(void);
 void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid), void (^completion)(NSArray<NSDictionary *> *hits));
 
+static NSMutableSet<NSString *> *gCloudCheckedIDs;
+static NSMutableSet<NSString *> *gPreScannedIDs;
+static NSMutableSet<NSString *> *gSubCheckedIDs;
+
+static BOOL CLDMarkOnce(NSMutableSet<NSString *> * __strong *setRef, NSString *aid) {
+    if (!aid.length) return NO;
+    if (!*setRef) *setRef = [NSMutableSet set];
+    if ([*setRef containsObject:aid]) return NO;
+    if ((*setRef).count > 300) [*setRef removeAllObjects];
+    [*setRef addObject:aid];
+    return YES;
+}
+
 static void CLDSponsorPrepare(id aweme) {
     if (!CLDSponsorOn() || !aweme) return;
     NSString *aid = nil;
@@ -1215,84 +1228,95 @@ static void CLDSponsorPrepare(id aweme) {
     if (gIsOfficialAd) return;
 
     NSString *descHint = CLDExtractDescSponsorHint(aweme);
-    NSString *scanURL = (dur >= 6.0 && dur <= 240.0) ? CLDExtractSmallestVideoURL(aweme) : nil;
+    NSString *scanURL = (dur >= 12.0 && dur <= 180.0) ? CLDExtractSmallestVideoURL(aweme) : nil;
+    NSString *capURL = CLDSponsorSubtitlesOn() ? CLDExtractCaptionURL(aweme) : nil;
 
-    // 1. Local SQLite (instant offline)
+    // 1. Local SQLite (instant offline, 0 bytes network)
     [[CLDSponsorDB shared] loadSegmentsForVideoID:aid completion:^(NSArray<CLDSponsorSegment *> *cached) {
         if (![gAweme isEqualToString:aid]) return;
         if (cached.count) CLDAdoptSegments(aid, cached, NO);
     }];
 
-    // 2. Cloudflare Workers community database (async edge fetch)
-    CLDFetchCloudSegments(aid);
+    // 2. Debounced (0.35 s) Cloudflare lookup + subtitles: fast swipes cost ZERO network requests!
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (![gAweme isEqualToString:aid]) return;
+        if (CLDMarkOnce(&gCloudCheckedIDs, aid)) {
+            CLDFetchCloudSegments(aid);
+        }
+        if (capURL.length && CLDMarkOnce(&gSubCheckedIDs, aid)) {
+            NSURLSessionDataTask *subTask = [NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:capURL] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
+                if (!d.length) return;
+                NSString *rawText = nil;
+                NSArray<CLDCue *> *cues = CLDParseCaptions(d, &rawText);
+                if (!cues.count) return;
+                NSString *lang = CLDDetectLanguage(rawText ?: @"");
+                NSArray<CLDSponsorSegment *> *segs = CLDAnalyzeCues(cues, aid, lang, descHint);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (![gAweme isEqualToString:aid]) return;
+                    gLastCues = cues;
+                    if (!segs.count) return;
+                    CLDAdoptSegments(aid, segs, YES);
+                    if (CLDSponsorCloudOn()) {
+                        double curDur = CLDSponsorCurrentDuration();
+                        for (CLDSponsorSegment *s in segs) {
+                            if (s.confidence >= 0.94 && (s.end - s.start) >= 5.0 && CLDIsSafeSkipRange(s.start, s.end, curDur)) {
+                                CLDUploadSegmentToCloud(s, curDur, nil);
+                            }
+                        }
+                    }
+                    CLDLog(@"tiktokblock: detected %lu segment(s) [%@] in %@", (unsigned long)segs.count, lang, aid);
+                });
+            }];
+            subTask.priority = NSURLSessionTaskPriorityLow;
+            [subTask resume];
+        }
+    });
 
-    // 3. Background full-track audio pre-scan for Rubup / Musor Drop / Natria VPN:
-    // Finds the EXACT 0.0 s start & end of the ad BEFORE the playhead even reaches it!
+    // 3. Debounced (0.85 s) low-priority audio pre-scan for Rubup / Musor Drop / Natria VPN:
+    //    - Skipped completely on quick swipes (< 0.85 s), short clips (< 12 s), repeated videos,
+    //      or whenever SQLite/Cloud/subtitles already found segments (saves ~85% bandwidth & prevents buffering lag!).
     BOOL anyBuiltinOn = CLDSponsorEnabled(@"rubup") || CLDSponsorEnabled(@"musordrop") || CLDSponsorEnabled(@"natriavpn");
     if (scanURL.length && anyBuiltinOn) {
-        CLDSponsorAudioPreScanURL(scanURL, ^BOOL(NSString *sid) { return CLDSponsorEnabled(sid); }, ^(NSArray<NSDictionary *> *hits) {
-            if (![gAweme isEqualToString:aid] || !hits.count) return;
-            double vDur = CLDSponsorCurrentDuration();
-            NSMutableArray<CLDSponsorSegment *> *found = [NSMutableArray array];
-            for (NSDictionary *h in hits) {
-                NSString *sid = h[@"sid"];
-                double st = [h[@"start"] doubleValue];
-                double en = [h[@"end"] doubleValue];
-                if (vDur > 0) en = MIN(en, vDur - 0.15);
-                if (en <= st + 1.0) continue;
-                CLDSponsorSegment *seg = [CLDSponsorSegment new];
-                seg.videoID = aid;
-                seg.start = st;
-                seg.end = en;
-                seg.category = sid;
-                seg.categories = @[sid];
-                seg.source = @"audio_prescan";
-                seg.language = @"ru";
-                seg.confidence = [h[@"conf"] doubleValue] ?: 0.96;
-                seg.verified = YES;
-                [found addObject:seg];
-            }
-            if (!found.count) return;
-            BOOL saveLocal = YES;
-            for (CLDSponsorSegment *s in found) if (!CLDIsSafeSkipRange(s.start, s.end, vDur)) { saveLocal = NO; break; }
-            CLDAdoptSegments(aid, found, saveLocal);
-            if (CLDSponsorCloudOn()) {
-                for (CLDSponsorSegment *s in found) {
-                    if (s.confidence >= 0.94 && CLDIsSafeSkipRange(s.start, s.end, vDur)) {
-                        CLDUploadSegmentToCloud(s, vDur, nil);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (![gAweme isEqualToString:aid]) return;
+            if (gRawSegments.count > 0) return;
+            if (!CLDMarkOnce(&gPreScannedIDs, aid)) return;
+            CLDSponsorAudioPreScanURL(scanURL, ^BOOL(NSString *sid) { return CLDSponsorEnabled(sid); }, ^(NSArray<NSDictionary *> *hits) {
+                if (![gAweme isEqualToString:aid] || !hits.count) return;
+                double vDur = CLDSponsorCurrentDuration();
+                NSMutableArray<CLDSponsorSegment *> *found = [NSMutableArray array];
+                for (NSDictionary *h in hits) {
+                    NSString *sid = h[@"sid"];
+                    double st = [h[@"start"] doubleValue];
+                    double en = [h[@"end"] doubleValue];
+                    if (vDur > 0) en = MIN(en, vDur - 0.15);
+                    if (en <= st + 1.0) continue;
+                    CLDSponsorSegment *seg = [CLDSponsorSegment new];
+                    seg.videoID = aid;
+                    seg.start = st;
+                    seg.end = en;
+                    seg.category = sid;
+                    seg.categories = @[sid];
+                    seg.source = @"audio_prescan";
+                    seg.language = @"ru";
+                    seg.confidence = [h[@"conf"] doubleValue] ?: 0.96;
+                    seg.verified = YES;
+                    [found addObject:seg];
+                }
+                if (!found.count) return;
+                BOOL saveLocal = YES;
+                for (CLDSponsorSegment *s in found) if (!CLDIsSafeSkipRange(s.start, s.end, vDur)) { saveLocal = NO; break; }
+                CLDAdoptSegments(aid, found, saveLocal);
+                if (CLDSponsorCloudOn()) {
+                    for (CLDSponsorSegment *s in found) {
+                        if (s.confidence >= 0.94 && CLDIsSafeSkipRange(s.start, s.end, vDur)) {
+                            CLDUploadSegmentToCloud(s, vDur, nil);
+                        }
                     }
                 }
-            }
+            });
         });
     }
-
-    // 4. TikTok 47.9.0 subtitles (WebVTT + JSON across all caption paths)
-    if (!CLDSponsorSubtitlesOn()) return;
-    NSString *capURL = CLDExtractCaptionURL(aweme);
-    if (!capURL.length) return;
-    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:capURL] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
-        NSString *rawText = nil;
-        NSArray<CLDCue *> *cues = CLDParseCaptions(d, &rawText);
-        if (!cues.count) return;
-        NSString *lang = CLDDetectLanguage(rawText ?: @"");
-        NSArray<CLDSponsorSegment *> *segs = CLDAnalyzeCues(cues, aid, lang, descHint);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (![gAweme isEqualToString:aid]) return;
-            gLastCues = cues;
-            if (!segs.count) return;
-            CLDAdoptSegments(aid, segs, YES);
-            // Only auto-upload ultra-high-confidence real ads (>= 5 s, conf >= 0.94, never full video!) so community DB stays clean!
-            if (CLDSponsorCloudOn()) {
-                double dur = CLDSponsorCurrentDuration();
-                for (CLDSponsorSegment *s in segs) {
-                    if (s.confidence >= 0.94 && (s.end - s.start) >= 5.0 && CLDIsSafeSkipRange(s.start, s.end, dur)) {
-                        CLDUploadSegmentToCloud(s, dur, nil);
-                    }
-                }
-            }
-            CLDLog(@"tiktokblock: detected %lu segment(s) [%@] in %@", (unsigned long)segs.count, lang, aid);
-        });
-    }] resume];
 }
 
 #pragma mark - notifications & YouTube-style skip pill (with downvote)

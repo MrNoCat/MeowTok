@@ -39,25 +39,41 @@ BOOL CLDSocialNeedsVerify(void) { return gNeedsVerify; }
 static void CLDFetch(NSString *path, void (^done)(NSDictionary *)) {
     NSString *base = CLDSocialBase();
     if (!base) return;
-    // ?t= — past any CDN copy (2.1.1): a list just changed by an admin must come back changed.
-    NSString *url = [NSString stringWithFormat:@"%@%@?t=%lld", base, path, (long long)(NSDate.date.timeIntervalSince1970 / 20)];
-    NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url]
-                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        // 2.1.47: the same bytes as last time are not parsed again (the lists are big and mostly unchanged)
-        static NSMutableDictionary<NSString *, NSData *> *seen;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{ seen = [NSMutableDictionary dictionary]; });
-        if (d && ![path isEqualToString:@"/rec.json"]) {   // rec.json: admin overrides may expire with the same bytes
+    static NSMutableDictionary<NSString *, NSString *> *etags;
+    static NSMutableDictionary<NSString *, NSData *> *seen;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        etags = [NSMutableDictionary dictionary];
+        seen = [NSMutableDictionary dictionary];
+    });
+    NSString *url = [base stringByAppendingString:path];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]
+                                                       cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                   timeoutInterval:15];
+    @synchronized (etags) {
+        NSString *et = etags[path];
+        if (et.length) [req setValue:et forHTTPHeaderField:@"If-None-Match"];
+    }
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
+        NSHTTPURLResponse *http = [r isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)r : nil;
+        if (http.statusCode == 304) return;   // unchanged: 0 bytes transferred
+        if (http.statusCode != 200 || !d.length) return;
+        NSString *newETag = http.allHeaderFields[@"ETag"] ?: http.allHeaderFields[@"etag"];
+        if ([newETag isKindOfClass:NSString.class] && newETag.length) {
+            @synchronized (etags) { etags[path] = newETag; }
+        }
+        if (![path isEqualToString:@"/rec.json"]) {
             @synchronized (seen) {
                 if ([seen[path] isEqualToData:d]) return;
                 seen[path] = d;
             }
         }
-        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        id j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
         if (![j isKindOfClass:NSDictionary.class]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ done(j); });
-    }] resume];
+    }];
+    task.priority = NSURLSessionTaskPriorityLow;
+    [task resume];
 }
 
 // 2.1.1 (owner: «админ-панель: при снятии рекомендации она не снимается, а надпись «рекомендован» не меняется»):
@@ -382,11 +398,11 @@ __attribute__((constructor)) static void CLDSocialStart(void) {
     if (CLDModDisabled()) return;   // 2.1.1 version gate
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDSocialRefresh();
-        // Everyone's frames, badge words, colours: every 1.5 minutes while the app is open.
-        NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:90 repeats:YES block:^(__unused NSTimer *t) {
+        // Refresh social frames & badge metadata every 10 minutes (with ETag 304 caching) to minimize traffic.
+        NSTimer *tick = [NSTimer scheduledTimerWithTimeInterval:600 repeats:YES block:^(__unused NSTimer *t) {
             if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) CLDSocialRefresh();
         }];
-        tick.tolerance = 15;
+        tick.tolerance = 60;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDSocialSyncSelf(); });
         // 2.1.42: what waited for the account to be verified (frame, handle, picked gradient) goes out once it is
         [NSNotificationCenter.defaultCenter addObserverForName:@"CLDVerifyChanged" object:nil queue:NSOperationQueue.mainQueue

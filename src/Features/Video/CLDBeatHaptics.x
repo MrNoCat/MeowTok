@@ -88,8 +88,12 @@ static CLDBeatTrack *CLDAnalyse(NSURL *file) {
     return bt;
 }
 
+static CFTimeInterval gLiveBeatAt;
 static void CLDBeatPrepare(id aweme) {
     if (!CLDBeatOn() || !aweme) return;
+    // Live audio beat detection from TTVideoEngine costs 0 bytes of extra traffic — never download the track file
+    // if live audio is working!
+    if (gLiveBeatAt > 0 && CACurrentMediaTime() - gLiveBeatAt < 60.0) return;
     id music = nil, video = nil;
     @try { music = [aweme valueForKey:@"music"]; video = [aweme valueForKey:@"video"]; } @catch (__unused NSException *e) { return; }
     NSString *url = nil;
@@ -104,25 +108,33 @@ static void CLDBeatPrepare(id aweme) {
     gLastT = -1; gNext = 0;
     if (!url || [gTracks objectForKey:key] || [gLoading containsObject:key]) return;
     if (!gTracks) { gTracks = [NSCache new]; gTracks.countLimit = 12; gLoading = [NSMutableSet set]; }
-    [gLoading addObject:key];
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
-    [req setValue:@"com.ss.iphone.ugc.Ame/TikTok" forHTTPHeaderField:@"User-Agent"];
-    [[NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
-        CLDBeatTrack *bt = nil;
-        long long size = resp.expectedContentLength;
-        if (loc && !err && (size < 0 || size < 8 * 1024 * 1024)) {
-            NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-beat-%lu.m4a", (unsigned long)key.hash]]];
-            [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
-            if ([NSFileManager.defaultManager moveItemAtURL:loc toURL:tmp error:nil]) {
-                @try { bt = CLDAnalyse(tmp); } @catch (__unused NSException *e) {}
+    // Debounce 2.5 s so quick swipes and live-audio playback download ZERO extra bytes.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!CLDBeatOn() || ![gCurrentKey isEqualToString:key]) return;
+        if (gLiveBeatAt > 0 && CACurrentMediaTime() - gLiveBeatAt < 6.0) return;
+        if ([gTracks objectForKey:key] || [gLoading containsObject:key]) return;
+        [gLoading addObject:key];
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+        [req setValue:@"com.ss.iphone.ugc.Ame/TikTok" forHTTPHeaderField:@"User-Agent"];
+        NSURLSessionDownloadTask *t = [NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
+            CLDBeatTrack *bt = nil;
+            long long size = resp.expectedContentLength;
+            if (loc && !err && (size < 0 || size < 4 * 1024 * 1024)) {
+                NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-beat-%lu.m4a", (unsigned long)key.hash]]];
                 [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+                if ([NSFileManager.defaultManager moveItemAtURL:loc toURL:tmp error:nil]) {
+                    @try { bt = CLDAnalyse(tmp); } @catch (__unused NSException *e) {}
+                    [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+                }
             }
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [gLoading removeObject:key];
-            if (bt) { [gTracks setObject:bt forKey:key]; static int n; if (n++ < 4) CLDLog(@"beat: %lu beats found", (unsigned long)bt.times.count); }
-        });
-    }] resume];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [gLoading removeObject:key];
+                if (bt) { [gTracks setObject:bt forKey:key]; static int n; if (n++ < 4) CLDLog(@"beat: %lu beats found", (unsigned long)bt.times.count); }
+            });
+        }];
+        t.priority = NSURLSessionTaskPriorityLow;
+        [t resume];
+    });
 }
 
 static UIImpactFeedbackGenerator *gTapLight, *gTapMed, *gTapHeavy;
@@ -171,7 +183,6 @@ static void CLDBeatTick(double t) {
     gLastT = t;
 }
 
-static CFTimeInterval gLiveBeatAt;
 static void CLDBeatFromSlider(UISlider *s) {
     if (!CLDBeatOn() || gCurrentDuration <= 0 || !s.window) return;
     if (CACurrentMediaTime() - gLiveBeatAt < 4) return;   // the live sound is being felt (2.1.6)

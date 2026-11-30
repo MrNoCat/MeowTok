@@ -71,10 +71,9 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
         _names = [n isKindOfClass:NSDictionary.class] ? [n mutableCopy] : [NSMutableDictionary dictionary];
         _styledUIDs = [NSSet setWithArray:[_db dictionaryForKey:kSharedMap].allKeys ?: @[]];
         [self refreshShared];
-        // Real time: a new grant shows up within ~30 s. Only while the app is in front (the
-        // timer does not fire in the background); unchanged data costs one small GET.
+        // Poll badges every 5 min with ETag conditional GET (304 = 0 bytes body) to save traffic & battery.
         _poll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(_poll, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), 30 * NSEC_PER_SEC, 3 * NSEC_PER_SEC);
+        dispatch_source_set_timer(_poll, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_SEC), 300 * NSEC_PER_SEC, 30 * NSEC_PER_SEC);
         __weak typeof(self) ws = self;
         dispatch_source_set_event_handler(_poll, ^{
             if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [ws refreshShared];
@@ -614,18 +613,23 @@ static NSData *CLDBadgePNG(UIImage *img) {
 }
 
 - (void)refreshShared {
-    // Later, not here: refreshShared also runs inside +shared's own dispatch_once, and the social
-    // lists ask +shared for the server URL — a recursive dispatch_once killed TikTok at launch (0.45).
-    dispatch_async(dispatch_get_main_queue(), ^{ CLDSocialRefresh(); });
     NSString *su = [self serverURL];
     NSURL *url = su.length ? [NSURL URLWithString:su] : nil;
     if (!url) return;
-    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                     timeoutInterval:15];
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+    static NSString *sBadgesETag;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                   timeoutInterval:15];
+    @synchronized (self) {
+        if (sBadgesETag.length) [req setValue:sBadgesETag forHTTPHeaderField:@"If-None-Match"];
+    }
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSHTTPURLResponse *http = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
+        NSInteger code = http.statusCode;
+        if (code == 304) return;   // unchanged: 0 bytes downloaded
         if (data && code == 200) {
+            NSString *etag = http.allHeaderFields[@"ETag"] ?: http.allHeaderFields[@"etag"];
             @synchronized (self) {
+                if ([etag isKindOfClass:NSString.class] && etag.length) sBadgesETag = etag;
                 if ([data isEqualToData:self->_lastFeed]) return;   // nothing new granted
                 self->_lastFeed = data;
             }
@@ -645,7 +649,9 @@ static NSData *CLDBadgePNG(UIImage *img) {
             [self indexNamesFrom:clean];
             CLDLog(@"registry: shared list %lu users", (unsigned long)clean.count);
         });
-    }] resume];
+    }];
+    task.priority = NSURLSessionTaskPriorityLow;
+    [task resume];
 }
 
 - (void)noteViewedUser:(id)user {

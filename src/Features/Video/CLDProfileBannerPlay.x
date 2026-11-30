@@ -206,7 +206,7 @@ static void CLDBannerFetch(NSString *aid, NSString *url, void (^done)(NSString *
             for (void (^cb)(NSString *) in cbs) cb(got);
         });
     }];
-    t.priority = NSURLSessionTaskPriorityHigh;
+    t.priority = NSURLSessionTaskPriorityDefault;
     [t resume];
 }
 
@@ -269,7 +269,7 @@ static void CLDBannerInline(id comp) {
         NSString *u = cached;
         if (!u) @try {
             id video = [aweme valueForKey:@"video"];
-            for (NSString *k in @[@"playURL", @"h264URL", @"playLowBitURL"]) {
+            for (NSString *k in @[@"playLowBitURL", @"h264URL", @"playURL"]) {
                 id m = [video respondsToSelector:NSSelectorFromString(k)] ? [video valueForKey:k] : nil;
                 for (NSString *lk in @[@"originURLList", @"URLList"]) {
                     id l = [m respondsToSelector:NSSelectorFromString(lk)] ? [m valueForKey:lk] : nil;

@@ -819,7 +819,7 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
     void (^doneCopy)(NSArray<NSDictionary *> *) = [completion copy];
     NSURLSessionDownloadTask *task = [NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
         if (err || !loc || atomic_load(&gScanGen) != myGen) return;
-        if (resp.expectedContentLength > 15 * 1024 * 1024) return;
+        if (resp.expectedContentLength > 5 * 1024 * 1024) return;
         NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-prescan-%llu.mp4", myGen]];
         [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
         if (![NSFileManager.defaultManager copyItemAtURL:loc toURL:[NSURL fileURLWithPath:dst] error:nil]) return;
@@ -839,6 +839,7 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
             }
         });
     }];
+    task.priority = NSURLSessionTaskPriorityLow;
     gScanTask = task;
     [task resume];
 }
