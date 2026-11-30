@@ -754,14 +754,15 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
     // Thread-safe snapshot of community-learned audio fingerprints so pre-scan matches BOTH built-in & learned ads!
     typedef struct { char sid[32]; uint32_t *fp; size_t n; double dur; BOOL learned; } CLDScanRef;
     CLDScanRef scanRefs[MAX_TOTAL_REFS];
-    int totalScanRefs = 0;
+    CLDScanRef *scanPtr = scanRefs;
+    __block int totalScanRefs = 0;
     for (int r = 0; r < kRefs && totalScanRefs < MAX_TOTAL_REFS; r++) {
         if (!gRefs[r].fp || gRefs[r].n < FP_K) continue;
-        strlcpy(scanRefs[totalScanRefs].sid, gRefs[r].sid, sizeof scanRefs[totalScanRefs].sid);
-        scanRefs[totalScanRefs].fp = gRefs[r].fp;
-        scanRefs[totalScanRefs].n = gRefs[r].n;
-        scanRefs[totalScanRefs].dur = gRefs[r].dur;
-        scanRefs[totalScanRefs].learned = NO;
+        strlcpy(scanPtr[totalScanRefs].sid, gRefs[r].sid, sizeof scanPtr[totalScanRefs].sid);
+        scanPtr[totalScanRefs].fp = gRefs[r].fp;
+        scanPtr[totalScanRefs].n = gRefs[r].n;
+        scanPtr[totalScanRefs].dur = gRefs[r].dur;
+        scanPtr[totalScanRefs].learned = NO;
         totalScanRefs++;
     }
     if (gQ) {
@@ -771,11 +772,11 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
                 uint32_t *copy = malloc(gLearnedRefs[i].n * sizeof(uint32_t));
                 if (!copy) continue;
                 memcpy(copy, gLearnedRefs[i].fp, gLearnedRefs[i].n * sizeof(uint32_t));
-                strlcpy(scanRefs[totalScanRefs].sid, gLearnedRefs[i].sid, sizeof scanRefs[totalScanRefs].sid);
-                scanRefs[totalScanRefs].fp = copy;
-                scanRefs[totalScanRefs].n = gLearnedRefs[i].n;
-                scanRefs[totalScanRefs].dur = gLearnedRefs[i].dur;
-                scanRefs[totalScanRefs].learned = YES;
+                strlcpy(scanPtr[totalScanRefs].sid, gLearnedRefs[i].sid, sizeof scanPtr[totalScanRefs].sid);
+                scanPtr[totalScanRefs].fp = copy;
+                scanPtr[totalScanRefs].n = gLearnedRefs[i].n;
+                scanPtr[totalScanRefs].dur = gLearnedRefs[i].dur;
+                scanPtr[totalScanRefs].learned = YES;
                 totalScanRefs++;
             }
         });
