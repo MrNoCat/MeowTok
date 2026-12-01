@@ -64,7 +64,12 @@ jobs:
           cp "$HOME/.local/bin/ldid" "$THEOS/bin/ldid" || true
 
       - name: Compile MeowTok.dylib
-        run: bash build/build.sh
+        run: |
+          set -o pipefail
+          if ! bash build/build.sh 2>&1 | tee /tmp/build.log; then
+            grep -E "error:|fatal error:" /tmp/build.log | head -n 10 | sed 's/^/::error::/'
+            exit 1
+          fi
 
       - name: Setup Swift 5.8 + OpenSSL iOS toolchain for MeowPatcher.ipa
         run: bash patcher/scripts/setup-toolchain.sh
