@@ -360,7 +360,6 @@ static CGFloat CLDScreenCornerRadius(void) {
     self.title = self.page ? @"" : @"MeowTok";   // a page has its own big title
     self.navigationController.view.backgroundColor = CLDTheme.shared.bg;   // no white strip under the list
     // 0.84: the user's own server entry changed (nick colour, frame…): the rows that show it redraw.
-    __weak typeof(self) wself = self;
     // 2.1.34 (owner: «в меню мода пропало появление разделов»): opening the menu fetches the user's own server entry, and its
     // first «changed» always rebuilt the page — before the cards' entrance had played, so the new cards just stood there.
     // The entry as it is now is the starting point (only a real change rebuilds), and a rebuild that comes while the

@@ -855,7 +855,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         twinkle.beginTime = CACurrentMediaTime() - (i * 0.43);
         twinkle.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         twinkle.removedOnCompletion = NO;
-        twinkle.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
+        if (@available(iOS 15.0, *)) twinkle.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
         [halo addAnimation:twinkle forKey:@"ny.glow"];
 
         CABasicAnimation *bulbPulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -867,7 +867,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         bulbPulse.beginTime = twinkle.beginTime;
         bulbPulse.timingFunction = twinkle.timingFunction;
         bulbPulse.removedOnCompletion = NO;
-        bulbPulse.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
+        if (@available(iOS 15.0, *)) bulbPulse.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
         [bulb addAnimation:bulbPulse forKey:@"ny.bulb"];
 
         // Delicate hanging golden star charm every 3rd position for extra festive depth
@@ -888,7 +888,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
             spin.beginTime = CACurrentMediaTime() - (i * 0.5);
             spin.timingFunction = twinkle.timingFunction;
             spin.removedOnCompletion = NO;
-            spin.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
+            if (@available(iOS 15.0, *)) spin.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
             [charm addAnimation:spin forKey:@"ny.charm"];
         }
     }

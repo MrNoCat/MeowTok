@@ -2328,6 +2328,7 @@ static NSString *CLDExtractErrorFromJSON(id obj) {
 @property (nonatomic, copy) NSString *fetchPath;
 @property (nonatomic, copy) void (^completion)(NSString *postTarget, NSString *errMsg);
 @property (nonatomic, assign) BOOL done;
+- (void)finishWithTarget:(NSString *)target error:(NSString *)err;
 @end
 
 static CLDYMWebFetcher *gYMWebFetcher = nil;

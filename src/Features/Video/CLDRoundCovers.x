@@ -141,24 +141,6 @@ static void CLDShapeCover(UIView *iv) {
 }
 %end
 
-BOOL CLDModDisabled(void);
-%ctor {
-    if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
-    %init;
-    CLDReadCoverSettings();
-    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *n) {
-        BOOL was = gOn; CGFloat r = gRadius;
-        CLDReadCoverSettings();
-        if (was == gOn && r == gRadius) return;
-        for (UIView *v in gRounded.allObjects) {
-            if (gOn) { v.layer.cornerRadius = gRadius; }
-            else CLDRound(v, NO);
-        }
-        if (!gOn) [gRounded removeAllObjects];
-    }];
-}
-
 // «Скругление стикеров» (stickers.round, owner 0.42): stickers and pictures in comments and
 // chat messages get the covers' corner radius. Image views ≥ 60 pt inside those rows only
 // (avatars there are smaller and already round).
@@ -208,3 +190,21 @@ static BOOL CLDStickersOn(void) { return [CLDSettings.shared boolForKey:@"sticke
     @try { CLDRoundStickersIn((UIView *)self, 6, CLDStickersOn()); } @catch (__unused NSException *e) {}
 }
 %end
+
+BOOL CLDModDisabled(void);
+%ctor {
+    if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
+    %init;
+    CLDReadCoverSettings();
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        BOOL was = gOn; CGFloat r = gRadius;
+        CLDReadCoverSettings();
+        if (was == gOn && r == gRadius) return;
+        for (UIView *v in gRounded.allObjects) {
+            if (gOn) { v.layer.cornerRadius = gRadius; }
+            else CLDRound(v, NO);
+        }
+        if (!gOn) [gRounded removeAllObjects];
+    }];
+}
