@@ -34,6 +34,8 @@ static void CLDCacheClear(void) {
     os_unfair_lock_unlock(&gCacheLock);
 }
 
+static volatile int gPerf = -1;   // -1: not read since the last change
+
 @implementation CLDSettings {
     NSUserDefaults *_db;
 }
@@ -63,7 +65,6 @@ static void CLDCacheClear(void) {
 // what the user chose for them stays stored (the menu shows it, and it is back as soon as the mode is off):
 // motion blur, motion cues, zero gravity, fake lags, Konata, the adaptive interface, the ambient glow, the flowing nicks
 // and their particles, the feed's scroll effects. The glass bar drops its bent rim and the bent lens (CLDM3Hook.x).
-static volatile int gPerf = -1;   // -1: not read since the last change
 static BOOL CLDHeavyBool(NSString *k) {
     static NSSet<NSString *> *keys;
     static dispatch_once_t once;

@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <stdlib.h>
 
 static inline id CLDSafeKV(id o, NSString *k) {
     if (!o || !k.length) return nil;

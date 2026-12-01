@@ -150,7 +150,7 @@ static CGColorRef CLDTintCG(CGColorRef cg) {
         gCGCache[@(key)] = m;
         os_unfair_lock_unlock(&gCacheLock);
     }
-    return (__bridge CGColorRef)CFAutorelease(CGColorRetain(m.CGColor));
+    return (CGColorRef)CFAutorelease(CGColorRetain(m.CGColor));
 }
 
 // MARK: - images
@@ -542,7 +542,7 @@ static CGColorRef CLDTintSurfaceCG(CGColorRef cg) {
                 gWhiteSurface = ws;
                 os_unfair_lock_unlock(&gCacheLock);
             }
-            return (__bridge CGColorRef)CFAutorelease(CGColorRetain(ws.CGColor));
+            return (CGColorRef)CFAutorelease(CGColorRetain(ws.CGColor));
         }
     }
     return CLDTintCG(cg);
