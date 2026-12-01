@@ -18,7 +18,7 @@ static NSDictionary *gMe, *gRec;
 static NSString *CLDSocialBase(void) {
     // The badges server URL straight from settings (as CLDRegistry -serverURL) — never through
     // +[CLDRegistry shared], which may be mid-initialisation when this runs.
-    id o = [CLDSettings.shared objectForKey:@"badges.serverURL"];
+    id o = [CLDSettings.shared objectForKey:@"meow.badges.serverURL"] ?: [CLDSettings.shared objectForKey:@"badges.serverURL"];
     NSString *feed = [o isKindOfClass:NSString.class] && [(NSString *)o length] && ![(NSString *)o containsString:@".workers.dev"]
                    ? o : CLDBadgesFeedURL;   // 0.91: old Cloudflare overrides follow the move
     if (![feed hasPrefix:@"https://"]) return nil;
@@ -323,7 +323,7 @@ void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL
 }
 BOOL CLDSocialRecIsBad(NSDictionary *rec) { return [rec isKindOfClass:NSDictionary.class] && [rec[@"kind"] isEqual:@"bad"]; }
 void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *token = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"] ?: [CLDSettings.shared objectForKey:@"badges.ghToken"];
     if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, @"no token"); return; }
     NSDictionary *body = on ? @{@"reason": reason ?: @"", @"byName": [CLDRegistry.shared currentUsername] ?: @"",
                                 @"by": [CLDRegistry.shared currentUID] ?: @"", @"kind": bad ? @"bad" : @"good"} : nil;
@@ -341,7 +341,7 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 // server takes the admin token instead of the holder's device secret (0.84, owner: «через админ
 // панель полностью менять кастом бейдж людям»).
 void CLDSocialAdminEditCustom(NSString *uid, NSString *cid, NSString *title, NSString *desc, NSData *png, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *token = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"] ?: [CLDSettings.shared objectForKey:@"badges.ghToken"];
     if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
     NSMutableDictionary *c = [NSMutableDictionary dictionary];
     c[@"title"] = title ?: @"";
@@ -352,7 +352,7 @@ void CLDSocialAdminEditCustom(NSString *uid, NSString *cid, NSString *title, NSS
 
 // Admin: forget which device owns a uid (its next write binds the device it comes from).
 void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"badges.ghToken"];
+    NSString *token = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"] ?: [CLDSettings.shared objectForKey:@"badges.ghToken"];
     if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
     CLDSend(@"DELETE", [@"/sec/" stringByAppendingString:uid], nil, token, done);
 }

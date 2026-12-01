@@ -484,6 +484,7 @@ static void CLDTapView(UIView *v) {
     if (!handle.length) handle = [CLDRegistry.shared currentUsername];
     if (!handle.length || !vc) { CLDLog(@"profile buttons: nothing to share (no share control, no handle)"); return; }
     NSURL *url = [NSURL URLWithString:[@"https://www.tiktok.com/@" stringByAppendingString:handle]];
+    if (!url) return;
     UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
     a.popoverPresentationController.sourceView = b;
     [vc presentViewController:a animated:YES completion:nil];

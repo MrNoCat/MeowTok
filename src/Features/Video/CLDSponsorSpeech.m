@@ -71,15 +71,18 @@ static void CLDSpStartRequest(void) {
     gTask = [gRec recognitionTaskWithRequest:req resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
         if (result) {
             NSString *text = CLDSpFold(result.bestTranscription.formattedString ?: @"");
-            for (NSString *p in gPhrases) {
-                NSUInteger c = CLDSpCount(text, p);
-                if (c > gSeen[p].unsignedIntegerValue) {
-                    gSeen[p] = @(c);
-                    static int logged; if (logged++ < 10) CLDLog(@"sponsor phrase: heard «%@»", p);
-                    void (^hit)(NSString *) = gHit;
-                    if (hit) dispatch_async(dispatch_get_main_queue(), ^{ hit(p); });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (gReq != req) return;
+                for (NSString *p in gPhrases) {
+                    NSUInteger c = CLDSpCount(text, p);
+                    if (c > gSeen[p].unsignedIntegerValue) {
+                        gSeen[p] = @(c);
+                        static int logged; if (logged++ < 10) CLDLog(@"sponsor phrase: heard «%@»", p);
+                        void (^hit)(NSString *) = gHit;
+                        if (hit) hit(p);
+                    }
                 }
-            }
+            });
         }
         if (error || result.isFinal) {
             if (error) { static int e; if (e++ < 3) CLDLog(@"sponsor phrase: recogniser stopped (%@)", error.localizedDescription); }

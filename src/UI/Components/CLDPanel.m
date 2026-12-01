@@ -85,10 +85,11 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
 }
 - (void)build:(NSString *)title {
     CLDTheme *t = CLDTheme.shared;
-    BOOL dark = UIScreen.mainScreen.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
-    _cardColor = dark ? [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1] : [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1];
+    BOOL lightCard = t.nothingLight;
+    _cardColor = lightCard ? [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1];
     _tileColor = CLDPMix(_cardColor, t.textPrimary, 0.06);
     _root = [CLDPanelView new];
+    _root.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _dim = [UIView new];
     _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
     [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(close)]];
@@ -326,7 +327,7 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     _root.frame = B;
     _dim.frame = B;
     CGFloat W = B.size.width - 16, inner = W - 32;
-    if (_buttons.superview != _stack && _buttons.arrangedSubviews.count) {
+    if (!_buttons.superview && _buttons.arrangedSubviews.count) {
         UIView *pad = [UIView new];
         _buttons.translatesAutoresizingMaskIntoConstraints = NO;
         [pad addSubview:_buttons];

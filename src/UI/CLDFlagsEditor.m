@@ -31,6 +31,7 @@ static NSDictionary *CLDOverrides(void) {
     self.search.searchResultsUpdater = self;
     self.search.obscuresBackgroundDuringPresentation = NO;
     self.search.searchBar.placeholder = CLDL(@"ключ флага");
+    self.definesPresentationContext = YES;
     self.navigationItem.searchController = self.search;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     // 2.1.7: «＋» adds an override for a key that is not in the list yet (TikTok reads it later).
@@ -69,13 +70,39 @@ static NSDictionary *CLDOverrides(void) {
     [in addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = CLDL(@"ключ"); tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo; }];
     [in addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = CLDL(@"значение"); tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo; }];
     [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *win = in;
     [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *b) {
-        NSString *k = [in.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        NSString *t = [in.textFields[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        UIAlertController *al = win;
+        NSString *k = [al.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *t = [al.textFields[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!k.length || !t.length) return;
         [ws setOverride:CLDParseValue(t) forKey:k];
     }]];
-    [self presentViewController:in animated:YES completion:nil];
+    UIViewController *host = self.search.isActive ? (UIViewController *)self.search : self;
+    [host presentViewController:in animated:YES completion:nil];
+}
+// Strip NSNull recursively so NSUserDefaults never throws NSInvalidArgumentException.
+static id CLDSanitizePlist(id v) {
+    if (!v || v == NSNull.null) return nil;
+    if ([v isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *d = [NSMutableDictionary dictionary];
+        for (id k in (NSDictionary *)v) {
+            if (![k isKindOfClass:NSString.class]) continue;
+            id sv = CLDSanitizePlist(((NSDictionary *)v)[k]);
+            if (sv) d[k] = sv;
+        }
+        return d;
+    }
+    if ([v isKindOfClass:NSArray.class]) {
+        NSMutableArray *a = [NSMutableArray array];
+        for (id x in (NSArray *)v) {
+            id sv = CLDSanitizePlist(x);
+            if (sv) [a addObject:sv];
+        }
+        return a;
+    }
+    if ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSNumber.class] || [v isKindOfClass:NSData.class] || [v isKindOfClass:NSDate.class]) return v;
+    return [v description];
 }
 // A typed value: a number, true / false, JSON (an object or a list), else the text itself.
 static id CLDParseValue(NSString *t) {
@@ -86,7 +113,7 @@ static id CLDParseValue(NSString *t) {
     if ([t.lowercaseString isEqualToString:@"false"]) return @NO;
     if ([t hasPrefix:@"{"] || [t hasPrefix:@"["]) {
         id j = [NSJSONSerialization JSONObjectWithData:[t dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-        if (j) return j;
+        if (j) return CLDSanitizePlist(j);
     }
     return t;
 }
@@ -135,18 +162,21 @@ static NSString *CLDShow(id v) {
         else if (cur && cur != NSNull.null && [NSJSONSerialization isValidJSONObject:cur]) curText = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:cur options:0 error:nil] encoding:NSUTF8StringEncoding];
         [in addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.text = curText; tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo; }];
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+        __weak UIAlertController *win = in;
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *b) {
-            NSString *t = [in.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            NSString *t = [win.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
             if (!t.length) return;
             [ws setOverride:CLDParseValue(t) forKey:k];
         }]];
-        [ws presentViewController:in animated:YES completion:nil];
+        UIViewController *host2 = ws.search.isActive ? (UIViewController *)ws.search : ws;
+        [host2 presentViewController:in animated:YES completion:nil];
     }]];
     if (CLDOverrides()[k])
         [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Как в TikTok") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) { [ws setOverride:nil forKey:k]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
     ac.popoverPresentationController.sourceView = [tv cellForRowAtIndexPath:ip];
-    [self presentViewController:ac animated:YES completion:nil];
+    UIViewController *host = self.search.isActive ? (UIViewController *)self.search : self;
+    [host presentViewController:ac animated:YES completion:nil];
 }
 - (void)resetAll {
     [CLDSettings.shared setObject:nil forKey:@"flags.overrides"];

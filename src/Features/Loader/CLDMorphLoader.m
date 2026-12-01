@@ -133,12 +133,19 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
     spin.duration = kSpin;
     spin.repeatCount = HUGE_VALF;
     spin.removedOnCompletion = NO;
+    _shape.hidden = NO;
     [_shape addAnimation:spin forKey:@"spin"];
 }
 
 - (void)stopAnimating {
     _animating = NO;
     [_shape removeAllAnimations];
+    _shape.hidden = YES;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) [self stopAnimating];
 }
 
 @end

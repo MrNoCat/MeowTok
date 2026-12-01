@@ -24,8 +24,10 @@
 #import "Claudetok.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
+#import "CLDSafeKV.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 
 static BOOL CLDIsAd(id a) {
     @try {
@@ -42,16 +44,19 @@ static BOOL CLDIsAd(id a) {
 static BOOL CLDIsLive(id a) {
     @try {
         if ([a respondsToSelector:@selector(isLive)] && ((BOOL (*)(id, SEL))objc_msgSend)(a, @selector(isLive))) return YES;
-        id t = [a valueForKey:@"awemeType"];
+        id t = CLDSafeKV(a, @"awemeType");
         return [t respondsToSelector:@selector(integerValue)] && [t integerValue] == 101;
     } @catch (__unused NSException *e) { return NO; }
 }
 
 static BOOL CLDIsAI(id a) {
     @try {
-        id info = [a valueForKey:@"aigcInfoModel"];
+        id info = CLDSafeKV(a, @"aigcInfoModel");
         if (!info) return NO;
-        return [[info valueForKey:@"createByAI"] boolValue] || [[info valueForKey:@"aigcLabelType"] integerValue] > 0;
+        id byAI = CLDSafeKV(info, @"createByAI");
+        id lbl = CLDSafeKV(info, @"aigcLabelType");
+        return ([byAI respondsToSelector:@selector(boolValue)] && [byAI boolValue]) ||
+               ([lbl respondsToSelector:@selector(integerValue)] && [lbl integerValue] > 0);
     } @catch (__unused NSException *e) { return NO; }
 }
 
@@ -159,32 +164,28 @@ static BOOL CLDDrop(id a) {
 //   feed.blockedAuthors  @handles (lowercase, no «@»)        feed.hideMixes  videos that belong to a «подборка»
 //   feed.noRepeats       a video shown in the feed before is not served again (last 5000, kept across launches)
 static NSString *CLDAuthorHandle(id a) {
-    id u = nil;
-    @try { u = [a valueForKey:@"author"]; } @catch (__unused NSException *e) {}
+    id u = CLDSafeKV(a, @"author");
     for (NSString *k in @[@"uniqueID", @"customID", @"uniqueId"]) {
-        id v = nil;
-        @try { if ([u respondsToSelector:NSSelectorFromString(k)]) v = [u valueForKey:k]; } @catch (__unused NSException *e) {}
+        id v = CLDSafeKV(u, k);
         if ([v isKindOfClass:NSString.class] && [v length]) return [(NSString *)v lowercaseString];
     }
     return nil;
 }
 static NSString *CLDAwemeID(id a) {
-    id v = nil;
-    @try { v = [a valueForKey:@"awemeId"]; } @catch (__unused NSException *e) {}
-    if (!v) @try { v = [a valueForKey:@"awemeID"]; } @catch (__unused NSException *e) {}
+    id v = CLDSafeKV(a, @"awemeId") ?: CLDSafeKV(a, @"awemeID");
     return [v isKindOfClass:NSString.class] ? v : [v respondsToSelector:@selector(stringValue)] ? [v stringValue] : nil;
 }
 static BOOL CLDInMix(id a) {
     for (NSString *k in @[@"mixInfo", @"playlistInfo"]) {
-        id v = nil;
-        @try { if ([a respondsToSelector:NSSelectorFromString(k)]) v = [a valueForKey:k]; } @catch (__unused NSException *e) {}
+        id v = CLDSafeKV(a, k);
         if (v && v != NSNull.null) return YES;
     }
     return NO;
 }
 
+static os_unfair_lock gSeenLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableOrderedSet<NSString *> *gSeen;
-static void CLDSeenLoad(void) {
+static void CLDSeenLoadLocked(void) {
     if (gSeen) return;
     NSArray *a = [NSUserDefaults.standardUserDefaults arrayForKey:@"cld.feed.seen"];
     gSeen = [NSMutableOrderedSet orderedSetWithArray:[a isKindOfClass:NSArray.class] ? a : @[]];
@@ -193,13 +194,19 @@ void CLDFeedMarkSeen(id aweme) {
     if (![CLDSettings.shared boolForKey:@"feed.noRepeats"]) return;
     NSString *aid = CLDAwemeID(aweme);
     if (!aid.length) return;
-    CLDSeenLoad();
-    if ([gSeen containsObject:aid]) return;
-    [gSeen addObject:aid];
-    if (gSeen.count > 5000) [gSeen removeObjectsInRange:NSMakeRange(0, gSeen.count - 5000)];
+    os_unfair_lock_lock(&gSeenLock);
+    CLDSeenLoadLocked();
+    if (![gSeen containsObject:aid]) {
+        [gSeen addObject:aid];
+        if (gSeen.count > 5000) [gSeen removeObjectsInRange:NSMakeRange(0, gSeen.count - 5000)];
+    }
+    os_unfair_lock_unlock(&gSeenLock);
 }
 static void CLDSeenSave(void) {
-    if (gSeen) [NSUserDefaults.standardUserDefaults setObject:gSeen.array forKey:@"cld.feed.seen"];
+    os_unfair_lock_lock(&gSeenLock);
+    NSArray *snap = gSeen ? [gSeen.array copy] : nil;
+    os_unfair_lock_unlock(&gSeenLock);
+    if (snap) [NSUserDefaults.standardUserDefaults setObject:snap forKey:@"cld.feed.seen"];
 }
 
 static NSArray *CLDFilterFeedOnly(NSArray *list) {
@@ -208,7 +215,13 @@ static NSArray *CLDFilterFeedOnly(NSArray *list) {
     NSSet *blocked = [blockedObj isKindOfClass:NSArray.class] && [blockedObj count] ? [NSSet setWithArray:blockedObj] : nil;
     BOOL mixes = [st boolForKey:@"feed.hideMixes"], seen = [st boolForKey:@"feed.noRepeats"];
     if ((!blocked && !mixes && !seen) || ![list isKindOfClass:NSArray.class] || !list.count) return list;
-    if (seen) CLDSeenLoad();
+    NSSet<NSString *> *seenSnap = nil;
+    if (seen) {
+        os_unfair_lock_lock(&gSeenLock);
+        CLDSeenLoadLocked();
+        seenSnap = gSeen.count ? [gSeen.set copy] : nil;
+        os_unfair_lock_unlock(&gSeenLock);
+    }
     Class awemeCls = objc_getClass("AWEAwemeModel");
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:list.count];
     NSUInteger byAuthor = 0, byMix = 0, bySeen = 0;
@@ -217,8 +230,8 @@ static NSArray *CLDFilterFeedOnly(NSArray *list) {
             NSString *h = blocked ? CLDAuthorHandle(a) : nil;
             if (h && [blocked containsObject:h]) { byAuthor++; continue; }
             if (mixes && CLDInMix(a)) { byMix++; continue; }
-            NSString *aid = seen ? CLDAwemeID(a) : nil;
-            if (aid && [gSeen containsObject:aid]) { bySeen++; continue; }
+            NSString *aid = seenSnap ? CLDAwemeID(a) : nil;
+            if (aid && [seenSnap containsObject:aid]) { bySeen++; continue; }
         }
         [kept addObject:a];
     }
@@ -308,7 +321,9 @@ static NSArray *CLDFilterNotices(NSArray *list) {
 %hook AWEPlayInteractionAuthorElement
 - (void)containerWillDisplay {
     %orig;
-    @try { CLDFeedMarkSeen([[(id)self valueForKey:@"viewModel"] valueForKey:@"model"]); } @catch (__unused NSException *e) {}
+    id vm = CLDSafeKV(self, @"viewModel");
+    id model = CLDSafeKV(vm, @"model");
+    if (model) CLDFeedMarkSeen(model);
 }
 %end
 

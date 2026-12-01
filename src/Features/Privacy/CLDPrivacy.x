@@ -162,31 +162,43 @@ static BOOL CLDCheckWord(NSString *w) {
 static BOOL gMediaHeld = NO;
 static NSHashTable *gHeldEngines;
 static void CLDLockHoldMedia(void) {
-    if (gMediaHeld) return;
-    gMediaHeld = YES;
+    @synchronized(CLDSettings.class) {
+        if (gMediaHeld) return;
+        gMediaHeld = YES;
+    }
     extern id CLDPlayingEngine(void);
     id e = CLDPlayingEngine();
     if (e && [e respondsToSelector:@selector(pause)]) {
-        if (!gHeldEngines) gHeldEngines = [NSHashTable weakObjectsHashTable];
-        [gHeldEngines addObject:e];
+        @synchronized(CLDSettings.class) {
+            if (!gHeldEngines) gHeldEngines = [NSHashTable weakObjectsHashTable];
+            [gHeldEngines addObject:e];
+        }
         ((void (*)(id, SEL))objc_msgSend)(e, @selector(pause));
     }
 }
 static void CLDLockReleaseMedia(void) {
-    if (!gMediaHeld) return;
-    gMediaHeld = NO;
-    for (id e in gHeldEngines.allObjects) if ([e respondsToSelector:@selector(play)]) ((void (*)(id, SEL))objc_msgSend)(e, @selector(play));
-    [gHeldEngines removeAllObjects];
+    NSArray *engines = nil;
+    @synchronized(CLDSettings.class) {
+        if (!gMediaHeld) return;
+        gMediaHeld = NO;
+        engines = gHeldEngines.allObjects;
+        [gHeldEngines removeAllObjects];
+    }
+    for (id e in engines) if ([e respondsToSelector:@selector(play)]) ((void (*)(id, SEL))objc_msgSend)(e, @selector(play));
 }
 
 %group LockEngine
 %hook TTVideoEngine
 - (void)play {
-    if (gMediaHeld) {
-        if (!gHeldEngines) gHeldEngines = [NSHashTable weakObjectsHashTable];
-        [gHeldEngines addObject:self];
-        return;
+    BOOL held = NO;
+    @synchronized(CLDSettings.class) {
+        held = gMediaHeld;
+        if (held) {
+            if (!gHeldEngines) gHeldEngines = [NSHashTable weakObjectsHashTable];
+            [gHeldEngines addObject:self];
+        }
     }
+    if (held) return;
     %orig;
 }
 %end
@@ -500,18 +512,21 @@ static CLDLockWindow *gLock;
     [UIView animateWithDuration:0.25 animations:^{ self.alpha = 0; self.transform = CGAffineTransformMakeScale(1.04, 1.04); } completion:^(__unused BOOL f) {
         self.hidden = YES;
         if (gLock == self) gLock = nil;
-        CLDLockReleaseMedia();
+        if (!self.cancellable) CLDLockReleaseMedia();
         if (done) done();
     }];
 }
 @end
 
-static void CLDShowLockMode(CLDLockMode mode, BOOL cancellable, void (^unlocked)(void), void (^cancelled)(void), void (^created)(NSString *)) {
-    if (gLock) return;
+static BOOL CLDShowLockMode(CLDLockMode mode, BOOL cancellable, void (^unlocked)(void), void (^cancelled)(void), void (^created)(NSString *)) {
+    if (gLock) return NO;
     UIWindowScene *scene = nil;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
         if ([sc isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)sc; if (sc.activationState == UISceneActivationStateForegroundActive) break; }
-    if (!scene) return;
+    if (!scene) {
+        if (!cancellable) CLDLockReleaseMedia();
+        return NO;
+    }
     CLDLockWindow *w = [[CLDLockWindow alloc] initWithWindowScene:scene];
     w.windowLevel = UIWindowLevelAlert + 950;
     w.cancellable = cancellable;
@@ -523,10 +538,11 @@ static void CLDShowLockMode(CLDLockMode mode, BOOL cancellable, void (^unlocked)
     w.hidden = NO;
     [w makeKeyAndVisible];
     gLock = w;
-    if (mode == CLDLockUnlock) CLDLockHoldMedia();
+    if (mode == CLDLockUnlock && !cancellable) CLDLockHoldMedia();
+    return YES;
 }
-static void CLDShowLock(BOOL cancellable, void (^unlocked)(void), void (^cancelled)(void)) {
-    CLDShowLockMode(CLDLockUnlock, cancellable, unlocked, cancelled, nil);
+static BOOL CLDShowLock(BOOL cancellable, void (^unlocked)(void), void (^cancelled)(void)) {
+    return CLDShowLockMode(CLDLockUnlock, cancellable, unlocked, cancelled, nil);
 }
 
 static BOOL CLDAppLockOn(void) { return [CLDSettings.shared boolForKey:@"privacy.lock"] && CLDLockIsSet(); }
@@ -578,7 +594,7 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
         cover.backgroundColor = UIColor.blackColor;
         cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [ws.view addSubview:cover];
-        CLDShowLock(YES, ^{
+        BOOL shown = CLDShowLock(YES, ^{
             [cover removeFromSuperview];
             objc_setAssociatedObject(ws, @selector(viewDidAppear:), @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!gChatsOpened) gChatsOpened = [NSMutableSet set];
@@ -587,6 +603,7 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
             [ws.navigationController popViewControllerAnimated:YES];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [cover removeFromSuperview]; });
         });
+        if (!shown) [cover removeFromSuperview];
         static int n; if (n++ < 3) CLDLog(@"lock: chat with @%@ asked for the password", h);
     } @catch (__unused NSException *e) {}
 }

@@ -133,10 +133,13 @@ static NSIndexSet *CLDDropIndexes(NSArray *ids, NSSet *hidden) {
 }
 
 static void CLDLogOnce(NSString *what) {
-    static NSMutableSet *said;
-    if (!said) said = [NSMutableSet set];
-    if ([said containsObject:what]) return;
-    [said addObject:what];
+    if (!what) return;
+    @synchronized(CLDSettings.class) {
+        static NSMutableSet *said;
+        if (!said) said = [NSMutableSet set];
+        if ([said containsObject:what]) return;
+        [said addObject:what];
+    }
     CLDLog(@"[hideui] %@", what);
 }
 
@@ -451,8 +454,17 @@ static id CLDWithoutTako(id list) {
     %orig;
     @try {
         UIView *me = (UIView *)self;
+        static const void *kCLDTakoHiddenKey = &kCLDTakoHiddenKey;
         BOOL tako = CLDHideTakoOn() && CLDIsTakoChat([(id)self valueForKey:@"chat"]);
-        if (me.hidden != tako) me.hidden = tako;
+        if (tako) {
+            objc_setAssociatedObject(me, kCLDTakoHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!me.hidden) me.hidden = YES;
+            me.userInteractionEnabled = NO;
+        } else if (objc_getAssociatedObject(me, kCLDTakoHiddenKey)) {
+            objc_setAssociatedObject(me, kCLDTakoHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            me.hidden = NO;
+            me.userInteractionEnabled = YES;
+        }
     } @catch (__unused NSException *e) {}
 }
 %end

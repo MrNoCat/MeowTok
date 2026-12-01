@@ -39,6 +39,7 @@ UIImage *CLDLiftSubject(UIImage *img) {
         CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
         CIContext *ctx = [CIContext contextWithOptions:nil];
         CGImageRef cg = [ctx createCGImage:ci fromRect:ci.extent];
+        CVPixelBufferRelease(pb);
         if (!cg) return nil;
         UIImage *out = [UIImage imageWithCGImage:cg];
         CGImageRelease(cg);

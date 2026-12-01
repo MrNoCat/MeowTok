@@ -401,14 +401,15 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
     if (!m) return NO;
     NSMethodSignature *sig = [cls instanceMethodSignatureForSelector:sel];
     const char *arg = (sig && sig.numberOfArguments == 3) ? [sig getArgumentTypeAtIndex:2] : NULL;
-    char t = arg ? arg[0] : '?';
-    while (t && strchr("rnNoORV", t)) t++;
+    while (arg && *arg && strchr("rnNoORV", *arg)) arg++;
+    char t = (arg && *arg) ? *arg : '?';
     if (!t || !strchr("@BqQlLiI", t)) return NO;
     IMP orig = method_getImplementation(m);
+    *origOut = orig;
+    __sync_synchronize();
     if (!class_addMethod(cls, sel, newImp, method_getTypeEncoding(m))) {
         method_setImplementation(m, newImp);
     }
-    *origOut = orig;
     return YES;
 }
 
@@ -3542,7 +3543,9 @@ static NSString *CLDConfiguredText(NSString *raw) {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Ежедневное время отправки"
                                                                 message:[NSString stringWithFormat:@"Часовой пояс: %@\n\n\n\n\n\n\n\n", [CLDStreak.shared formattedTimeZoneInfo]]
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
-    UIDatePicker *picker = [[UIDatePicker alloc] initWithFrame:CGRectMake(0, 50, ac.view.bounds.size.width - 20, 160)];
+    CGFloat pw = MIN(300.0, MAX(240.0, self.view.bounds.size.width - 40.0));
+    UIDatePicker *picker = [[UIDatePicker alloc] initWithFrame:CGRectMake(0, 50, pw, 160)];
+    picker.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     picker.datePickerMode = UIDatePickerModeTime;
     if (@available(iOS 13.4, *)) {
         picker.preferredDatePickerStyle = UIDatePickerStyleWheels;
@@ -3558,6 +3561,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
         [self->_tableView reloadData];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        ac.popoverPresentationController.permittedArrowDirections = 0;
+    }
     [self presentViewController:ac animated:YES completion:nil];
 }
 
@@ -3569,8 +3577,9 @@ static NSString *CLDConfiguredText(NSString *raw) {
         tf.text = CLDStreak.shared.customText;
         tf.placeholder = @"🔥 | Доброе утро!";
     }];
+    __weak UIAlertController *wac = ac;
     [ac addAction:[UIAlertAction actionWithTitle:@"Сохранить" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        CLDStreak.shared.customText = ac.textFields.firstObject.text ?: @"🔥";
+        CLDStreak.shared.customText = wac.textFields.firstObject.text ?: @"🔥";
         [self->_tableView reloadData];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
@@ -3597,6 +3606,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
         [self->_tableView reloadData];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        ac.popoverPresentationController.permittedArrowDirections = 0;
+    }
     [self presentViewController:ac animated:YES completion:nil];
 }
 

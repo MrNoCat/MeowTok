@@ -54,7 +54,10 @@ static void CLDPanelPaint(UIView *bg, CLDPanelMode mode, BOOL light) {
         UIColor *tint = ad ? [ad colorWithAlphaComponent:light ? 0.22 : 0.3] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.28];
         UIVisualEffectView *g = (UIVisualEffectView *)bg;
         if (CLDTheme.hasNativeGlass) g.effect = [CLDTheme glassEffectTint:tint clear:NO interactive:NO];
-        else g.backgroundColor = ad ? [ad colorWithAlphaComponent:light ? 0.3 : 0.38] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.45 : 0.35];
+        else {
+            g.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark];
+            g.backgroundColor = ad ? [ad colorWithAlphaComponent:light ? 0.25 : 0.38] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.35];
+        }
     }
 }
 
@@ -117,13 +120,15 @@ static void CLDGlassPanel(UIViewController *vc) {
         [gPanels removeObject:vc];
         return;
     }
-    UIView *sheet = g ? g.superview : CLDPanelSheet(root);
+    UIView *sheet = (g && g.superview) ? g.superview : CLDPanelSheet(root);
     if (!sheet) return;
     BOOL light = root.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
     if (!g) {
         if (mode == CLDPanelGlass) {
-            g = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:[UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.28]
-                                                                              clear:NO interactive:NO]];
+            UIVisualEffect *eff = CLDTheme.hasNativeGlass
+                ? [CLDTheme glassEffectTint:[UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.28] clear:NO interactive:NO]
+                : [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark];
+            g = [[UIVisualEffectView alloc] initWithEffect:eff];
         } else {
             g = [UIView new];
             g.layer.name = @"cld.commentTint";   // «cld.»: the accent tint leaves its colour alone
@@ -133,8 +138,8 @@ static void CLDGlassPanel(UIViewController *vc) {
         objc_setAssociatedObject(g, kGlassBGKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(root, kGlassBGKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CLDPanelPaint(g, mode, light);
-    } else if (mode == CLDPanelAdaptive) {
-        CLDPanelPaint(g, mode, light);   // the theme may have changed; same colour = no change
+    } else {
+        CLDPanelPaint(g, mode, light);   // the theme or appearance may have changed
     }
     if (g.superview != sheet) [sheet insertSubview:g atIndex:0];
     else if (sheet.subviews.firstObject != g) [sheet sendSubviewToBack:g];
@@ -197,9 +202,12 @@ BOOL CLDModDisabled(void);
                              animations:^{ CLDPanelPaint(g, mode, light); } completion:nil];
         }
     }];
-    // A style change reaches open panels at once.
+    // A style change reaches open panels at once (including panels behind Settings).
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
+        for (UIViewController *vc in gPanels.allObjects) {
+            if (vc.isViewLoaded) [vc.view setNeedsLayout];
+        }
         for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
             if (![sc isKindOfClass:UIWindowScene.class]) continue;
             for (UIWindow *w in ((UIWindowScene *)sc).windows) {

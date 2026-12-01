@@ -63,7 +63,11 @@ void CopyOut(char *dst, size_t cap, const std::string &s) { snprintf(dst, cap, "
 int IsEncrypted(const std::string &path) {
     size_t size = 0;
     uint8_t *base = (uint8_t *)ZFile::MapFile(path.c_str(), 0, 0, &size, true);
-    if (!base || size < sizeof(mach_header_64)) return -1;
+    if (!base) return -1;
+    if (size < sizeof(mach_header_64)) {
+        ZFile::UnmapFile(base, size);
+        return -1;
+    }
     int result = 0;
     std::vector<std::pair<uint8_t *, size_t>> slices;
     uint32_t magic = *(uint32_t *)base;
@@ -74,23 +78,27 @@ int IsEncrypted(const std::string &path) {
             fat_arch *fa = (fat_arch *)(base + sizeof(fat_header) + sizeof(fat_arch) * i);
             uint32_t off = (magic == FAT_MAGIC) ? fa->offset : LE(fa->offset);
             uint32_t len = (magic == FAT_MAGIC) ? fa->size : LE(fa->size);
-            if ((size_t)off + len <= size) slices.push_back({base + off, len});
+            if ((size_t)off <= size && (size_t)len <= size - (size_t)off) slices.push_back({base + off, len});
         }
     } else {
         slices.push_back({base, size});
     }
     for (auto &sl : slices) {
-        mach_header_64 *mh = (mach_header_64 *)sl.first;
-        if (mh->magic != MH_MAGIC_64 && mh->magic != MH_MAGIC) continue;
-        size_t hdr = (mh->magic == MH_MAGIC_64) ? sizeof(mach_header_64) : sizeof(mach_header);
+        if (sl.second < sizeof(mach_header)) continue;
+        uint32_t smagic = *(uint32_t *)sl.first;
+        if (smagic != MH_MAGIC_64 && smagic != MH_MAGIC) continue;
+        size_t hdr = (smagic == MH_MAGIC_64) ? sizeof(mach_header_64) : sizeof(mach_header);
+        if (sl.second < hdr) continue;
+        mach_header *mh = (mach_header *)sl.first;
         uint8_t *p = sl.first + hdr;
         uint8_t *end = sl.first + std::min(sl.second, hdr + (size_t)mh->sizeofcmds);
         for (uint32_t i = 0; i < mh->ncmds && p + sizeof(load_command) <= end; i++) {
             load_command *lc = (load_command *)p;
-            if (lc->cmd == LC_ENCRYPTION_INFO || lc->cmd == LC_ENCRYPTION_INFO_64) {
+            if (lc->cmdsize < sizeof(load_command) || p + lc->cmdsize > end) break;
+            if ((lc->cmd == LC_ENCRYPTION_INFO || lc->cmd == LC_ENCRYPTION_INFO_64) &&
+                p + sizeof(encryption_info_command) <= end) {
                 if (((encryption_info_command *)lc)->cryptid != 0) result = 1;
             }
-            if (lc->cmdsize == 0) break;
             p += lc->cmdsize;
         }
     }
@@ -326,7 +334,9 @@ extern "C" int ct_ipa_info(const char *ipaPath, char *bundleID, int bundleLen, c
     char name[1024];
     unz_file_info64 fi;
     for (int r = unzGoToFirstFile(uf); r == UNZ_OK; r = unzGoToNextFile(uf)) {
-        if (unzGetCurrentFileInfo64(uf, &fi, name, sizeof(name), NULL, 0, NULL, 0) != UNZ_OK) break;
+        name[0] = '\0';
+        if (unzGetCurrentFileInfo64(uf, &fi, name, sizeof(name) - 1, NULL, 0, NULL, 0) != UNZ_OK) break;
+        name[sizeof(name) - 1] = '\0';
         // Exactly Payload/<X>.app/Info.plist (not a framework's or an extension's).
         std::string n = name;
         if (n.compare(0, 8, "Payload/") != 0) continue;

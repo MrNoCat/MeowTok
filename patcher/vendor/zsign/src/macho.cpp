@@ -15,6 +15,7 @@ ZMachO::ZMachO()
 
 ZMachO::~ZMachO()
 {
+	CloseFile();
 	FreeArchOes();
 }
 
@@ -32,8 +33,9 @@ bool ZMachO::InitV(const char* szPath, ...)
 
 bool ZMachO::Free()
 {
+	bool ret = CloseFile();
 	FreeArchOes();
-	return CloseFile();
+	return ret;
 }
 
 bool ZMachO::NewArchO(uint8_t* pBase, uint32_t uLength)

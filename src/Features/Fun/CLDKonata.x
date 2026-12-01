@@ -291,21 +291,23 @@ static BOOL CLDKonataPlayPitched(float vol, float rate) {
                 return NO;
             }
         }
+        pn.volume = vol;
+        gKLive++;
+        [pn scheduleBuffer:buf atTime:nil options:0 completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+         completionHandler:^(__unused AVAudioPlayerNodeCompletionCallbackType t) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @try { [pn stop]; [eng detachNode:pn]; [eng detachNode:vs]; } @catch (__unused NSException *e) {}
+                gKLive = MAX(0, gKLive - 1);
+                if (!gKLive) CLDKonataEngineRest();
+            });
+        }];
+        [pn play];
     } @catch (NSException *e) {
         CLDLog(@"konata: audio engine %@", e.reason);
+        @try { [pn stop]; [eng detachNode:pn]; [eng detachNode:vs]; } @catch (__unused NSException *e2) {}
+        gKLive = MAX(0, gKLive - 1);
         return NO;
     }
-    pn.volume = vol;
-    gKLive++;
-    [pn scheduleBuffer:buf atTime:nil options:0 completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
-     completionHandler:^(__unused AVAudioPlayerNodeCompletionCallbackType t) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            @try { [pn stop]; [eng detachNode:pn]; [eng detachNode:vs]; } @catch (__unused NSException *e) {}
-            gKLive = MAX(0, gKLive - 1);
-            if (!gKLive) CLDKonataEngineRest();
-        });
-    }];
-    [pn play];
     return YES;
 }
 // The tap's sound for a konata `side` points tall: 62 pt (the middle one) is the sound as recorded.
@@ -1150,7 +1152,10 @@ void CLDKonataPickSoundSystem(UIViewController *host, void (^done)(NSString *)) 
     PHAsset *asset = self.photos[ip.item];
     cell.tag = ip.item;
     [PHImageManager.defaultManager requestImageForAsset:asset targetSize:CGSizeMake(180,180) contentMode:PHImageContentModeAspectFill options:nil resultHandler:^(UIImage *img, NSDictionary *info) {
-        if (cell.tag == ip.item && img) iv.image = img;
+        if (!img) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (cell.tag == ip.item) iv.image = img;
+        });
     }];
     return cell;
 }

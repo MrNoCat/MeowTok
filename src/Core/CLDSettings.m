@@ -50,7 +50,7 @@ static void CLDCacheClear(void) {
         _db = [[NSUserDefaults alloc] initWithSuiteName:kSuite] ?: NSUserDefaults.standardUserDefaults;
         gCache = [NSMutableDictionary dictionary];
         [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
-                                                    usingBlock:^(__unused NSNotification *n) { CLDCacheClear(); }];
+                                                    usingBlock:^(__unused NSNotification *n) { gPerf = -1; CLDCacheClear(); }];
         NSUserDefaults *db = _db;
         for (NSString *n in @[@"UIApplicationDidEnterBackgroundNotification", @"UIApplicationWillTerminateNotification", @"UIApplicationWillResignActiveNotification"])
             [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:nil usingBlock:^(__unused NSNotification *x) { [db synchronize]; }];
@@ -78,7 +78,13 @@ static BOOL CLDHeavyInt(NSString *k) { return [k isEqualToString:@"feed.scrollAn
 - (void)notifyChanged {
     gPerf = -1;
     CLDCacheClear();
-    [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:self];
+    if (NSThread.isMainThread) {
+        [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:self];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:self];
+        });
+    }
 }
 
 #pragma mark - Appearance
@@ -159,13 +165,15 @@ static BOOL CLDAlwaysOn(NSString *key) {
 }
 
 - (void)setBool:(BOOL)value forKey:(NSString *)key {
-    id cur = [_db objectForKey:key];
+    if (!key) return;
+    id cur = [_db persistentDomainForName:kSuite][key];
     if ([cur isKindOfClass:NSNumber.class] && [cur boolValue] == value && [cur integerValue] == (value ? 1 : 0)) return;
     [_db setBool:value forKey:key];
     [self notifyChanged];
 }
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key {
-    id cur = [_db objectForKey:key];
+    if (!key) return;
+    id cur = [_db persistentDomainForName:kSuite][key];
     if ([cur isKindOfClass:NSNumber.class] && [cur integerValue] == value) return;
     [_db setInteger:value forKey:key];
     [self notifyChanged];
@@ -178,6 +186,7 @@ static BOOL CLDAlwaysOn(NSString *key) {
     return [self cachedObjectForKey:key];
 }
 - (void)setObject:(id)value forKey:(NSString *)key {
+    if (!key) return;
     if (value) [_db setObject:value forKey:key]; else [_db removeObjectForKey:key];
     [self notifyChanged];
 }
@@ -212,7 +221,8 @@ static BOOL CLDIsSettingKey(NSString *k) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         prefixes = @[@"cld.", @"app.", @"pip.", @"offline.", @"emoji.", @"links.", @"feature.", @"feed.", @"inbox.", @"stickers.", @"avatar.", @"font.", @"accent.", @"comments.", @"typing.", @"region.", @"videoMeta.", @"notices.", @"privacy.", @"flags.", @"sponsor.", @"chat.", @"video.", @"speed.", @"story.", @"vibe.",
-                     @"oled.", @"motionBlur.", @"streak.", @"fun.", @"appIcon.", @"covers.", @"konata.", @"theme.", @"tabbar.", @"menu."];
+                     @"oled.", @"motionBlur.", @"streak.", @"fun.", @"appIcon.", @"covers.", @"konata.", @"theme.", @"tabbar.", @"menu.",
+                     @"design.", @"newYear.", @"autoScroll.", @"like.", @"seekWave.", @"download.", @"profile.", @"perf.", @"topTabs.", @"hide.", @"fx.", @"update.", @"repost.", @"debug."];
         // konata.sound / konata.image name files that live only on this device.
         skip = @[@"streak.journal", @"streak.lastCheck", @"streak.state", @"streak.sent", @"streak.consent", @"streak.known",
                  @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"konata.sound", @"konata.image"];

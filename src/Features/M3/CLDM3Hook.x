@@ -915,6 +915,8 @@ static CGFloat CLDPixel(CGFloat v) { CGFloat s = UIScreen.mainScreen.scale; retu
         if (_selPill.superview != _content || _content.subviews.firstObject != _selPill) [_content insertSubview:_selPill atIndex:0];
         [self didMoveToWindowForWorth];
     } else {
+        [_worthTimer invalidate];
+        _worthTimer = nil;
         [self endDrop];
         for (UIView *v in @[_liveBG ?: NSNull.null, _liveTint ?: NSNull.null, _edge ?: NSNull.null, _rim ?: NSNull.null,
                             _glassBG ?: NSNull.null, _selPill ?: NSNull.null, _barLens ?: NSNull.null])
@@ -1798,7 +1800,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ [self layoutItems]; }
-                     completion:^(__unused BOOL f) { self->_animating = NO; [self setNeedsLayout]; }];
+                     completion:^(BOOL f) { if (f) { self->_animating = NO; [self setNeedsLayout]; } }];
     [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ from.pill.alpha = 0; from.label.alpha = 0; } completion:nil];
     [UIView animateWithDuration:0.2 delay:0.06 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
@@ -2038,8 +2040,11 @@ static BOOL gBubbleMoving;
 static UIView *CLDCapsuleInbox(void) {
     CLDM3TabBar *cap = gCapsule;
     if (!cap.window || cap.hidden || cap.alpha < 0.01) return nil;
-    for (UIView *it in cap.subviews)
-        if ([it isKindOfClass:CLDM3Item.class] && CLDTabRole(CLDTabTitle(((CLDM3Item *)it).source)) == 2) return it;
+    for (UIView *sub in cap.subviews) {
+        if ([sub isKindOfClass:CLDM3Item.class] && CLDTabRole(CLDTabTitle(((CLDM3Item *)sub).source)) == 2) return sub;
+        for (UIView *it in sub.subviews)
+            if ([it isKindOfClass:CLDM3Item.class] && CLDTabRole(CLDTabTitle(((CLDM3Item *)it).source)) == 2) return it;
+    }
     return nil;
 }
 
@@ -2118,7 +2123,7 @@ static void CLDQuietStockCapsule(UIView *bar, UIView *cap) {
         for (UIView *v in level) {
             if (v == cap) continue;
             NSString *n = NSStringFromClass(v.class);
-            if ([n containsString:@"TabBarButton"] || [n containsString:@"PlusButton"]) continue;
+            if ([n hasPrefix:@"CLD"] || [n containsString:@"TabBarButton"] || [n containsString:@"PlusButton"]) continue;
             // The classic bar's own full-width background stays as it always was.
             if ([n containsString:@"TabBarBackgroundView"] || [n containsString:@"TabBarBlurView"]) continue;
             if ([v isKindOfClass:UIVisualEffectView.class]) {
@@ -2240,6 +2245,7 @@ static void CLDStepAside(UIView *bar) {
         UIView *sep = CLDKV(bar, @"separatorLine");
         if ([sep isKindOfClass:UIView.class]) sep.hidden = YES;
         CGRect bb = bar.bounds;
+        if (bb.size.width < 40 || bb.size.height < 16) return;
         // Home-indicator phones: the capsule floats 5 pt below the bar's top, clear of the
         // indicator. Home-button phones (SE: a 49 pt bar, no inset) had it cut off at the
         // screen's bottom edge: there it fits inside the bar, slimmer.

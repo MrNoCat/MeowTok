@@ -320,6 +320,7 @@ NSString *CLDLabelAskedText(UILabel *l) {
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
+    %init;
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
         if (CLDMetaOn()) return;   // turned on: the next update of each video fills it in

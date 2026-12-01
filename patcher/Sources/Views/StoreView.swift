@@ -166,7 +166,7 @@ struct StoreView: View {
                         Text(T("Сертификат")).font(Font2.rounded(15, .bold)).foregroundColor(Palette.text).lineLimit(1)
                         Text(model.identity.map { $0.provision.teamName } ?? T("Не добавлен"))
                             .font(Font2.rounded(12.5, .medium))
-                            .foregroundColor(model.identity != nil ? Palette.success : Palette.muted)
+                            .foregroundColor(model.identity.map { $0.isExpired ? Palette.warning : Palette.success } ?? Palette.muted)
                             .lineLimit(1)
                     }
                 }

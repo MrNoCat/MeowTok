@@ -110,7 +110,21 @@
     [CATransaction setDisableActions:YES];
     _track.frame = self.bounds;
     _track.path = [UIBezierPath bezierPathWithRoundedRect:tr cornerRadius:tr.size.height / 2].CGPath;
-    if (d == CLDDesignMaterial) {
+    if (d == CLDDesignNewYear) {
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        _track.fillColor = (self.on ? [CLDTheme colorFromHex:pal.secondary] : [CLDTheme colorFromHex:pal.surface2]).CGColor;
+        _track.strokeColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:self.on ? 0.85 : 0.35].CGColor;
+        _track.lineWidth = 1.25;
+        _knob.backgroundColor = [CLDTheme colorFromHex:self.on ? pal.frost : pal.textMuted];
+        _knob.layer.borderWidth = self.on ? 1.5 : 0;
+        _knob.layer.borderColor = [CLDTheme colorFromHex:pal.accent].CGColor;
+        _knob.layer.shadowColor = UIColor.blackColor.CGColor;
+        _knob.layer.shadowOpacity = 0.22;
+        _knob.layer.shadowRadius = 4;
+        _knob.layer.shadowOffset = CGSizeMake(0, 2);
+        _knobRim.hidden = YES;
+    } else if (d == CLDDesignMaterial) {
+        _knob.layer.borderWidth = 0;
         [self m3Track];
         [self m3Knob];
         _knob.layer.shadowColor = UIColor.blackColor.CGColor;
@@ -119,6 +133,7 @@
         _knob.layer.shadowOffset = CGSizeMake(0, 2);
         _knobRim.hidden = YES;
     } else if (d == CLDDesignGlass) {
+        _knob.layer.borderWidth = 0;
         _track.fillColor = (self.on ? [t.accentBright colorWithAlphaComponent:0.95] : [UIColor colorWithWhite:1 alpha:0.16]).CGColor;
         _track.strokeColor = [UIColor colorWithWhite:1 alpha:self.on ? 0.25 : 0.22].CGColor;
         _track.lineWidth = 1;
@@ -130,6 +145,7 @@
         _knobRim.hidden = NO;
         _knobRim.colors = @[ (id)[UIColor colorWithWhite:1 alpha:0.9].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor ];
     } else {
+        _knob.layer.borderWidth = 0;
         UIColor *ink = t.textPrimary;
         _track.fillColor = (self.on ? ink : UIColor.clearColor).CGColor;
         _track.strokeColor = (self.on ? ink : [ink colorWithAlphaComponent:0.55]).CGColor;

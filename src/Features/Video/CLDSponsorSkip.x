@@ -391,7 +391,9 @@ static NSString *CLDClassifyCue(NSString *text, NSString *window, NSArray<NSStri
         }
     }
     // 1b. Self-learned community ad phrases (require >= 2 votes OR confirmed by a hard ad CTA in window!)
-    for (NSDictionary *lp in gLearnedPhrases) {
+    NSArray *learnedSnap = nil;
+    @synchronized(CLDSettings.class) { learnedSnap = gLearnedPhrases; }
+    for (NSDictionary *lp in learnedSnap) {
         NSString *ph = lp[@"phrase"];
         NSString *cat = lp[@"category"] ?: @"generic";
         if (![ph isKindOfClass:NSString.class] || ph.length < 5) continue;
@@ -914,8 +916,10 @@ static void CLDApplyLearnedPack(NSDictionary *doc) {
     if (![doc isKindOfClass:NSDictionary.class]) return;
     NSArray *fps = [doc[@"fingerprints"] isKindOfClass:NSArray.class] ? doc[@"fingerprints"] : @[];
     NSArray *phs = [doc[@"phrases"] isKindOfClass:NSArray.class] ? doc[@"phrases"] : @[];
-    gLearnedFPs = fps;
-    gLearnedPhrases = phs;
+    @synchronized(CLDSettings.class) {
+        gLearnedFPs = fps;
+        gLearnedPhrases = phs;
+    }
     CLDSponsorAudioSetLearned(fps);
 }
 

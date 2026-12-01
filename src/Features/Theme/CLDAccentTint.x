@@ -150,7 +150,7 @@ static CGColorRef CLDTintCG(CGColorRef cg) {
         gCGCache[@(key)] = m;
         os_unfair_lock_unlock(&gCacheLock);
     }
-    return m.CGColor;
+    return (__bridge CGColorRef)CFAutorelease(CGColorRetain(m.CGColor));
 }
 
 // MARK: - images
@@ -430,8 +430,8 @@ static void CLDAccentTintRefresh(void) {
     gSat = s < 0.08 ? 0 : MAX(0.5, s);   // a grey accent recolours to grey, not to its hue
     os_unfair_lock_lock(&gCacheLock);
     [gCGCache removeAllObjects];
-    os_unfair_lock_unlock(&gCacheLock);
     gWhiteSurface = nil;
+    os_unfair_lock_unlock(&gCacheLock);
 }
 
 static void CLDAccentTintChanged(void) {
@@ -451,7 +451,7 @@ BOOL CLDModDisabled(void);
     gCGCache = [NSMutableDictionary dictionary];
     CLDAccentTintRefresh();
     CLDInstallColorFactories();
-    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:nil
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) { CLDAccentTintChanged(); }];
     // 0.84: the live accent (adaptive interface / mood) moved — TikTok's colours set from now on
     // take its hue (cheap: caches only; no repaint of the whole UI twice a second).
@@ -531,12 +531,18 @@ static CGColorRef CLDTintSurfaceCG(CGColorRef cg) {
     if (CGColorSpaceGetModel(CGColorGetColorSpace(cg)) == kCGColorSpaceModelRGB && CGColorGetNumberOfComponents(cg) >= 4) {
         const CGFloat *p = CGColorGetComponents(cg);
         if (p[0] > 0.985 && p[1] > 0.985 && p[2] > 0.985 && p[3] > 0.999) {   // opaque white only
-            if (!gWhiteSurface) {
+            os_unfair_lock_lock(&gCacheLock);
+            UIColor *ws = gWhiteSurface;
+            os_unfair_lock_unlock(&gCacheLock);
+            if (!ws) {
                 gInTint = YES;
-                gWhiteSurface = [UIColor colorWithHue:gHue1 saturation:0.14 brightness:1.0 alpha:1];
+                ws = [UIColor colorWithHue:gHue1 saturation:0.14 brightness:1.0 alpha:1];
                 gInTint = NO;
+                os_unfair_lock_lock(&gCacheLock);
+                gWhiteSurface = ws;
+                os_unfair_lock_unlock(&gCacheLock);
             }
-            return gWhiteSurface.CGColor;   // kept alive by the global
+            return (__bridge CGColorRef)CFAutorelease(CGColorRetain(ws.CGColor));
         }
     }
     return CLDTintCG(cg);
@@ -910,7 +916,10 @@ static void CLDBannerFadeToPage(UIView *banner) {
         CGColorSpaceRelease(sp);
         // Already ours: nothing to do (layout runs often).
         BOOL same = YES;
-        for (NSUInteger i = 0; i < out.count && same; i++) same = CGColorEqualToColor((__bridge CGColorRef)cols[i], (__bridge CGColorRef)out[i]);
+        for (NSUInteger i = 0; i < out.count && same; i++) {
+            CFTypeRef raw = (__bridge CFTypeRef)cols[i];
+            same = (CFGetTypeID(raw) == CGColorGetTypeID()) && CGColorEqualToColor((CGColorRef)raw, (__bridge CGColorRef)out[i]);
+        }
         if (same) continue;
         gInTint = YES;
         [CATransaction begin];
@@ -956,7 +965,10 @@ static void CLDBannerFadeToPage(UIView *banner) {
         }
         CGColorSpaceRelease(sp);
         BOOL same = YES;
-        for (NSUInteger i = 0; i < out.count && same; i++) same = CGColorEqualToColor((__bridge CGColorRef)cols[i], (__bridge CGColorRef)out[i]);
+        for (NSUInteger i = 0; i < out.count && same; i++) {
+            CFTypeRef raw = (__bridge CFTypeRef)cols[i];
+            same = (CFGetTypeID(raw) == CGColorGetTypeID()) && CGColorEqualToColor((CGColorRef)raw, (__bridge CGColorRef)out[i]);
+        }
         if (same) continue;
         gInTint = YES;
         [CATransaction begin];

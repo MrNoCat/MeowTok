@@ -101,8 +101,14 @@
     CGFloat W = MIN(self.window.bounds.size.width - 32, 420);
     CGFloat X = (self.window.bounds.size.width - W) / 2.0;
     CGFloat H = 76;
+    CGFloat bottomInset = self.window.safeAreaInsets.bottom;
+    if (bottomInset < 1 && scene) {
+        for (UIWindow *w in scene.windows) {
+            if (w != self.window && w.safeAreaInsets.bottom > bottomInset) bottomInset = w.safeAreaInsets.bottom;
+        }
+    }
     // Above the tab bar (49 pt + the home-indicator inset), not on top of it.
-    CGFloat Y = self.window.bounds.size.height - self.window.safeAreaInsets.bottom - 49 - H - 14;
+    CGFloat Y = self.window.bounds.size.height - bottomInset - 49 - H - 14;
 
     self.card = [[CLDSurfaceView alloc] initWithRadius:20];
     self.card.elevated = YES;
@@ -154,10 +160,10 @@
 }
 
 - (void)finishWithTitle:(NSString *)title subtitle:(NSString *)subtitle {
+    [self setProgress:1.0];
     self.pctLabel.text = @"";
     self.chip.glyph.image = [UIImage systemImageNamed:@"checkmark"];
     self.titleLabel.text = title; self.subLabel.text = subtitle;
-    [self setProgress:1.0];
     [self dismissAfter:1.6];
 }
 

@@ -724,7 +724,7 @@ bool ZArchO::InjectDylib(bool bWeakInject, const char* szDylibFile)
 	uint32_t uDylibFileLength = (uint32_t)strlen(szDylibFile);
 	uint32_t uDylibFilePadding = (8 - uDylibFileLength % 8);
 	uint32_t uDylibCommandSize = sizeof(dylib_command) + uDylibFileLength + uDylibFilePadding;
-	if (m_uLoadCommandsFreeSpace > 0 && m_uLoadCommandsFreeSpace < uDylibCommandSize) { // some bin doesn't have '__text'
+	if (m_uLoadCommandsFreeSpace < uDylibCommandSize) {
 		ZLog::Error(">>> Can't find free space of LoadCommands for LC_LOAD_DYLIB or LC_LOAD_WEAK_DYLIB!\n");
 		return false;
 	}

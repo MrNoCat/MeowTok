@@ -58,7 +58,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
 - (instancetype)initWithFrame:(CGRect)f title:(NSString *)title initial:(UIColor *)initial {
     if ((self = [super initWithFrame:f])) {
         CLDTheme *t = CLDTheme.shared;
-        BOOL dark = self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+        BOOL lightCard = t.nothingLight;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         CGFloat r = 1, g = 0, b = 0, a = 1;
         if (initial) {
@@ -74,7 +74,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cancel)]];
         [self addSubview:_dim];
         _card = [UIView new];
-        _card.backgroundColor = dark ? [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1] : [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1];
+        _card.backgroundColor = lightCard ? [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1];
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
         [self addSubview:_card];

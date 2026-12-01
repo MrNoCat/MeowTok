@@ -420,6 +420,8 @@ BOOL CLDInVideoEditor(UIView *v) {
 
 + (void)load {
     dispatch_async(dispatch_get_main_queue(), ^{
+        extern BOOL CLDModDisabled(void);
+        if (CLDModDisabled()) return;
         NSNotificationCenter *c = NSNotificationCenter.defaultCenter;
         [c addObserver:self selector:@selector(began:) name:UITextFieldTextDidBeginEditingNotification object:nil];
         [c addObserver:self selector:@selector(began:) name:UITextViewTextDidBeginEditingNotification object:nil];

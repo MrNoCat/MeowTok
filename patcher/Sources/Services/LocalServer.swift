@@ -131,7 +131,9 @@ final class LocalServer {
             try? handle.close()
             conn.send(content: nil, contentContext: .finalMessage, isComplete: true,
                       completion: .contentProcessed { _ in conn.cancel() })
-            onEvent?(.finished)
+            if total >= fileSize {
+                onEvent?(.finished)
+            }
             return
         }
         let n = Int(min(remaining, 1 << 20))

@@ -131,6 +131,8 @@ def _first_section_offset(data: bytes, base: int, ncmds: int, sizeofcmds: int) -
         if pos + 8 > end_cmds:
             break
         cmd, cmdsize = struct.unpack_from("<II", data, pos)
+        if cmdsize < 8 or pos + cmdsize > end_cmds:
+            break
         if cmd == LC_SEGMENT_64 and cmdsize >= 72:
             nsects = struct.unpack_from("<I", data, pos + 64)[0]
             sec_pos = pos + 72

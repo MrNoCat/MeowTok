@@ -147,7 +147,7 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
         }
         level = next;
     }
-    if (!bodies.count) return;
+    if (!bodies.count) { [_motion stopDeviceMotionUpdates]; return; }
     _stage = [[UIView alloc] initWithFrame:win.bounds];
     _stage.userInteractionEnabled = NO;
     _stage.layer.zPosition = 9000;

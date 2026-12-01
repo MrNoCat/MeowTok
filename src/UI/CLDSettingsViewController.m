@@ -366,15 +366,7 @@ static CGFloat CLDScreenCornerRadius(void) {
     // The entry as it is now is the starting point (only a real change rebuilds), and a rebuild that comes while the
     // cards are still coming in waits for them (then crossfades).
     objc_setAssociatedObject(self, @selector(viewDidLoad), [CLDSocialMe([CLDRegistry.shared currentUID]) description] ?: @"", OBJC_ASSOCIATION_COPY_NONATOMIC);
-    [NSNotificationCenter.defaultCenter addObserverForName:@"CLDSocialChanged" object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *n) {
-        typeof(self) me = wself;
-        if (!me || !me.view.window) return;
-        NSString *sig = [CLDSocialMe([CLDRegistry.shared currentUID]) description] ?: @"";
-        if ([sig isEqualToString:objc_getAssociatedObject(me, @selector(viewDidLoad)) ?: @""]) return;
-        objc_setAssociatedObject(me, @selector(viewDidLoad), sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        [me rebuildAfterEntrance];
-    }];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldSocialChanged) name:@"CLDSocialChanged" object:nil];
 
     // Presented modally (two-finger tap / no host nav) → give it a Close button.
     if (self.navigationController.viewControllers.firstObject == self) {
@@ -539,10 +531,19 @@ static NSInteger CLDAccentRow(CLDAccent a) {
 - (NSArray<NSString *> *)accentNames {
     return @[CLDL(@"Зелёный"), CLDL(@"Фиолетовый"), CLDL(@"Синий"), CLDL(@"Янтарный"), CLDL(@"Облако"), CLDL(@"Графит"), CLDL(@"Свой цвет…")];
 }
+- (void)cldSocialChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.view.window) return;
+        NSString *sig = [CLDSocialMe([CLDRegistry.shared currentUID]) description] ?: @"";
+        if ([sig isEqualToString:objc_getAssociatedObject(self, @selector(viewDidLoad)) ?: @""]) return;
+        objc_setAssociatedObject(self, @selector(viewDidLoad), sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [self rebuildAfterEntrance];
+    });
+}
 - (NSArray<UIColor *> *)accentSwatches {
     UIColor *custom = [self colorForKey:@"accent.custom"] ?: [CLDTheme colorFromHex:0xFFFFFF];
     return @[[CLDTheme colorFromHex:0xA7E8B0], [CLDTheme colorFromHex:0xD9C2F0], [CLDTheme colorFromHex:0xA9D7F0],
-             [CLDTheme colorFromHex:0xE8CE9A], [CLDTheme colorFromHex:0x6F9FF4], [CLDTheme colorFromHex:0x5E6168], custom];
+             [CLDTheme colorFromHex:0xE8CE9A], [CLDTheme colorFromHex:0xA78BFA], [CLDTheme colorFromHex:0x5E6168], custom];
 }
 - (UIColor *)colorForKey:(NSString *)key {
     if ([key isEqualToString:@"_nickColor"]) {
@@ -772,9 +773,9 @@ void CLDShowScrollAnimPicker(UIViewController *host, NSInteger mode, void (^onPi
             CLDSettingsViewController *s = ws;
             if (!s) return;
             [CLDSheet showConfirmFrom:s title:CLDL(@"Meow Patcher не найден")
-                              message:CLDL(@"Открыть в Telegram пост, где можно скачать патчер?")
-                         confirmTitle:CLDL(@"Открыть в Telegram") cancelTitle:CLDL(@"Отмена") onConfirm:^{
-                [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/MrNoCat/MeowTok/68"] options:@{} completionHandler:nil];
+                              message:CLDL(@"Открыть страницу релизов, где можно скачать патчер?")
+                         confirmTitle:CLDL(@"Открыть") cancelTitle:CLDL(@"Отмена") onConfirm:^{
+                [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/MrNoCat/MeowTok/releases/latest"] options:@{} completionHandler:nil];
             }];
         });
     }];
@@ -2566,6 +2567,8 @@ static const NSInteger kGroupTag = 7707;
     CLDTheme *t = CLDTheme.shared;
     if (t.design == CLDDesignMaterial) return [self m3PageHeader];
     self.navigationItem.hidesBackButton = NO;
+    self.floatBack.hidden = YES;
+    NSString *headerTitle = self.subpage.length ? self.subpage : [self tileNameFor:self.page];
     UIStackView *st = [UIStackView new];
     st.axis = UILayoutConstraintAxisVertical;
     st.alignment = UIStackViewAlignmentCenter;
@@ -2587,13 +2590,13 @@ static const NSInteger kGroupTag = 7707;
     }
     if (t.design == CLDDesignNothing) {
         // Nothing UI: the page name in dot-matrix letters.
-        NSString *name = [[self tileNameFor:self.page] uppercaseString];
+        NSString *name = [headerTitle uppercaseString];
         UIImage *dots = [CLDTheme dotMatrixText:name height:30 color:t.textPrimary];
         if (dots) {
             UIImageView *iv = [[UIImageView alloc] initWithImage:dots];
             iv.contentMode = UIViewContentModeScaleAspectFit;
             iv.isAccessibilityElement = YES;
-            iv.accessibilityLabel = [self tileNameFor:self.page];
+            iv.accessibilityLabel = headerTitle;
             iv.accessibilityTraits = UIAccessibilityTraitHeader;
             CGFloat maxW = UIScreen.mainScreen.bounds.size.width - 48, w = MIN(dots.size.width, maxW);
             [iv.widthAnchor constraintEqualToConstant:w].active = YES;
@@ -2603,7 +2606,7 @@ static const NSInteger kGroupTag = 7707;
         }
     }
     UILabel *title = [UILabel new];
-    title.text = [self tileNameFor:self.page];
+    title.text = headerTitle;
     title.font = [t displayFontOfSize:30 weight:UIFontWeightBold];
     title.textColor = t.textPrimary;
     title.textAlignment = NSTextAlignmentCenter;
@@ -2979,6 +2982,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [CLDSheet showOptionsFrom:ws title:CLDL(@"Язык") options:@[CLDL(@"Как в TikTok"), @"English", @"Русский", @"Українська", @"Беларуская"] swatches:nil
                              selected:at == NSNotFound ? 0 : (NSInteger)at onPick:^(NSInteger i) {
                 [CLDSettings.shared setObject:codes[(NSUInteger)i] forKey:@"app.language"];
+                if (ws.page) ws.page = CLDL(@"Оформление");
                 ws.title = ws.page ? @"" : @"MeowTok";
                 ws.search.placeholder = CLDL(@"Поиск по настройкам");
                 [ws rebuild];
@@ -3452,6 +3456,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                 // dismissal. The «Перезагрузить» row applies it.
                 [CLDSettings.shared setInteger:lroundf(v) forKey:@"font.scalePct"];
                 [CLDSettings.shared setBool:YES forKey:kFlagGlobalFont];
+                [ws rebuild];
             }];
         }],
         [self valueRow:@"face.smiling" title:CLDL(@"Шрифт эмодзи") value:[self emojiName] tap:^{ [ws pickEmojiFont]; }],
@@ -4241,11 +4246,17 @@ static int CLDServeOnce(NSData *body, NSString *type) {
     if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 4) != 0 || getsockname(fd, (struct sockaddr *)&a, &len) != 0) { close(fd); return 0; }
     int port = ntohs(a.sin_port);
     UIApplication *app = UIApplication.sharedApplication;
-    __block UIBackgroundTaskIdentifier task = [app beginBackgroundTaskWithName:@"cld.iconProfile" expirationHandler:^{ close(fd); }];
+    __block volatile int32_t cancelled = 0;
+    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    task = [app beginBackgroundTaskWithName:@"cld.iconProfile" expirationHandler:^{
+        __sync_lock_test_and_set(&cancelled, 1);
+        shutdown(fd, SHUT_RDWR);
+        if (task != UIBackgroundTaskInvalid) { [app endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
+    }];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + 60;
         int served = 0;
-        while (CFAbsoluteTimeGetCurrent() < until && served < 3) {
+        while (!cancelled && CFAbsoluteTimeGetCurrent() < until && served < 3) {
             fd_set set; FD_ZERO(&set); FD_SET(fd, &set);
             struct timeval tv = { 1, 0 };
             if (select(fd + 1, &set, NULL, NULL, &tv) <= 0) continue;
@@ -4262,7 +4273,9 @@ static int CLDServeOnce(NSData *body, NSString *type) {
             served++;
         }
         close(fd);
-        dispatch_async(dispatch_get_main_queue(), ^{ [app endBackgroundTask:task]; task = UIBackgroundTaskInvalid; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (task != UIBackgroundTaskInvalid) { [app endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
+        });
     });
     return port;
 }
@@ -4270,6 +4283,7 @@ static int CLDServeOnce(NSData *body, NSString *type) {
 - (void)shareIconProfileWithImage:(UIImage *)img {
     // Square 180 pt crop from the middle.
     CGFloat side = MIN(img.size.width, img.size.height);
+    if (side < 1) return;
     UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat defaultFormat];
     f.scale = 1;
     UIImage *icon = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(180, 180) format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
@@ -4403,7 +4417,7 @@ void CLDShowStickerPicker(UIViewController *host, void (^done)(void));
     NSMutableSet *hidden = [NSMutableSet setWithArray:[h isKindOfClass:NSArray.class] ? h : @[]];
     NSMutableArray *names = [NSMutableArray array], *states = [NSMutableArray array];
     for (NSString *k in keys) {
-        NSString *n = [k isEqualToString:@"live"] ? @"LIVE" : [k isEqualToString:@"search"] ? CLDL(@"Поиск")
+        NSString *n = !k.length ? @"?" : [k isEqualToString:@"live"] ? @"LIVE" : [k isEqualToString:@"search"] ? CLDL(@"Поиск")
                     : [[k substringToIndex:1].uppercaseString stringByAppendingString:[k substringFromIndex:1]];
         [names addObject:n];
         [states addObject:@(![hidden containsObject:k])];

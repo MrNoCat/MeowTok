@@ -50,7 +50,7 @@ static NSArray<UIView *> *CLDPages(UIScrollView *sv) {
     if ([sv isKindOfClass:UICollectionView.class]) return ((UICollectionView *)sv).visibleCells;
     NSMutableArray *out = [NSMutableArray array];
     CGFloat H = sv.bounds.size.height;
-    for (UIView *v in sv.subviews) if (!v.hidden && fabs(v.frame.size.height - H) < 2 && v.frame.size.width > sv.bounds.size.width * 0.9) [out addObject:v];
+    for (UIView *v in sv.subviews) if (!v.hidden && fabs(v.bounds.size.height - H) < 2 && v.bounds.size.width > sv.bounds.size.width * 0.9) [out addObject:v];
     return out;
 }
 static const void *kFeedKey = &kFeedKey;   // on a scroll view: @YES / @NO once known
@@ -100,7 +100,9 @@ static void CLDScrollApply(UIScrollView *tv) {
     [CATransaction setDisableActions:YES];
     for (UIView *cell in CLDPages(tv)) {
         if (mode == 0 || NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { CLDFlat(cell); continue; }
-        CGFloat p = (cell.frame.origin.y - y) / H;
+        // Use untransformed center/bounds (cell.frame includes layer.transform and would strobe every frame).
+        CGFloat origY = cell.center.y - cell.bounds.size.height * 0.5;
+        CGFloat p = (origY - y) / H;
         if (fabs(p) < 0.003 || fabs(p) >= 1) { CLDFlat(cell); continue; }
         if (mode == 1) {
             // Stack: the page above (p < 0) is the one being covered — held in place, sinking and dimming.

@@ -164,8 +164,8 @@ static void CLDAccRefresh(void) {
     if (![acc isKindOfClass:NSString.class] || !acc.length || ![acc isEqualToString:uid]) return;
     CLDAccProfile(^(NSDictionary *profile) {
         if (!profile) return;
-        CLDAccPost(@"/account/refresh", profile, ^(NSInteger http, __unused NSDictionary *json) {
-            if (http == 404) { [CLDSettings.shared setObject:nil forKey:@"patcher.accountUID"]; CLDLog(@"patcher account: no account on the server, refresh off"); }
+        CLDAccPost(@"/account/refresh", profile, ^(NSInteger http, NSDictionary *json) {
+            if (http == 404 && [json isKindOfClass:NSDictionary.class]) { [CLDSettings.shared setObject:nil forKey:@"patcher.accountUID"]; CLDLog(@"patcher account: no account on the server, refresh off"); }
         });
     });
 }

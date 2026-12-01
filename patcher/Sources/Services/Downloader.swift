@@ -39,6 +39,10 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
                   progress: @escaping (Int64, Int64) -> Void) async throws -> URL {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
+                if Task.isCancelled {
+                    c.resume(throwing: CancellationError())
+                    return
+                }
                 lock.lock()
                 self.continuation = c
                 self.destination = dest
@@ -114,9 +118,13 @@ enum FileChecks {
         defer { try? h.close() }
         var hasher = SHA256()
         while true {
-            let chunk = try h.read(upToCount: 4 << 20) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
+            let done: Bool = try autoreleasepool {
+                let chunk = try h.read(upToCount: 4 << 20) ?? Data()
+                if chunk.isEmpty { return true }
+                hasher.update(data: chunk)
+                return false
+            }
+            if done { break }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }

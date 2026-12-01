@@ -37,14 +37,24 @@ cyan "${ARGS[@]}"
 # Brand assets: loose logo PNGs + launch nib patched to name cld_splash_logo_cloud,
 # alternate icons.
 # Added after cyan; ESign/SideStore re-sign the whole bundle anyway.
-if [ -d "$HERE/launch" ]; then
+if [ -d "$HERE/launch" ] || [ -d "$HERE/icons" ] || [ -f "$HERE/appicon.png" ]; then
   APPDIR=$(unzip -Z1 "$OUT/MeowTok.ipa" | awk -F/ '$2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')
   STAGE=$(mktemp -d)
-  mkdir -p "$STAGE/$APPDIR/Launch Screen I18N.storyboardc"
-  cp "$HERE/launch/"*.png "$STAGE/$APPDIR/"
-  cp "$HERE/launch/"cld_*.ttf "$HERE/launch/"cld_*-OFL.txt "$STAGE/$APPDIR/" 2>/dev/null || true   # 2.1.16: Nunito (SIL OFL 1.1), the default font
-  cp "$HERE/launch/"cld_*.jpg "$STAGE/$APPDIR/" 2>/dev/null || true   # 2.1.20: the owner's «Аварийка» pictures
-  cp "$HERE/launch/"*.nib "$STAGE/$APPDIR/Launch Screen I18N.storyboardc/"
+  mkdir -p "$STAGE/$APPDIR"
+  if [ -d "$HERE/launch" ]; then
+    mkdir -p "$STAGE/$APPDIR/Launch Screen I18N.storyboardc"
+    cp "$HERE/launch/"*.png "$STAGE/$APPDIR/" 2>/dev/null || true
+    cp "$HERE/launch/"cld_*.ttf "$HERE/launch/"cld_*-OFL.txt "$STAGE/$APPDIR/" 2>/dev/null || true   # 2.1.16: Nunito (SIL OFL 1.1), the default font
+    cp "$HERE/launch/"cld_*.jpg "$STAGE/$APPDIR/" 2>/dev/null || true   # 2.1.20: the owner's «Аварийка» pictures
+    cp "$HERE/launch/"*.nib "$STAGE/$APPDIR/Launch Screen I18N.storyboardc/" 2>/dev/null || true
+  fi
+  if [ ! -f "$STAGE/$APPDIR/cld_logo.png" ] && [ -f "$HERE/appicon.png" ]; then
+    python3 - "$HERE/appicon.png" "$STAGE/$APPDIR/cld_logo.png" <<'PY' 2>/dev/null || true
+from PIL import Image
+import sys
+Image.open(sys.argv[1]).convert('RGB').resize((180, 180), Image.LANCZOS).save(sys.argv[2])
+PY
+  fi
   # Alternate app icons (menu → «Иконка приложения»): loose PNGs + CFBundleAlternateIcons,
   # merged into the existing CFBundleIcons so the primary icon stays as cyan set it.
   if [ -d "$HERE/icons" ]; then
@@ -55,7 +65,7 @@ import plistlib, sys, os, re
 src, dst, icons = sys.argv[1:4]
 d = plistlib.load(open(src, 'rb'))
 names = sorted({re.sub(r'@[23]x\.png$', '', f) for f in os.listdir(icons) if f.endswith('.png')})
-alt = {n.replace('cld_icon_', ''): {'CFBundleIconFiles': [n], 'UIPrerenderedIcon': False} for n in names}
+alt = {n.replace('cld_icon_', ''): {'CFBundleIconFiles': [n], 'UIPrerenderedIcon': True} for n in names}
 for key in ('CFBundleIcons', 'CFBundleIcons~ipad'):
     d.setdefault(key, {})['CFBundleAlternateIcons'] = alt
 plistlib.dump(d, open(dst, 'wb'), fmt=plistlib.FMT_BINARY)
@@ -99,7 +109,7 @@ PY
 fi
 # TikTok ships 62 language packs (Languages/*.zip); only English (the base, en.awelocdata)
 # and the ones in KEEP_LANGS are kept. Override: KEEP_LANGS="ru-RU uk-UA" bash repack.sh …
-KEEP_LANGS="${KEEP_LANGS:-ru-RU}"
+KEEP_LANGS="${KEEP_LANGS:-ru-RU uk-UA be-BY}"
 APPDIR=$(unzip -Z1 "$OUT/MeowTok.ipa" | awk -F/ '$2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')
 DROP=$(unzip -Z1 "$OUT/MeowTok.ipa" | grep "^$APPDIR/Languages/[^/]*\.zip$" \
        | grep -v -E "/Languages/($(echo "$KEEP_LANGS en" | tr ' ' '|'))(\.zip|-)" || true)
@@ -136,7 +146,7 @@ while IFS= read -r b; do
   ldid -S"$MINENT" "$b" 2>/dev/null && CHANGED=$((CHANGED+1))
 done < <(find "$APP2" -type f)
 echo "trollstore: signed $CHANGED entitlement-less binaries"
-( cd "$ES" && rm -f "$OUT/MeowTok.ipa" && zip -q -r -X -9 "$OUT/MeowTok.ipa" Payload )
+( cd "$ES" && rm -f "$OUT/MeowTok.ipa" && zip -q -r -y -X -9 "$OUT/MeowTok.ipa" Payload )
 rm -rf "$ES"
 if [ "$TROLL" = "--trollstore" ]; then
   rm -f "$OUT"/MeowTok-TrollStore_*.ipa

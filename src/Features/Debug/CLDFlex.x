@@ -249,13 +249,16 @@ static UIView *CLDFlexDrawnAt(UIView *root, CGPoint pw, int depth, UIView **cont
 - (void)closeTapped { self.card.hidden = YES; self.outline.hidden = YES; }
 - (void)dragged:(UIPanGestureRecognizer *)g {
     CGPoint t = [g translationInView:self];
-    self.dot.center = CGPointMake(self.dot.center.x + t.x, self.dot.center.y + t.y);
+    CGFloat nx = MAX(22, MIN(self.bounds.size.width - 22, self.dot.center.x + t.x));
+    CGFloat ny = MAX(self.safeAreaInsets.top + 22, MIN(self.bounds.size.height - self.safeAreaInsets.bottom - 22, self.dot.center.y + t.y));
+    self.dot.center = CGPointMake(nx, ny);
     [g setTranslation:CGPointZero inView:self];
 }
 - (void)held:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
     UIViewController *top = CLDAppWindow().rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
+    if (!top) return;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Флекс · логи"
                                                                 message:@"Журнал MeowTok (хуки, функции) и запросы NSURLSession (метод, хост, путь)."
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
@@ -266,7 +269,11 @@ static UIView *CLDFlexDrawnAt(UIView *root, CGPoint pw, int depth, UIView **cont
     [ac addAction:[UIAlertAction actionWithTitle:@"Журнал прошлого запуска" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         UIPasteboard.generalPasteboard.string = [NSUserDefaults.standardUserDefaults stringForKey:@"cld.flex.lastLog"] ?: @"(пусто)"; }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
-    ac.popoverPresentationController.sourceView = self.dot;
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = top.view;
+        ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 1, 1);
+        ac.popoverPresentationController.permittedArrowDirections = 0;
+    }
     [top presentViewController:ac animated:YES completion:nil];
 }
 @end
@@ -286,7 +293,12 @@ static void CLDFlexShow(BOOL on) {
     if (!on) { gFlex.hidden = YES; gFlex = nil; return; }
     if (gFlex) return;
     UIWindowScene *scene = nil;
-    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) if ([sc isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)sc; break; }
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if ([sc isKindOfClass:UIWindowScene.class]) {
+            scene = (UIWindowScene *)sc;
+            if (sc.activationState == UISceneActivationStateForegroundActive) break;
+        }
+    }
     if (!scene) return;
     gFlex = [[CLDFlexWindow alloc] initWithWindowScene:scene];
     gFlex.windowLevel = UIWindowLevelAlert + 5;

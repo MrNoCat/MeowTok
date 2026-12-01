@@ -39,7 +39,9 @@ struct PromoteSheet: View {
 
     private var editedByHand: Bool { notes.trimmingCharacters(in: .whitespacesAndNewlines) != (composed["ru"] ?? "") }
 
-    private var cleanVersion: String { version.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanVersion: String {
+        version.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+    }
     private var versionOK: Bool { cleanVersion.range(of: #"^\d+(\.\d+){0,3}$"#, options: .regularExpression) != nil }
 
     var body: some View {
@@ -59,7 +61,7 @@ struct PromoteSheet: View {
                         .font(Font2.rounded(13)).foregroundColor(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    field(T("Версия"), text: $version, placeholder: release.baseVersion, keyboard: .decimalPad)
+                    field(T("Версия"), text: $version, placeholder: release.baseVersion, keyboard: .numbersAndPunctuation)
                     if !cleanVersion.isEmpty && !versionOK {
                         Text(T("Только цифры и точки, например 2.3.0.")).font(Font2.rounded(12)).foregroundColor(Palette.warning)
                     } else if cleanVersion != release.baseVersion && !cleanVersion.isEmpty {

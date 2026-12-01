@@ -68,10 +68,16 @@ static NSString *CLDBannerUA(void) {
 }
 // `u` is the stream's address, or (2.1.40) the path of the banner's file in the mod's cache.
 - (void)playURL:(NSString *)u {
+    if (!u.length) return;
     if ([u isEqualToString:self.url] && self.player) { [self resume]; return; }
-    self.url = u;
     BOOL local = [u hasPrefix:@"/"];
     NSURL *addr = local ? [NSURL fileURLWithPath:u] : [NSURL URLWithString:u];
+    if (!addr) return;
+    [self.player pause];
+    [self.looper disableLooping];
+    self.looper = nil;
+    self.player = nil;
+    self.url = u;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:addr options:local ? nil : @{ @"AVURLAssetHTTPHeaderFieldsKey": @{ @"User-Agent": CLDBannerUA() } }];
     AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
     self.player = [AVQueuePlayer queuePlayerWithItems:@[]];

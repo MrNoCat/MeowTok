@@ -772,7 +772,10 @@ final class PatcherModel: ObservableObject {
         start(.install, r)
     }
 
+    private var runGen: Int = 0
+
     func cancel() {
+        runGen &+= 1
         finishingWatch?.cancel()
         finishingSlow = false
         job?.cancel()
@@ -920,12 +923,14 @@ final class PatcherModel: ObservableObject {
 
     private func run(_ mode: BuildMode, _ release: GHRelease) async {
         guard let asset = release.modPackage else { return fail(T("В релизе нет пакета мода.")) }
+        runGen &+= 1
+        let myGen = runGen
         beginBackgroundWork()
         UIApplication.shared.isIdleTimerDisabled = true
-        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        defer { if myGen == runGen { UIApplication.shared.isIdleTimerDisabled = false } }
 
         let fm = FileManager.default
-        let work = fm.temporaryDirectory.appendingPathComponent("work", isDirectory: true)
+        let work = fm.temporaryDirectory.appendingPathComponent("work-\(UUID().uuidString)", isDirectory: true)
         do {
             // 0. Auto-download TikTok*.ipa from this release (or latest repo release), else use local TikTok.ipa from Files.
             if let a = resolvedTikTokAsset(for: release) {
@@ -1029,17 +1034,21 @@ final class PatcherModel: ObservableObject {
             try await installOverItms(output, release: release, version: report.inputVersion)
         } catch is CancellationError {
             Self.discardInBackground(work)
-            try? fm.removeItem(at: Self.tiktokDownloadURL)
-            BuildLog.add("cancelled")
-            phase = .idle
-            endBackgroundWork()
+            if myGen == runGen {
+                try? fm.removeItem(at: Self.tiktokDownloadURL)
+                BuildLog.add("cancelled")
+                phase = .idle
+                endBackgroundWork()
+            }
         } catch {
             Self.discardInBackground(work)
-            BuildLog.add("failed: \(error.localizedDescription)")
-            try? fm.removeItem(at: Self.tiktokDownloadURL)
-            stopServer()
-            fail(error.localizedDescription)
-            endBackgroundWork()
+            if myGen == runGen {
+                BuildLog.add("failed: \(error.localizedDescription)")
+                try? fm.removeItem(at: Self.tiktokDownloadURL)
+                stopServer()
+                fail(error.localizedDescription)
+                endBackgroundWork()
+            }
         }
     }
 

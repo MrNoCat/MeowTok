@@ -546,6 +546,10 @@ static NSString *cld_countryCode(id self, SEL _cmd) {
     if (CLDRegionActive()) return gCC;
     return gOrigCC ? ((NSString *(*)(id, SEL))gOrigCC)(self, _cmd) : nil;
 }
+static NSString *cld_regionCode(id self, SEL _cmd) {
+    if (CLDRegionActive()) return gCC;
+    return gOrigRegionCode ? ((NSString *(*)(id, SEL))gOrigRegionCode)(self, _cmd) : nil;
+}
 static NSString *cld_localeIdentifier(id self, SEL _cmd) {
     if (CLDRegionActive()) return [NSString stringWithFormat:@"en_%@", gCC];
     return gOrigLocaleID ? ((NSString *(*)(id, SEL))gOrigLocaleID)(self, _cmd) : nil;
@@ -564,7 +568,7 @@ static void CLDInstallTZLocaleHooks(void) {
     if ([loc instancesRespondToSelector:NSSelectorFromString(@"countryCode")])
         CLDSwizzle(loc, NSSelectorFromString(@"countryCode"), (IMP)cld_countryCode, &gOrigCC);
     if ([loc instancesRespondToSelector:NSSelectorFromString(@"regionCode")])
-        CLDSwizzle(loc, NSSelectorFromString(@"regionCode"), (IMP)cld_countryCode, &gOrigRegionCode);
+        CLDSwizzle(loc, NSSelectorFromString(@"regionCode"), (IMP)cld_regionCode, &gOrigRegionCode);
     if ([loc instancesRespondToSelector:NSSelectorFromString(@"localeIdentifier")])
         CLDSwizzle(loc, NSSelectorFromString(@"localeIdentifier"), (IMP)cld_localeIdentifier, &gOrigLocaleID);
     CLDLog(@"region: NSTimeZone/NSLocale установлены (побочка: времена в зоне выбранной страны)");
@@ -660,8 +664,10 @@ static NSString *cld_passportRegion(id self, SEL _cmd) {
 NSString *CLDRegionRealAwemeRegion(id aweme) {
     if (!aweme) return nil;
     @try {
-        if (gOrigAwemeRegion) return ((NSString *(*)(id, SEL))gOrigAwemeRegion)(aweme, NSSelectorFromString(@"region"));
-        return [aweme valueForKey:@"region"];
+        Class awemeCls = NSClassFromString(@"AWEAwemeModel");
+        if (gOrigAwemeRegion && awemeCls && [aweme isKindOfClass:awemeCls])
+            return ((NSString *(*)(id, SEL))gOrigAwemeRegion)(aweme, NSSelectorFromString(@"region"));
+        return [aweme respondsToSelector:@selector(valueForKey:)] ? [aweme valueForKey:@"region"] : nil;
     } @catch (__unused NSException *e) { return nil; }
 }
 static void CLDInstallModelRegionHooks(void) {

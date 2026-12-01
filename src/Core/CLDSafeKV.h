@@ -27,13 +27,23 @@ static inline id CLDSafeKV(id o, NSString *k) {
             switch (*p) {   // numbers: KVC boxes them through the getter itself
                 case 'c': case 'C': case 's': case 'S': case 'i': case 'I': case 'l': case 'L':
                 case 'q': case 'Q': case 'f': case 'd': case 'B':
-                    return [o valueForKey:k];
+                    return [o respondsToSelector:@selector(valueForKey:)] ? [o valueForKey:k] : nil;
                 default:
                     return nil;   // structs, pointers, unknown Swift types
             }
         }
         if (class_isMetaClass(cls)) return nil;
-        // No getter: only an object-typed ivar, «_key» or «key».
+        // Skip Swift classes and weak properties/ivars: object_getIvar cannot safely load __weak storage under ARC.
+        const char *cname = class_getName(cls);
+        if (!cname || strstr(cname, "_Tt") || strchr(cname, '.')) return nil;
+        objc_property_t prop = class_getProperty(cls, k.UTF8String);
+        if (prop) {
+            char *weakAttr = property_copyAttributeValue(prop, "W");
+            if (weakAttr) { free(weakAttr); return nil; }
+        }
+        NSString *low = k.lowercaseString;
+        if ([low containsString:@"delegate"] || [low containsString:@"weak"] || [low isEqualToString:@"parent"] || [low isEqualToString:@"owner"]) return nil;
+        // No getter: only a strong object-typed Obj-C ivar, «_key» or «key».
         for (NSString *name in @[[@"_" stringByAppendingString:k], k]) {
             Ivar iv = class_getInstanceVariable(cls, name.UTF8String);
             if (!iv) continue;
@@ -60,7 +70,10 @@ static inline NSURL *CLDImageURLOf(id iv) {
     if (t[0] != '@') return nil;
     void *raw = ((void *(*)(id, SEL))objc_msgSend)(iv, sel);
     if (!raw) return nil;
-    if ((intptr_t)raw >= 0 && malloc_zone_from_ptr(raw) == NULL) return nil;   // not tagged and not on the heap
+    if ((intptr_t)raw >= 0) {
+        if (((uintptr_t)raw & 7) != 0) return nil;
+        if (malloc_zone_from_ptr(raw) == NULL) return nil;
+    }
     id o = (__bridge id)raw;
     return [o isKindOfClass:NSURL.class] ? (NSURL *)o : nil;
 }

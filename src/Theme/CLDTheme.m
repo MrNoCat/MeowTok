@@ -160,6 +160,11 @@ static BOOL CLDAppearanceLight(void) {
 - (UIColor *)controlOnFg {
     if (CLDDesignNow() == CLDDesignNothing) return self.bg;
     if (CLDDesignNow() == CLDDesignGlass) return UIColor.whiteColor;
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if ([self.accentBright getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum < 0.28) return UIColor.whiteColor;
+    }
     return self.bg;
 }
 

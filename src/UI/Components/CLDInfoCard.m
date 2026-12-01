@@ -27,7 +27,7 @@ static UIColor *CLDOnAccent(UIColor *a) {
 - (instancetype)initWithFrame:(CGRect)f icon:(UIImage *)icon tint:(UIColor *)tint title:(NSString *)title body:(NSString *)body details:(NSArray<NSString *> *)details {
     if ((self = [super initWithFrame:f])) {
         CLDTheme *t = CLDTheme.shared;
-        BOOL dark = self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+        BOOL lightCard = t.nothingLight;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _dim = [[UIView alloc] initWithFrame:self.bounds];
         _dim.autoresizingMask = self.autoresizingMask;
@@ -35,7 +35,7 @@ static UIColor *CLDOnAccent(UIColor *a) {
         [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismiss)]];
         [self addSubview:_dim];
         _card = [UIView new];
-        _card.backgroundColor = dark ? [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1] : [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1];
+        _card.backgroundColor = lightCard ? [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1];
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
         [self addSubview:_card];

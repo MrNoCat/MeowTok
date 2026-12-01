@@ -81,7 +81,13 @@ typedef NS_ENUM(int, CLDStickerKind) { CLDStickerUnknown, CLDStickerVideo, CLDSt
 static CLDStickerKind CLDSniff(NSData *d) {
     if (d.length < 12) return CLDStickerUnknown;
     const uint8_t *b = d.bytes;
-    if (!memcmp(b + 4, "ftyp", 4)) return CLDStickerVideo;
+    if (!memcmp(b + 4, "ftyp", 4)) {
+        if (!memcmp(b + 8, "heic", 4) || !memcmp(b + 8, "heix", 4) || !memcmp(b + 8, "mif1", 4) ||
+            !memcmp(b + 8, "msf1", 4) || !memcmp(b + 8, "avif", 4) || !memcmp(b + 8, "avis", 4)) {
+            return CLDStickerImage;
+        }
+        return CLDStickerVideo;
+    }
     if (!memcmp(b, "GIF8", 4)) return CLDStickerGIF;
     return CLDStickerImage;   // WebP, PNG/APNG, JPEG, HEIF — CGImageSource reads them
 }
@@ -161,7 +167,11 @@ static void CLDFramesToMP4(NSArray<UIImage *> *frames, NSArray<NSNumber *> *dela
     int loops = one > 0 ? MAX(1, MIN(10, (int)ceil(3.0 / one))) : 1;
     for (int l = 0; l < loops; l++) {
         for (NSUInteger i = 0; i < useFrames.count; i++) {
-            while (!in.readyForMoreMediaData) usleep(2000);
+            while (!in.readyForMoreMediaData) {
+                if (w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
+                usleep(2000);
+            }
+            if (w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
             CVPixelBufferRef pb = CLDPixelBuffer(useFrames[i], size);
             if (pb) { [ad appendPixelBuffer:pb withPresentationTime:CMTimeMakeWithSeconds(t, 600)]; CVPixelBufferRelease(pb); }
             t += i < useDelays.count ? [useDelays[i] doubleValue] : 0.1;

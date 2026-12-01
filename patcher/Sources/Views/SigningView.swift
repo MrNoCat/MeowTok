@@ -23,6 +23,12 @@ struct SigningView: View {
             .padding(.bottom, 40)
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.identity)
         }
+        .onAppear {
+            if model.pendingP12 != nil || model.pendingProvision != nil {
+                error = nil
+                replacing = model.identity != nil
+            }
+        }
         .onChange(of: model.pendingP12) { f in if f != nil { error = nil; replacing = model.identity != nil } }
         .onChange(of: model.pendingProvision) { f in if f != nil { error = nil; replacing = model.identity != nil } }
         .confirmationDialog(T("Удалить сертификат с этого iPhone?"), isPresented: $confirmDelete, titleVisibility: .visible) {

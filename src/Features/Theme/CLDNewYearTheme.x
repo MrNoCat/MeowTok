@@ -835,6 +835,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         bulb.shadowOpacity = 0.85;
         bulb.shadowRadius = _compact ? 4.5 : 7.0;
         bulb.shadowOffset = CGSizeZero;
+        bulb.shadowPath = [UIBezierPath bezierPathWithRoundedRect:bulb.bounds cornerRadius:bw * 0.5].CGPath;
         [self.layer addSublayer:bulb];
 
         // Crisp specular highlight inside glass bulb
@@ -844,7 +845,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         spec.backgroundColor = [UIColor colorWithWhite:1 alpha:0.78].CGColor;
         [bulb addSublayer:spec];
 
-        // Gentle asynchronous twinkle on GPU (zero CPU usage!)
+        // Gentle asynchronous twinkle on GPU (capped to 24-30fps to save battery on 120Hz ProMotion)
         CABasicAnimation *twinkle = [CABasicAnimation animationWithKeyPath:@"opacity"];
         twinkle.fromValue = @(0.38);
         twinkle.toValue = @(1.0);
@@ -854,6 +855,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         twinkle.beginTime = CACurrentMediaTime() - (i * 0.43);
         twinkle.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         twinkle.removedOnCompletion = NO;
+        twinkle.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
         [halo addAnimation:twinkle forKey:@"ny.glow"];
 
         CABasicAnimation *bulbPulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -865,6 +867,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
         bulbPulse.beginTime = twinkle.beginTime;
         bulbPulse.timingFunction = twinkle.timingFunction;
         bulbPulse.removedOnCompletion = NO;
+        bulbPulse.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
         [bulb addAnimation:bulbPulse forKey:@"ny.bulb"];
 
         // Delicate hanging golden star charm every 3rd position for extra festive depth
@@ -885,6 +888,7 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
             spin.beginTime = CACurrentMediaTime() - (i * 0.5);
             spin.timingFunction = twinkle.timingFunction;
             spin.removedOnCompletion = NO;
+            spin.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
             [charm addAnimation:spin forKey:@"ny.charm"];
         }
     }
@@ -1276,9 +1280,13 @@ UIView *CLDNewYearMakeLivePreviewView(void) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     if (!CGSizeEqualToSize(_lastSize, self.view.bounds.size)) {
-        _lastSize = self.view.bounds.size;
         [self syncDecorations];
     }
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    [self syncDecorations];
 }
 
 - (void)pauseSnow:(BOOL)paused {
@@ -1293,15 +1301,16 @@ UIView *CLDNewYearMakeLivePreviewView(void) {
     BOOL garOn = CLDNewYearGarlandEnabled();
     NSInteger dens = CLDNewYearSnowDensity();
     NSInteger pal = CLDNewYearPaletteIndex();
+    CGFloat topInset = self.view.safeAreaInsets.top;
+    CGFloat wantGarY = topInset >= 44.0 ? (topInset - 14.0) : MAX(0, topInset - 4.0);
+    BOOL garMoved = _garland && fabs(_garland.frame.origin.y - wantGarY) > 1.0;
 
     if (!garOn) {
         [_garland removeFromSuperview];
         _garland = nil;
-    } else if (!_garland || _lastPalette != pal || !CGSizeEqualToSize(_lastSize, b.size)) {
+    } else if (!_garland || _lastPalette != pal || !CGSizeEqualToSize(_lastSize, b.size) || garMoved) {
         [_garland removeFromSuperview];
-        CGFloat topInset = self.view.safeAreaInsets.top;
-        CGFloat y = topInset >= 44.0 ? (topInset - 14.0) : MAX(0, topInset - 4.0);
-        _garland = CLDNewYearMakeGarlandView(CGRectMake(0, y, b.size.width, 38), 13, NO);
+        _garland = CLDNewYearMakeGarlandView(CGRectMake(0, wantGarY, b.size.width, 38), 13, NO);
         [self.view addSubview:_garland];
     }
 

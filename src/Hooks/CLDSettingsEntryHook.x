@@ -297,7 +297,10 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
         }
         [q addObjectsFromArray:v.subviews];
     }
-    _card.backgroundColor = content.backgroundColor ?: UIColor.secondarySystemBackgroundColor;
+    CGFloat bgA = 0;
+    BOOL hasBg = content.backgroundColor && [content.backgroundColor getRed:NULL green:NULL blue:NULL alpha:&bgA] && bgA > 0.05;
+    if (!hasBg && content.backgroundColor) hasBg = [content.backgroundColor getWhite:NULL alpha:&bgA] && bgA > 0.05;
+    _card.backgroundColor = hasBg ? content.backgroundColor : UIColor.secondarySystemBackgroundColor;
     CGFloat r = content.layer.cornerRadius;
     _card.layer.cornerRadius = r > 1 ? r : 12;
     if (label) { _title.font = label.font; _title.textColor = label.textColor; }
@@ -382,6 +385,7 @@ static void CLDAttachSettingsRow(UIViewController *vc) {
                 CLDLog(@"settings row: no clear room above (0,0), falling back to top inset");
                 __weak UIViewController *wvc = vc;
                 dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
+                return;
             } else {
                 if (sample) [row copyLookFrom:sample];
                 row.frame = CGRectMake(0, top, cv.bounds.size.width, kCLDRowH);

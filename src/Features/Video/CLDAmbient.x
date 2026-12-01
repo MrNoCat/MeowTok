@@ -373,6 +373,7 @@ static void CLDAmbientTick(void) {
     if (vs.width < 8 || vs.height < 8) { CLDAmbientOff(host); return; }
 
     CGRect pb = pv.bounds;
+    if (pb.size.width < 8 || pb.size.height < 8) { CLDAmbientOff(host); return; }
     CGFloat k = MIN(pb.size.width / vs.width, pb.size.height / vs.height);
     CGRect fit = CGRectMake((pb.size.width - vs.width * k) / 2, (pb.size.height - vs.height * k) / 2, vs.width * k, vs.height * k);
     CGRect band = [pv convertRect:fit toView:host];

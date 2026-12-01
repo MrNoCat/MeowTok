@@ -82,14 +82,13 @@ static BOOL CLDInterceptShare(id ch, id completion) {
     AWEAwemeModel *aweme = CLDSharedAweme(ch);
     if (!aweme) { CLDLog(@"download: no aweme in %@ context, TikTok handles it", NSStringFromClass([ch class])); return NO; }
     CLDLog(@"download: %@ → our sheet (%lu photos)", NSStringFromClass([ch class]), (unsigned long)[CLDDownloader photoURLsForAweme:aweme].count);
-    __weak id weakCh = ch;
+    id strongCh = ch;
     id copied = [completion copy];
     void (^orig)(void) = ^{
         // TikTok's own path; its options are untouched (may add a watermark).
-        id c = weakCh;
-        if (!c) return;
-        objc_setAssociatedObject(c, kCLDPassThroughKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        ((void (*)(id, SEL, id))objc_msgSend)(c, @selector(shareWithCompletion:), copied);
+        if (!strongCh) return;
+        objc_setAssociatedObject(strongCh, kCLDPassThroughKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ((void (*)(id, SEL, id))objc_msgSend)(strongCh, @selector(shareWithCompletion:), copied);
     };
     id panel = nil;
     @try { panel = CLDSafeKV(ch, @"shareView"); } @catch (__unused NSException *e) {}
@@ -466,8 +465,7 @@ static void CLDPhotoHUDEnd(BOOL ok) {
 
 %hook AWEMediaDownloadLoadingView
 - (void)show {
-    id cfg = nil;
-    @try { cfg = [(id)self valueForKey:@"config"]; } @catch (__unused NSException *e) {}
+    id cfg = CLDSafeKV(self, @"config");
     if (CLD_DOWNLOADS_ON && CLDIsCommentImageConfig(cfg)) return;   // our HUD instead
     %orig;
 }
@@ -479,10 +477,14 @@ static void CLDPhotoHUDEnd(BOOL ok) {
     if (!CLD_DOWNLOADS_ON || !CLDIsCommentImageConfig(config)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         [gPhotoTick invalidate];
+        gPhotoTick = nil;
+        if (gPhotoHUD) { [gPhotoHUD dismiss]; gPhotoHUD = nil; }
         gPhotoHUD = [CLDDownloadHUD showInKeyWindow];
         [gPhotoHUD setTitle:CLDL(@"Сохраняю фото") subtitle:CLDL(@"из комментария")];
         __block double p = 0.05;
+        __block int ticks = 0;
         gPhotoTick = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(__unused NSTimer *t) {
+            if (++ticks > 250) { CLDPhotoHUDEnd(NO); return; }
             p += (0.9 - p) * 0.08;
             [gPhotoHUD setProgress:p];
         }];
@@ -648,7 +650,7 @@ static void CLDSaveSticker(UIView *panel) {
         if (ok) { [hud finishWithTitle:CLDL(@"Стикер сохранён") subtitle:CLDL(@"в галерее")]; return; }
         // Not a moving sticker after all (or its file did not open): the picture, as before.
         CLDLog(@"sticker panel: the animated sticker did not save, saving its picture");
-        [hud failWithTitle:CLDL(@"Сохраняю картинку стикера")];
+        [hud dismiss];
         still();
     };
     if (frames) CLDStickerSaveFrames(frames, delays, YES, done);
@@ -673,7 +675,7 @@ static void CLDSaveStickerImage(UIView *panel) {
         } completionHandler:^(BOOL ok, NSError *err) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ok) [hud finishWithTitle:CLDL(@"Стикер сохранён") subtitle:CLDL(@"в галерее")];
-                else { CLDLog(@"sticker save failed: %@", err); [hud failWithTitle:@"Не удалось сохранить стикер"]; }
+                else { CLDLog(@"sticker save failed: %@", err); [hud failWithTitle:CLDL(@"Не удалось сохранить стикер")]; }
             });
         }];
     };
@@ -702,7 +704,7 @@ static void CLDAddStickerButton(UIView *panel) {
     // Top centre: the panel's report flag sits top-left (the pill used to cover it), × top-right.
     [NSLayoutConstraint activateConstraints:@[
         [b.centerXAnchor constraintEqualToAnchor:panel.centerXAnchor],
-        [b.topAnchor constraintEqualToAnchor:panel.topAnchor constant:14],
+        [b.topAnchor constraintEqualToAnchor:panel.safeAreaLayoutGuide.topAnchor constant:14],
     ]];
     objc_setAssociatedObject(panel, kStickerBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CLDLog(@"sticker panel: «Скачать» added to %@", CLDPanelName(panel));

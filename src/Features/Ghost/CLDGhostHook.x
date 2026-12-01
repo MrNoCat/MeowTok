@@ -56,10 +56,13 @@ id CLDGhostReadOperator(void) { return gReadOperator; }
 static BOOL CLDKeepDeleted(void) { return [CLDSettings.shared boolForKey:@"feature.keepDeleted"]; }
 
 static void CLDGhostNote(NSString *what) {
-    static NSMutableSet *seen;
-    if (!seen) seen = [NSMutableSet set];
-    if ([seen containsObject:what]) return;   // once per kind per launch
-    [seen addObject:what];
+    if (!what) return;
+    @synchronized(CLDSettings.class) {
+        static NSMutableSet *seen;
+        if (!seen) seen = [NSMutableSet set];
+        if ([seen containsObject:what]) return;   // once per kind per launch
+        [seen addObject:what];
+    }
     CLDLog(@"ghost: %@ not sent", what);
 }
 

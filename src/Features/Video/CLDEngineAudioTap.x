@@ -21,6 +21,11 @@ static inline BOOL CLDShouldTapAudio(void) {
 
 %hook TTVideoEngine
 - (void)setAudioProcessor:(void *)wrapper {
+    if (!wrapper) {
+        objc_setAssociatedObject(self, kTapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        %orig(NULL);
+        return;
+    }
     if (!CLDShouldTapAudio()) { %orig; return; }
     void *mine = CLDSponsorEngineWrap(wrapper);
     objc_setAssociatedObject(self, kTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

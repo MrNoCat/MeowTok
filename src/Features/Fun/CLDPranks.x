@@ -150,7 +150,7 @@ static UIWindow *CLDPrankKeyWindow(void) {
 
 static void CLDLagAsk(void) {
     UIViewController *top = CLDPrankTop();
-    if (!top || gLagAlert) return;
+    if (!top || gLagAlert || top.presentedViewController || !top.view.window) { CLDLagThaw(); return; }
     UIAlertController *a = [UIAlertController alertControllerWithTitle:CLDL(@"TikTok не отвечает")
                                                                message:CLDL(@"Подождать, пока приложение очнётся, или закрыть его?")
                                                         preferredStyle:UIAlertControllerStyleAlert];
@@ -375,7 +375,10 @@ void CLDAvariykaShowNow(void) {
     w.backgroundColor = UIColor.clearColor;
     UIViewController *vc = [UIViewController new];
     vc.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
-    CGFloat W = MIN(360, key.bounds.size.width - 32), H = W * img.size.height / img.size.width;
+    CGFloat W = MIN(360, key.bounds.size.width - 32);
+    CGFloat maxH = MAX(160, key.bounds.size.height - key.safeAreaInsets.top - key.safeAreaInsets.bottom - 64);
+    CGFloat H = MIN(maxH, W * img.size.height / MAX(1.0, img.size.width));
+    if (img.size.height > 0 && H == maxH) W = MIN(W, H * img.size.width / img.size.height);
     UIImageView *card = [[UIImageView alloc] initWithImage:img];
     card.bounds = CGRectMake(0, 0, W, H);
     card.center = CGPointMake(CGRectGetMidX(key.bounds), CGRectGetMidY(key.bounds));

@@ -29,7 +29,7 @@ static NSArray<NSString *> *CLDStickerURLs(CLDStreakStickerCandidate *c, BOOL an
     return out;
 }
 static void CLDLoadFrom(NSArray<NSString *> *urls, NSUInteger i, void (^done)(UIImage *img)) {
-    if (i >= urls.count) { done(nil); return; }
+    if (i >= urls.count) { dispatch_async(dispatch_get_main_queue(), ^{ done(nil); }); return; }
     NSURL *u = [NSURL URLWithString:urls[i]];
     if (!u) { CLDLoadFrom(urls, i + 1, done); return; }
     [[NSURLSession.sharedSession dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
@@ -57,8 +57,10 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
             if (img) {
                 [gStickerThumbs setObject:img forKey:key];
                 if (file) {
-                    NSData *png = UIImagePNGRepresentation(img);
-                    if (png.length && png.length < 2 * 1024 * 1024) [png writeToFile:file atomically:YES];
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        NSData *png = UIImagePNGRepresentation(img);
+                        if (png.length && png.length < 2 * 1024 * 1024) [png writeToFile:file atomically:YES];
+                    });
                 }
             }
             done(img);
@@ -226,7 +228,7 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
 }
 - (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)s { return (NSInteger)self.items.count + 1; }
 - (CGSize)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)l sizeForItemAtIndexPath:(NSIndexPath *)ip {
-    CGFloat w = floor((cv.bounds.size.width - 32 - 8 * 3) / 4);
+    CGFloat w = MAX(44, floor((cv.bounds.size.width - 32 - 8 * 3) / 4));
     return CGSizeMake(w, w);
 }
 - (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)ip {

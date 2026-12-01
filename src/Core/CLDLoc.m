@@ -34,7 +34,7 @@ static NSString *CLDTikTokLang(void) {
     }
     if (!code.length) code = NSBundle.mainBundle.preferredLocalizations.firstObject ?: NSLocale.preferredLanguages.firstObject;
     cached = CLDMapLang(code);
-    at = now;
+    if (appUp) at = now;
     return cached;
 }
 

@@ -101,7 +101,10 @@ static void CLDBeatPrepare(id aweme) {
         for (id u in [[music valueForKey:@"playURL"] valueForKey:@"URLList"]) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) { url = u; break; }
     } @catch (__unused NSException *e) {}
     double dur = 0;
-    @try { dur = [[video valueForKey:@"duration"] doubleValue] / 1000.0; } @catch (__unused NSException *e) {}
+    @try {
+        double rawD = [[video valueForKey:@"duration"] doubleValue];
+        dur = rawD > 500.0 ? rawD / 1000.0 : rawD;
+    } @catch (__unused NSException *e) {}
     NSString *key = url;
     gCurrentKey = key;
     gCurrentDuration = dur;
@@ -231,6 +234,14 @@ BOOL CLDModDisabled(void);
                                                     usingBlock:^(__unused NSNotification *n) {
             BOOL on = CLDBeatOn();
             if (on != was) { was = on; CLDBeatLiveSync(); }
+        }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            if (was) CLDBeatAudioRun(NO, nil);
+        }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            if (CLDBeatOn()) CLDBeatLiveSync();
         }];
     });
 }

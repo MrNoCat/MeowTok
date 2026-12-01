@@ -1718,8 +1718,9 @@ static void CLDSpotifyPromptManualOrFallback(NSString *initialQuery, id musicMod
                 tf.clearButtonMode = UITextFieldViewModeWhileEditing;
             }];
             [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+            __weak UIAlertController *wac = ac;
             [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Добавить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-                NSString *q = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                NSString *q = [wac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
                 if (!q.length) return;
                 CLDDownloadHUD *h = [CLDDownloadHUD showInKeyWindow];
                 [h setTitle:@"Spotify" subtitle:[NSString stringWithFormat:CLDL(@"Ищу «%@»…"), q]];
@@ -2064,7 +2065,8 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
         }
         if (token.length) [NSUserDefaults.standardUserDefaults setObject:token forKey:kPrefYMToken];
         if (pairs.count) [NSUserDefaults.standardUserDefaults setObject:[pairs componentsJoinedByString:@"; "] forKey:kPrefYMCookie];
-        BOOL ok = (token.length > 0 || hasSession);
+        BOOL ok = (token.length > 0);
+        (void)hasSession;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.finished) return;
             self.finished = YES;
@@ -2172,15 +2174,21 @@ static void CLDYandexFetchPlaylists(void (^completion)(NSString *uid, NSArray<NS
         }
         id obj = (!e && d.length) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         NSDictionary *res = [obj isKindOfClass:NSDictionary.class] ? obj[@"result"] : nil;
-        NSDictionary *acc = [res isKindOfClass:NSDictionary.class] ? res[@"account"] : nil;
-        NSString *uid = acc[@"uid"] ? [acc[@"uid"] description] : [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMUID];
-        if (!uid.length) {
+        id rawAcc = [res isKindOfClass:NSDictionary.class] ? res[@"account"] : nil;
+        NSDictionary *acc = [rawAcc isKindOfClass:NSDictionary.class] ? (NSDictionary *)rawAcc : nil;
+        id rawUid = acc[@"uid"];
+        NSString *uid = ([rawUid isKindOfClass:NSNumber.class] || [rawUid isKindOfClass:NSString.class]) ? [rawUid description] : [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMUID];
+        if (!uid.length || [uid isEqualToString:@"<null>"]) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil, YES); });
             return;
         }
         [NSUserDefaults.standardUserDefaults setObject:uid forKey:kPrefYMUID];
 
         NSURL *plURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.music.yandex.net/users/%@/playlists/list", uid]];
+        if (!plURL) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil, YES); });
+            return;
+        }
         NSMutableURLRequest *plReq = [NSMutableURLRequest requestWithURL:plURL];
         plReq.timeoutInterval = 10.0;
         [plReq setValue:[NSString stringWithFormat:@"OAuth %@", token] forHTTPHeaderField:@"Authorization"];
@@ -2344,10 +2352,11 @@ static CLDYMWebFetcher *gYMWebFetcher = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
         cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
-        self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(-2, -2, 2, 2) configuration:cfg];
+        self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 2, 2) configuration:cfg];
         self.webView.navigationDelegate = self;
         self.webView.customUserAgent = kDesktopSafariUA;
-        self.webView.hidden = YES;
+        self.webView.alpha = 0.01;
+        self.webView.userInteractionEnabled = NO;
         UIView *hostView = CLDMusicTopVC().view;
         if (hostView) [hostView addSubview:self.webView];
         [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://music.yandex.ru/robots.txt"]]];
@@ -2395,61 +2404,73 @@ static CLDYMWebFetcher *gYMWebFetcher = nil;
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [self finishWithTarget:nil error:error.localizedDescription];
 }
+
+- (void)dealloc {
+    _webView.navigationDelegate = nil;
+    [_webView removeFromSuperview];
+}
 @end
 
 static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSString *cookieHdr, NSString *token,
                                      void (^completion)(BOOL ok, BOOL needAuth, NSString *errMsg)) {
     NSString *target = [postTarget hasPrefix:@"//"] ? [@"https:" stringByAppendingString:postTarget] : postTarget;
     NSURL *u = [NSURL URLWithString:target];
-    NSData *fileData = [NSData dataWithContentsOfURL:fileURL];
-    if (!u || !fileData.length) {
-        completion(NO, NO, CLDL(@"Пустой аудиофайл для загрузки"));
+    if (!u || !fileURL) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, NO, CLDL(@"Пустой аудиофайл для загрузки")); });
         return;
     }
-
-    NSString *boundary = [NSString stringWithFormat:@"----MeowTokYM%@", NSUUID.UUID.UUIDString];
-    NSString *fileName = fileURL.lastPathComponent ?: @"track.mp3";
-    NSString *mime = [fileName.lowercaseString hasSuffix:@".m4a"] ? @"audio/mp4" : @"audio/mpeg";
-
-    NSMutableData *body = [NSMutableData dataWithCapacity:fileData.length + 512];
-    [body appendData:[[NSString stringWithFormat:@"--%@\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
-    [body appendData:[[NSString stringWithFormat:@"Content-Disposition: form-data; name=\"file\"; filename=\"%@\"\r\n", fileName] dataUsingEncoding:NSUTF8StringEncoding]];
-    [body appendData:[[NSString stringWithFormat:@"Content-Type: %@\r\n\r\n", mime] dataUsingEncoding:NSUTF8StringEncoding]];
-    [body appendData:fileData];
-    [body appendData:[[NSString stringWithFormat:@"\r\n--%@--\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
-
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
-    req.HTTPMethod = @"POST";
-    req.timeoutInterval = 45.0;
-    req.HTTPBody = body;
-    [req setValue:[NSString stringWithFormat:@"multipart/form-data; boundary=%@", boundary] forHTTPHeaderField:@"Content-Type"];
-    [req setValue:kDesktopSafariUA forHTTPHeaderField:@"User-Agent"];
-    [req setValue:@"https://music.yandex.ru" forHTTPHeaderField:@"Origin"];
-    [req setValue:@"https://music.yandex.ru/" forHTTPHeaderField:@"Referer"];
-    if (cookieHdr.length) [req setValue:cookieHdr forHTTPHeaderField:@"Cookie"];
-    if (token.length && ![target containsString:@"sign="]) {
-        [req setValue:[NSString stringWithFormat:@"OAuth %@", token] forHTTPHeaderField:@"Authorization"];
-    }
-
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        NSString *respStr = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"";
-        if (code == 401 || code == 403) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, YES, CLDL(@"Нужно войти в Яндекс заново")); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSData *fileData = [NSData dataWithContentsOfURL:fileURL];
+        if (!fileData.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, NO, CLDL(@"Пустой аудиофайл для загрузки")); });
             return;
         }
-        id obj = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        NSString *resVal = [obj isKindOfClass:NSDictionary.class] ? [obj[@"result"] description] : nil;
-        NSString *errVal = CLDExtractErrorFromJSON(obj);
-        BOOL ok = (!e && code >= 200 && code < 300 && !errVal.length &&
-                   (!resVal.length || [resVal isEqualToString:@"CREATED"] || [resVal isEqualToString:@"UPLOADED"] || [respStr containsString:@"CREATED"]));
-        if (!ok) {
-            CLDLog(@"yandex ugc post failed (%ld): %@ %@", (long)code, e.localizedDescription, respStr);
+
+        NSString *boundary = [NSString stringWithFormat:@"----MeowTokYM%@", NSUUID.UUID.UUIDString];
+        NSString *fileName = fileURL.lastPathComponent ?: @"track.mp3";
+        NSString *mime = [fileName.lowercaseString hasSuffix:@".m4a"] ? @"audio/mp4" : @"audio/mpeg";
+
+        NSMutableData *body = [NSMutableData dataWithCapacity:fileData.length + 512];
+        [body appendData:[[NSString stringWithFormat:@"--%@\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
+        [body appendData:[[NSString stringWithFormat:@"Content-Disposition: form-data; name=\"file\"; filename=\"%@\"\r\n", fileName] dataUsingEncoding:NSUTF8StringEncoding]];
+        [body appendData:[[NSString stringWithFormat:@"Content-Type: %@\r\n\r\n", mime] dataUsingEncoding:NSUTF8StringEncoding]];
+        [body appendData:fileData];
+        [body appendData:[[NSString stringWithFormat:@"\r\n--%@--\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
+
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+        req.HTTPMethod = @"POST";
+        req.timeoutInterval = 45.0;
+        req.HTTPBody = body;
+        [req setValue:[NSString stringWithFormat:@"multipart/form-data; boundary=%@", boundary] forHTTPHeaderField:@"Content-Type"];
+        [req setValue:kDesktopSafariUA forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"https://music.yandex.ru" forHTTPHeaderField:@"Origin"];
+        [req setValue:@"https://music.yandex.ru/" forHTTPHeaderField:@"Referer"];
+        if (cookieHdr.length) [req setValue:cookieHdr forHTTPHeaderField:@"Cookie"];
+        if (token.length && ![target containsString:@"sign="]) {
+            [req setValue:[NSString stringWithFormat:@"OAuth %@", token] forHTTPHeaderField:@"Authorization"];
         }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(ok, NO, errVal.length ? errVal : (e.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)code]));
-        });
-    }] resume];
+
+        [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+            NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+            NSString *respStr = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"";
+            if (code == 401 || code == 403) {
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, YES, CLDL(@"Нужно войти в Яндекс заново")); });
+                return;
+            }
+            id obj = d.length ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+            NSString *resVal = [obj isKindOfClass:NSDictionary.class] ? [obj[@"result"] description] : nil;
+            NSString *errVal = CLDExtractErrorFromJSON(obj);
+            BOOL ok = (!e && code >= 200 && code < 300 && !errVal.length &&
+                       (!resVal.length || [resVal isEqualToString:@"CREATED"] || [resVal isEqualToString:@"UPLOADED"] || [respStr containsString:@"CREATED"]));
+            if (!ok) {
+                CLDLog(@"yandex ugc post failed (%ld): %@ %@", (long)code, e.localizedDescription, respStr);
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(ok, NO, errVal.length ? errVal : (e.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)code]));
+            });
+        }] resume];
+    });
 }
 
 static void CLDYandexObtainUploadTarget(NSString *uid, NSNumber *kind, NSString *fileName,
@@ -2462,6 +2483,7 @@ static void CLDYandexObtainUploadTarget(NSString *uid, NSNumber *kind, NSString 
 
     void (^tryWebWK)(NSString *) = ^(NSString *prevErr) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (gYMWebFetcher) { [gYMWebFetcher finishWithTarget:nil error:@"superseded"]; }
             gYMWebFetcher = [CLDYMWebFetcher new];
             [gYMWebFetcher startWithPath:webPath completion:^(NSString *pt, NSString *wkErr) {
                 if (pt.length) {

@@ -119,8 +119,9 @@ static void CLDForceTUXSwitches(void) {
     int set = 0;
     for (unsigned i = 0; i < n; i++) {
         const char *name = ivar_getName(ivars[i]);
-        // Bool? is one byte: 0 false, 1 true, 2 nil (not asked yet).
-        if (name && strncmp(name, "_isLiquidGlass", 14) == 0) {
+        const char *enc = ivar_getTypeEncoding(ivars[i]);
+        // Only write to explicitly single-byte BOOL/char ivars (avoid corrupting pointers/Swift structs if layout changes).
+        if (name && strncmp(name, "_isLiquidGlass", 14) == 0 && enc && (enc[0] == 'B' || enc[0] == 'c') && enc[1] == '\0') {
             *((uint8_t *)(__bridge void *)ex + ivar_getOffset(ivars[i])) = 1;
             set++;
         }

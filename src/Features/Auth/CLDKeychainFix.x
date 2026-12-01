@@ -108,15 +108,19 @@ static OSStatus CLDAdd(CFDictionaryRef attrs, CFTypeRef *result) {
 }
 
 static OSStatus CLDUpdate(CFDictionaryRef query, CFDictionaryRef attrs) {
-    CFDictionaryRef pre = gStripAlways ? CLDStripGroup(query) : NULL;
-    OSStatus s = gUpdate(pre ? pre : query, attrs);
-    if (pre) CFRelease(pre);
-    if (!CLDGroupFail(s) || pre) { CLDKCTrace("Update", query, s, s); return s; }
+    CFDictionaryRef preQ = gStripAlways ? CLDStripGroup(query) : NULL;
+    CFDictionaryRef preA = gStripAlways ? CLDStripGroup(attrs) : NULL;
+    OSStatus s = gUpdate(preQ ? preQ : query, preA ? preA : attrs);
+    if (preQ) CFRelease(preQ);
+    if (preA) CFRelease(preA);
+    if (!CLDGroupFail(s) || preQ || preA) { CLDKCTrace("Update", query, s, s); return s; }
     CFDictionaryRef q = CLDStripGroup(query);
-    if (!q) { CLDKCTrace("Update", query, s, s); return s; }
-    OSStatus s2 = gUpdate(q, attrs);
+    CFDictionaryRef a = CLDStripGroup(attrs);
+    if (!q && !a) { CLDKCTrace("Update", query, s, s); return s; }
+    OSStatus s2 = gUpdate(q ? q : query, a ? a : attrs);
     CLDKCNote("Update", s, s2);
-    CFRelease(q);
+    if (q) CFRelease(q);
+    if (a) CFRelease(a);
     CLDKCTrace("Update", query, s, s2);
     return s2 == errSecSuccess ? s2 : s;
 }
@@ -136,21 +140,19 @@ static OSStatus CLDDelete(CFDictionaryRef query) {
 }
 
 void CLDKeychainFixInit(void) {
+    // Bind originals directly to Security.framework exports BEFORE rebinding so we never capture a lazy __stub_helper.
+    gCopy   = SecItemCopyMatching;
+    gAdd    = SecItemAdd;
+    gUpdate = SecItemUpdate;
+    gDelete = SecItemDelete;
     const char *app = [NSBundle.mainBundle.bundlePath fileSystemRepresentation];
     CLDRebinding rb[] = {
-        { "SecItemCopyMatching", (void *)CLDCopy,   (void **)&gCopy },
-        { "SecItemAdd",          (void *)CLDAdd,    (void **)&gAdd },
-        { "SecItemUpdate",       (void *)CLDUpdate, (void **)&gUpdate },
-        { "SecItemDelete",       (void *)CLDDelete, (void **)&gDelete },
+        { "SecItemCopyMatching", (void *)CLDCopy,   NULL },
+        { "SecItemAdd",          (void *)CLDAdd,    NULL },
+        { "SecItemUpdate",       (void *)CLDUpdate, NULL },
+        { "SecItemDelete",       (void *)CLDDelete, NULL },
     };
     int n = CLDRebindSymbols(rb, sizeof rb / sizeof rb[0], app, "MeowTok.dylib");
-    // If an image bound a symbol after our first pass (lazy), the originals are still filled by
-    // the rebinder; a missing original means that function was not imported, so our wrapper would
-    // deadlink — guard each.
-    if (!gCopy)   gCopy   = (void *)SecItemCopyMatching;
-    if (!gAdd)    gAdd    = (void *)SecItemAdd;
-    if (!gUpdate) gUpdate = (void *)SecItemUpdate;
-    if (!gDelete) gDelete = (void *)SecItemDelete;
     CLDLog(@"keychain fix: rebound %d SecItem slots (fallback on -34018, strips access group)", n);
     // The signature's real identity: the default keychain group is «<team id>.<signed bundle id>».
     // A throw-away item (our own service name) is added without a group and read back.
@@ -169,11 +171,12 @@ void CLDKeychainFixInit(void) {
     }
     NSString *group = attrs ? ((__bridge NSDictionary *)attrs)[(__bridge id)kSecAttrAccessGroup] : nil;
     if (attrs) CFRelease(attrs);
-    // Re-signed (any team but ByteDance's MJ797D8U6F): strip the ByteDance group on every call from now
-    // on, so login never trips -34018 (and so no doubled keychain traffic). On the original identity
-    // (TrollStore) the group is kept. If the probe could not read a group, assume re-signed by the
-    // bundle's own default group prefix is unknown → strip, since the common install IS a re-sign.
-    gStripAlways = ![group hasPrefix:@"MJ797D8U6F."];
+    // Avoid misclassifying TrollStore as re-signed on locked background launches (errSecInteractionNotAllowed = -25308).
+    if (ps == errSecInteractionNotAllowed && !group.length) {
+        gStripAlways = NO;
+    } else {
+        gStripAlways = ![group hasPrefix:@"MJ797D8U6F."];
+    }
     CLDLog(@"identity: bundle id %@, default keychain group %@ (probe %d)%@ — %@", CLDInstalledBundleID() ?: NSBundle.mainBundle.bundleIdentifier,
            group ?: @"?", (int)ps, [group hasPrefix:@"MJ797D8U6F."] ? @" — original TikTok team" : @" — re-signed (another team)",
            gStripAlways ? @"stripping ByteDance keychain group on all calls" : @"keeping original keychain group");

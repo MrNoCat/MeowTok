@@ -54,16 +54,9 @@ static void CLDCat(char *dst, size_t cap, const char *src) {
     while (*src && n + 1 < cap) dst[n++] = *src++;
     dst[n] = 0;
 }
-// «MusicallyCore + 0x1a2b3c (symbol)»: enough to find the place in the binary.
+// Async-signal-safe frame output: avoid dladdr() inside signal handlers (acquires dyld lock -> deadlock risk).
 static void CLDFrame(int fd, uintptr_t addr) {
-    Dl_info info;
     CLDHex(fd, addr);
-    if (addr && dladdr((void *)addr, &info) && info.dli_fname) {
-        const char *base = strrchr(info.dli_fname, '/');
-        CLDPut(fd, " "); CLDPut(fd, base ? base + 1 : info.dli_fname);
-        CLDPut(fd, " + "); CLDHex(fd, addr - (uintptr_t)info.dli_fbase);
-        if (info.dli_sname) { CLDPut(fd, " ("); CLDPut(fd, info.dli_sname); CLDPut(fd, ")"); }
-    }
     CLDPut(fd, "\n");
 }
 static int CLDOpenNew(const char *kind) {
@@ -99,13 +92,12 @@ static void CLDRestoreOld(void) {
 }
 
 static void CLDOnSignal(int sig, siginfo_t *si, void *ucv) {
-    if (gIn) {
+    if (__sync_lock_test_and_set(&gIn, 1)) {
         // Re-entered: either a second fault while writing, or the previous handler calling us back as its own
         // predecessor. The default action from here on, so the app always ends instead of looping.
         signal(sig, SIG_DFL);
         return;
     }
-    gIn = 1;
     gReturned = 0;
     gWhen = time(NULL);
     int fd = CLDOpenNew("signal");

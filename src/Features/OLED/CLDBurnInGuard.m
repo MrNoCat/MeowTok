@@ -47,6 +47,10 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
 }
 
 - (void)refresh {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self refresh]; });
+        return;
+    }
     BOOL on = [CLDSettings.shared boolForKey:kFlag];
     if (on && !_timer) {
         _timer = [NSTimer scheduledTimerWithTimeInterval:kPeriod target:self
@@ -98,7 +102,8 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
 
 // New window, or back from background: put it at the current offset at once.
 - (void)reapply {
-    if (_timer) [self applyAnimated:NO];
+    extern BOOL CLDSystemSheetUp(void);
+    if (_timer && !CLDSystemSheetUp()) [self applyAnimated:NO];
 }
 
 - (void)applyAnimated:(BOOL)animated {
@@ -121,7 +126,7 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
         if (![s isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) {
             NSString *cls = NSStringFromClass(w.class);
-            if ([cls containsString:@"Keyboard"] || [cls containsString:@"TextEffects"]) continue;
+            if ([cls containsString:@"Keyboard"] || [cls containsString:@"TextEffects"] || [cls containsString:@"CLDLock"]) continue;
             BOOL ours = objc_getAssociatedObject(w, kShiftedKey) != nil;
             if (!ours && !CGAffineTransformIsIdentity(w.transform)) continue;
             if (!ours && reset) continue;

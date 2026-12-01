@@ -447,11 +447,10 @@ static NSInteger CLDGearHeight(NSString *gear) {
     // Check that the downloaded MP4 actually has video + audio tracks and is compatible with iOS Photos
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
     BOOL hasVideo = [asset tracksWithMediaType:AVMediaTypeVideo].count > 0;
-    BOOL hasAudio = [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
     BOOL photosOK = UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(dst.path);
-    if ((!hasVideo || !hasAudio || !photosOK) && self.videoFallbacks.count > 0) {
-        CLDLog(@"download: stream video=%d audio=%d photosOK=%d — trying fallback (%lu left)",
-               hasVideo, hasAudio, photosOK, (unsigned long)self.videoFallbacks.count);
+    if ((!hasVideo || !photosOK) && self.videoFallbacks.count > 0) {
+        CLDLog(@"download: stream video=%d photosOK=%d — trying fallback (%lu left)",
+               hasVideo, photosOK, (unsigned long)self.videoFallbacks.count);
         [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
         if ([self tryNextVideoFallback]) return;
     }
@@ -572,15 +571,35 @@ static NSInteger CLDGearHeight(NSString *gear) {
     return nil;
 }
 
-// Shallow ivar scan of one object for an instance of `cls`.
+// Shallow safe scan of one object for an instance of `cls` (avoids unsafe object_getIvar on Swift / __weak ivars).
 + (id)scanObject:(id)obj forClass:(Class)cls {
-    if (!obj) return nil;
+    if (!obj || !cls) return nil;
+    for (NSString *k in @[@"model", @"awemeModel", @"aweme", @"currentAwemeModel"]) {
+        SEL sel = NSSelectorFromString(k);
+        if ([obj respondsToSelector:sel]) {
+            @try {
+                id v = [obj valueForKey:k];
+                if ([v isKindOfClass:cls]) return v;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    Class objCls = object_getClass(obj);
+    const char *cname = class_getName(objCls);
+    if (!cname || strstr(cname, "_Tt") || strchr(cname, '.')) return nil;
     unsigned int n = 0;
-    Ivar *ivars = class_copyIvarList(object_getClass(obj), &n);
+    Ivar *ivars = class_copyIvarList(objCls, &n);
     id result = nil;
     for (unsigned int i = 0; i < n && !result; i++) {
         const char *enc = ivar_getTypeEncoding(ivars[i]);
-        if (!enc || enc[0] != '@') continue;         // objects only
+        const char *iname = ivar_getName(ivars[i]);
+        if (!enc || enc[0] != '@' || !iname) continue;         // objects only
+        if (strstr(iname, "delegate") || strstr(iname, "Delegate") || strstr(iname, "weak") || strstr(iname, "Weak") || strstr(iname, "parent") || strstr(iname, "owner")) continue;
+        const char *pname = iname[0] == '_' ? iname + 1 : iname;
+        objc_property_t prop = class_getProperty(objCls, pname);
+        if (prop) {
+            char *w = property_copyAttributeValue(prop, "W");
+            if (w) { free(w); continue; }
+        }
         @try {
             id val = object_getIvar(obj, ivars[i]);
             if ([val isKindOfClass:cls]) result = val;

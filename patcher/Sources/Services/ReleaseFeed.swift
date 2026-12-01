@@ -193,8 +193,13 @@ enum FeedError: LocalizedError {
 }
 
 enum ReleaseFeed {
+    private static let ipaLock = NSLock()
+    private static var _latestTikTokIPA: GHAsset?
     /// Most recent TikTok*.ipa found across ALL published releases (including a dedicated TikTok-only release).
-    static var latestTikTokIPA: GHAsset?
+    static var latestTikTokIPA: GHAsset? {
+        get { ipaLock.lock(); defer { ipaLock.unlock() }; return _latestTikTokIPA }
+        set { ipaLock.lock(); defer { ipaLock.unlock() }; _latestTikTokIPA = newValue }
+    }
 
     static func fetch() async throws -> [GHRelease] {
         var req = URLRequest(url: ReleaseSource.feedURL)
@@ -228,15 +233,19 @@ enum ReleaseFeed {
         let all = try dec.decode([GHRelease].self, from: data)
             .filter { !$0.draft }
             .sorted { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }
-        latestTikTokIPA = all.compactMap(\.tiktokIPA).first
+        if let found = all.compactMap(\.tiktokIPA).first {
+            latestTikTokIPA = found
+        }
         return all.filter { $0.modPackage != nil }
     }
 }
 
 enum VersionOrder {
     static func isNewer(_ a: String, than b: String) -> Bool {
-        let pa = a.split(whereSeparator: { $0 == "." || $0 == "-" })
-        let pb = b.split(whereSeparator: { $0 == "." || $0 == "-" })
+        let aParts = a.split(separator: "-", maxSplits: 1)
+        let bParts = b.split(separator: "-", maxSplits: 1)
+        let pa = aParts[0].split(separator: ".")
+        let pb = bParts[0].split(separator: ".")
         for i in 0..<max(pa.count, pb.count) {
             let x = i < pa.count ? String(pa[i]) : "0"
             let y = i < pb.count ? String(pb[i]) : "0"
@@ -246,6 +255,10 @@ enum VersionOrder {
                 return x > y
             }
         }
-        return false
+        // Same base version: release (no prerelease suffix) is newer than prerelease (e.g. 2.0.0 > 2.0.0-beta.1).
+        let aPre = aParts.count > 1 ? String(aParts[1]) : ""
+        let bPre = bParts.count > 1 ? String(bParts[1]) : ""
+        if aPre.isEmpty != bPre.isEmpty { return aPre.isEmpty }
+        return aPre > bPre
     }
 }

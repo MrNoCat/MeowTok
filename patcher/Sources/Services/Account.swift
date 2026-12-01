@@ -402,11 +402,13 @@ final class AccountStore: ObservableObject {
     }
 
     func logout() {
-        Task { try? await AccountAPI.call("POST", "/account/logout", auth: true) }
-        AccountAPI.clearSession()
         withAnimation(.spring()) { store(nil, owner: false) }
         setVerified(false)
-        Task { await onAccountChange?() }
+        Task {
+            try? await AccountAPI.call("POST", "/account/logout", auth: true)
+            AccountAPI.clearSession()
+            await onAccountChange?()
+        }
     }
 
     private func setVerified(_ v: Bool) {

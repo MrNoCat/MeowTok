@@ -57,8 +57,8 @@ static void CLDUpdateCheck(void) {
         id mb = first[@"mod_build"];
         NSNumber *build = [mb respondsToSelector:@selector(integerValue)] && [mb integerValue] > 0 ? @([mb integerValue]) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (![[CLDSettings.shared objectForKey:kLatestKey] isEqual:v]) [CLDSettings.shared setObject:v forKey:kLatestKey];
-            [CLDSettings.shared setObject:build forKey:kLatestBuildKey];
+            if (![[CLDSettings.shared objectForKey:kLatestKey] isEqual:v]) [CLDSettings.shared setQuietObject:v forKey:kLatestKey];
+            [CLDSettings.shared setQuietObject:build forKey:kLatestBuildKey];
             CLDLog(@"update: feed %@, this build %@%@", v, CLDVersionString(), CLDUpdateAvailable() ? @" → update available" : @"");
             CLDAnnounce();
         });

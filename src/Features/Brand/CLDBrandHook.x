@@ -6,6 +6,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #import "CLDTheme.h"
 #import "CLDNewYearTheme.h"
 #import "CLDVersion.h"
@@ -15,15 +16,21 @@ BOOL CLDModDisabled(void);
 
 static UIWindow *gSplashWindow = nil;
 static BOOL gSplashShown = NO;
+static os_unfair_lock gSplashLock = OS_UNFAIR_LOCK_INIT;
 static BOOL gSplashActive = YES;
 static NSHashTable *gDeferredEngines = nil;
 static NSHashTable<AVPlayer *> *gDeferredAVPlayers = nil;
 
 static void CLDReleaseSplashPlayback(void) {
-    if (!gSplashActive) return;
+    os_unfair_lock_lock(&gSplashLock);
+    if (!gSplashActive) { os_unfair_lock_unlock(&gSplashLock); return; }
     gSplashActive = NO;
     NSArray *engines = gDeferredEngines.allObjects;
     gDeferredEngines = nil;
+    NSArray<AVPlayer *> *players = gDeferredAVPlayers.allObjects;
+    gDeferredAVPlayers = nil;
+    os_unfair_lock_unlock(&gSplashLock);
+
     for (id eng in engines) {
         @try {
             if ([eng respondsToSelector:@selector(play)]) {
@@ -31,8 +38,6 @@ static void CLDReleaseSplashPlayback(void) {
             }
         } @catch (__unused NSException *e) {}
     }
-    NSArray<AVPlayer *> *players = gDeferredAVPlayers.allObjects;
-    gDeferredAVPlayers = nil;
     for (AVPlayer *p in players) {
         @try { [p play]; } @catch (__unused NSException *e) {}
     }
@@ -109,7 +114,9 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
     if (nySplash) {
         CAEmitterLayer *snow = CLDNewYearMakeSnowLayer(grad.frame, 1);
         [vc.view.layer addSublayer:snow];
-        UIView *gar = CLDNewYearMakeGarlandView(CGRectMake(0, 44, grad.frame.size.width, 36), 11, NO);
+        CGFloat topY = scene.statusBarManager.statusBarFrame.size.height;
+        CGFloat garY = topY >= 44.0 ? (topY - 6.0) : MAX(12.0, topY);
+        UIView *gar = CLDNewYearMakeGarlandView(CGRectMake(0, garY, grad.frame.size.width, 36), 11, NO);
         [vc.view addSubview:gar];
     }
 
@@ -212,6 +219,8 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
             vc.view.transform = CGAffineTransformMakeScale(1.04, 1.04);
         } completion:^(__unused BOOL f) {
             w.hidden = YES;
+            w.rootViewController = nil;
+            w.windowScene = nil;
             if (gSplashWindow == w) gSplashWindow = nil;
         }];
     });
@@ -250,10 +259,15 @@ static void CLDShowMeowSplash(void) {
 %group SplashPlayer
 %hook TTVideoEngine
 - (void)play {
-    if (gSplashActive) {
-        id me = (id)self;
+    os_unfair_lock_lock(&gSplashLock);
+    BOOL active = gSplashActive;
+    if (active) {
         if (!gDeferredEngines) gDeferredEngines = [NSHashTable weakObjectsHashTable];
-        [gDeferredEngines addObject:me];
+        [gDeferredEngines addObject:(id)self];
+    }
+    os_unfair_lock_unlock(&gSplashLock);
+    if (active) {
+        id me = (id)self;
         SEL prepSel = NSSelectorFromString(@"prepareToPlay");
         if ([me respondsToSelector:prepSel]) {
             @try { ((void (*)(id, SEL))objc_msgSend)(me, prepSel); } @catch (__unused NSException *e) {}
@@ -262,16 +276,37 @@ static void CLDShowMeowSplash(void) {
     }
     %orig;
 }
+- (void)pause {
+    os_unfair_lock_lock(&gSplashLock);
+    if (gSplashActive && gDeferredEngines) [gDeferredEngines removeObject:(id)self];
+    os_unfair_lock_unlock(&gSplashLock);
+    %orig;
+}
+- (void)stop {
+    os_unfair_lock_lock(&gSplashLock);
+    if (gSplashActive && gDeferredEngines) [gDeferredEngines removeObject:(id)self];
+    os_unfair_lock_unlock(&gSplashLock);
+    %orig;
+}
 %end
 %end
 
 %hook AVPlayer
 - (void)play {
-    if (gSplashActive) {
+    os_unfair_lock_lock(&gSplashLock);
+    BOOL active = gSplashActive;
+    if (active) {
         if (!gDeferredAVPlayers) gDeferredAVPlayers = [NSHashTable weakObjectsHashTable];
         [gDeferredAVPlayers addObject:(AVPlayer *)self];
-        return;
     }
+    os_unfair_lock_unlock(&gSplashLock);
+    if (active) return;
+    %orig;
+}
+- (void)pause {
+    os_unfair_lock_lock(&gSplashLock);
+    if (gSplashActive && gDeferredAVPlayers) [gDeferredAVPlayers removeObject:(AVPlayer *)self];
+    os_unfair_lock_unlock(&gSplashLock);
     %orig;
 }
 %end

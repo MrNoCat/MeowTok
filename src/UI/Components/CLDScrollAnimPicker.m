@@ -144,7 +144,7 @@ static NSArray<NSString *> *CLDModeHints(void) {
         _chips[i].layer.cornerRadius = 20;
     }
     CGFloat avail = chipsY - 16 - (top + 64);
-    CGFloat ph = MAX(160, MIN(avail, 360)), pw = round(ph * 0.5);
+    CGFloat ph = MAX(60, MIN(avail, 360)), pw = round(ph * 0.5);
     _phone.frame = CGRectMake(round((W - pw) / 2), top + 64 + MAX(0, (avail - ph) / 2), pw, ph);
     _feed.frame = _phone.bounds;
     CGSize ps = _phone.bounds.size;

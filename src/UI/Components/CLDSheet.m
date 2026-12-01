@@ -841,9 +841,10 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         track.layoutMarginsRelativeArrangement = YES;
         track.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 6, 4, 6);
 
+        __weak UISlider *wSlider = slider;
         void (^updateTo)(float, BOOL) = ^(float rawVal, BOOL commitNow) {
             float v = snap(rawVal);
-            slider.value = v;
+            wSlider.value = v;
             if (v != last) {
                 last = v;
                 [[UISelectionFeedbackGenerator new] selectionChanged];
@@ -874,7 +875,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         [body addArrangedSubview:track];
         [body setCustomSpacing:16 afterView:badgeWrap];
 
-        UIButton *done = CLDPrimaryButton(@"Готово");
+        UIButton *done = CLDPrimaryButton(CLDL(@"Готово"));
         CLDOn(done, UIControlEventTouchUpInside, ^(id sender) { commit(); [ws closeThen:nil]; });
         s->_footer = done;
     }];

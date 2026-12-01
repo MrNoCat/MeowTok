@@ -15,7 +15,10 @@ static BOOL CLDIsOnlineDot(UIView *v) {
     if ([n containsString:@"Online"] || [n containsString:@"ActiveStatus"]) return YES;
     CGFloat h = 0, sat = 0, b = 0, a = 0;
     UIColor *c = v.backgroundColor;
-    if (!c && [v.layer isKindOfClass:CAShapeLayer.class]) c = [UIColor colorWithCGColor:((CAShapeLayer *)v.layer).fillColor];
+    if (!c && [v.layer isKindOfClass:CAShapeLayer.class]) {
+        CGColorRef fc = ((CAShapeLayer *)v.layer).fillColor;
+        if (fc) c = [UIColor colorWithCGColor:fc];
+    }
     if (![c getHue:&h saturation:&sat brightness:&b alpha:&a]) return NO;
     return a > 0.8 && sat > 0.45 && b > 0.5 && h > 0.22 && h < 0.45;
 }

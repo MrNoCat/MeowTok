@@ -473,7 +473,10 @@ static NSArray<UIImage *> *CLDFramesNear(UIView *v, NSArray<NSNumber *> **delays
 }
 
 - (void)saveImage:(UIImage *)img {
-    if (!img) { CLDToast(@"Не удалось получить фото"); return; }
+    if (!img) {
+        dispatch_async(dispatch_get_main_queue(), ^{ CLDToast(@"Не удалось получить фото"); });
+        return;
+    }
     [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus st) {
         if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) {
             dispatch_async(dispatch_get_main_queue(), ^{ CLDToast(@"Нет доступа к Фото"); });
@@ -627,9 +630,10 @@ static void CLDInstallCopyHooks(void) {
     if (ok(m2, 4)) {
         gCopy2 = method_setImplementation(m2, imp_implementationWithBlock(^(id cls, id content, id ident) {
             gInCommentCopy = NSThread.isMainThread;
-            CLDCopyNote(@"op", content, CLDStripAny(content));
-            ((void (*)(id, SEL, id, id))gCopy2)(cls, NSSelectorFromString(@"copyContent:identifier:"), CLDStripAny(content), ident);
-            gInCommentCopy = NO;
+            @try {
+                CLDCopyNote(@"op", content, CLDStripAny(content));
+                ((void (*)(id, SEL, id, id))gCopy2)(cls, NSSelectorFromString(@"copyContent:identifier:"), CLDStripAny(content), ident);
+            } @finally { gInCommentCopy = NO; }
         }));
     }
     if (ok(m3, 5)) {
@@ -638,8 +642,9 @@ static void CLDInstallCopyHooks(void) {
             id tk = c == content ? token : CLDStripAny(token);
             CLDCopyNote(@"op+token", content, c);
             gInCommentCopy = NSThread.isMainThread;
-            ((void (*)(id, SEL, id, id, id))gCopy3)(cls, NSSelectorFromString(@"copyContent:tokenText:identifier:"), c, tk, ident);
-            gInCommentCopy = NO;
+            @try {
+                ((void (*)(id, SEL, id, id, id))gCopy3)(cls, NSSelectorFromString(@"copyContent:tokenText:identifier:"), c, tk, ident);
+            } @finally { gInCommentCopy = NO; }
         }));
     }
     CLDLog(@"copy-no-at: hooks %d/%d", gCopy2 != NULL, gCopy3 != NULL);

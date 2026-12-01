@@ -177,7 +177,7 @@ UIFont *CLDEmojiApply(UIFont *f) {
     NSString *key = [NSString stringWithFormat:@"%@|%.3f", name, f.pointSize];
     UIFont *hit = [gEmojiCache objectForKey:key];
     if (hit) {
-        objc_setAssociatedObject(f, kEmojiAppliedKey, hit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(f, kEmojiAppliedKey, hit, OBJC_ASSOCIATION_RETAIN);
         return hit;
     }
     NSArray *cascade = f.fontDescriptor.fontAttributes[UIFontDescriptorCascadeListAttribute] ?: @[];
@@ -197,7 +197,7 @@ UIFont *CLDEmojiApply(UIFont *f) {
     out = out ?: f;
     [gEmojiCache setObject:out forKey:key];
     if (out != f) {
-        objc_setAssociatedObject(f, kEmojiAppliedKey, out, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(f, kEmojiAppliedKey, out, OBJC_ASSOCIATION_RETAIN);
         objc_setAssociatedObject(out, kEmojiAppliedKey, out, OBJC_ASSOCIATION_ASSIGN);   // lives exactly as long as `out`
     }
     return out;
@@ -371,11 +371,15 @@ static NSString *CLDEmojiFromURLName(NSURL *u) {
 static void CLDLearnEmojiURL(NSURL *u, NSString *emoji) {
     NSString *k = CLDEmojiURLKey(u);
     if (!k || !CLDSeqIsEmoji(emoji)) return;
-    NSMutableDictionary *m = CLDEmojiURLMap();
-    if ([m[k] isEqualToString:emoji]) return;
-    m[k] = emoji;
-    if (m.count > 600) [m removeAllObjects];
-    [NSUserDefaults.standardUserDefaults setObject:m forKey:@"cld.emoji.urlMap"];
+    NSDictionary *snap = nil;
+    @synchronized(CLDSettings.class) {
+        NSMutableDictionary *m = CLDEmojiURLMap();
+        if ([m[k] isEqualToString:emoji]) return;
+        m[k] = emoji;
+        if (m.count > 600) [m removeAllObjects];
+        snap = [m copy];
+    }
+    if (snap) [NSUserDefaults.standardUserDefaults setObject:snap forKey:@"cld.emoji.urlMap"];
 }
 
 static BOOL CLDPlainLabel(UILabel *l) {
@@ -722,10 +726,10 @@ static void CLDRefontField(id fr) {
     UIImage *mine = CLDEmojiPicture(text, image.size.width > 4 ? image.size : CGSizeMake(64, 64));
     id useTap = tap;
     if (gEmojiDesc && tap && CLDSeqIsEmoji(text)) {
-        void (^orig)(id, id, id) = [tap copy];
+        // Use uintptr_t parameters so ARC never calls objc_retain on missing or primitive (NSInteger) arguments.
+        void (^orig)(uintptr_t, uintptr_t, uintptr_t) = [tap copy];
         NSString *t = [text copy];
-        // Arguments are passed through as they came (whatever TikTok's block takes, up to three).
-        useTap = [^(id a1, id a2, id a3) {
+        useTap = [^(uintptr_t a1, uintptr_t a2, uintptr_t a3) {
             UIResponder<UITextInput> *fr = nil;
             @try { fr = CLDFocusedTextInput(); } @catch (__unused NSException *e) {}
             if (fr) {
@@ -857,8 +861,9 @@ static void CLDBarRepaint(id bar) {
     if (!fr) { %orig; return; }
     [fr insertText:t];
     @try { CLDRefontField(fr); } @catch (__unused NSException *e) {}
-    NSArray *buttons = [(id)self valueForKey:@"buttons"];
-    UIView *b = i < buttons.count ? buttons[i] : v;
+    NSArray *buttons = nil;
+    @try { id raw = [(id)self valueForKey:@"buttons"]; if ([raw isKindOfClass:NSArray.class]) buttons = raw; } @catch (__unused NSException *e) {}
+    UIView *b = (i < buttons.count && [buttons[i] isKindOfClass:UIView.class]) ? buttons[i] : v;
     [UIView animateWithDuration:0.1 animations:^{ b.transform = CGAffineTransformMakeScale(0.85, 0.85); } completion:^(__unused BOOL f) {
         [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction
                          animations:^{ b.transform = CGAffineTransformIdentity; } completion:nil];

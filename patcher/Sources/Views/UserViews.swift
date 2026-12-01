@@ -44,13 +44,12 @@ struct NickText: View {
     var size: CGFloat = 17
 
     var body: some View {
-        let label = Text(text).font(Font2.rounded(size, .bold))
+        let label = Text(text).font(Font2.rounded(size, .bold)).lineLimit(1)
         if let n = style?.nick, n.count == 2, let a = Color(hexString: n[0]), let b = Color(hexString: n[1]) {
             label.foregroundColor(.clear)
                 .overlay(LinearGradient(colors: [a, b], startPoint: .leading, endPoint: .trailing).mask(label))
-                .lineLimit(1)
         } else {
-            label.foregroundColor(Palette.text).lineLimit(1)
+            label.foregroundColor(Palette.text)
         }
     }
 }

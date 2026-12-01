@@ -944,9 +944,10 @@ static void CLDPlayMorph(UIView *host) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((total - 0.14) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         @try { if (wbtn0 && CLDTintOn()) CLDLikeOverlayUpdate(wbtn0); } @catch (__unused NSException *e) {}
         CLDRefilterLike(wbtn0);
+        UIView *ov0 = wbtn0 ? objc_getAssociatedObject(wbtn0, kOverlayKey) : nil;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        whid.alpha = 1;   // under the shape: nothing changes on screen
+        if (!ov0 || !ov0.superview || whid == ov0) whid.alpha = 1;
         [CATransaction commit];
     });
     // TikTok's burst keeps running (its completion matters), unseen — unless our shape lives inside it.
@@ -959,7 +960,8 @@ static void CLDPlayMorph(UIView *host) {
     [CATransaction setCompletionBlock:^{
         UIView *btn = wbtn;
         @try { if (btn && CLDTintOn()) CLDLikeOverlayUpdate(btn); } @catch (__unused NSException *e) {}
-        whidden.alpha = 1;
+        UIView *ovNow = btn ? objc_getAssociatedObject(btn, kOverlayKey) : nil;
+        if (!ovNow || !ovNow.superview || whidden == ovNow) whidden.alpha = 1;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [l removeFromSuperlayer];

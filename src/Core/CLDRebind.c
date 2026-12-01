@@ -13,24 +13,34 @@
 #endif
 
 static int CLDRebindSection(CLDRebinding *rb, size_t count, const struct section_64 *sect, intptr_t slide,
-                            const struct nlist_64 *symtab, const char *strtab, const uint32_t *indirect) {
+                            const struct nlist_64 *symtab, uint32_t nsyms,
+                            const char *strtab, uint32_t strsize,
+                            const uint32_t *indirect, uint32_t nindirect, int isDataConst) {
+    if (sect->reserved1 >= nindirect) return 0;
     const uint32_t *indices = indirect + sect->reserved1;
     void **slots = (void **)((uintptr_t)slide + sect->addr);
     size_t n = sect->size / sizeof(void *);
+    size_t maxN = (size_t)(nindirect - sect->reserved1);
+    if (n > maxN) n = maxN;
     int done = 0, madeWritable = 0;
     for (size_t i = 0; i < n; i++) {
         uint32_t symIndex = indices[i];
         if (symIndex == INDIRECT_SYMBOL_ABS || symIndex == INDIRECT_SYMBOL_LOCAL ||
             symIndex == (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) continue;
-        const char *name = strtab + symtab[symIndex].n_un.n_strx;
+        if (symIndex >= nsyms) continue;
+        uint32_t strx = symtab[symIndex].n_un.n_strx;
+        if (strx >= strsize) continue;
+        const char *name = strtab + strx;
         if (name[0] != '_') continue;
         for (size_t j = 0; j < count; j++) {
             if (strcmp(name + 1, rb[j].name) != 0) continue;
             if (slots[i] == rb[j].replacement) break;   // already ours
             if (!madeWritable) {
-                // __DATA_CONST is read-only after dyld; copy-on-write it for this image.
-                kern_return_t kr = vm_protect(mach_task_self(), (vm_address_t)slots, sect->size, 0,
-                                              VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                vm_prot_t prot = VM_PROT_READ | VM_PROT_WRITE | (isDataConst ? VM_PROT_COPY : 0);
+                kern_return_t kr = vm_protect(mach_task_self(), (vm_address_t)slots, sect->size, 0, prot);
+                if (kr != KERN_SUCCESS && !isDataConst)
+                    kr = vm_protect(mach_task_self(), (vm_address_t)slots, sect->size, 0,
+                                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
                 if (kr != KERN_SUCCESS) return done;
                 madeWritable = 1;
             }
@@ -48,14 +58,20 @@ static int CLDRebindImage(CLDRebinding *rb, size_t count, const struct mach_head
     const struct symtab_command *symtabCmd = NULL;
     const struct dysymtab_command *dysymtabCmd = NULL;
     uintptr_t cur = (uintptr_t)header + sizeof(struct mach_header_64);
-    for (uint32_t i = 0; i < header->ncmds; i++, cur += ((const struct load_command *)cur)->cmdsize) {
+    uintptr_t end = cur + header->sizeofcmds;
+    for (uint32_t i = 0; i < header->ncmds && cur + sizeof(struct load_command) <= end; i++) {
         const struct load_command *lc = (const struct load_command *)cur;
-        if (lc->cmd == LC_SEGMENT_64 && strcmp(((const struct segment_command_64 *)lc)->segname, SEG_LINKEDIT) == 0)
+        if (lc->cmdsize < sizeof(struct load_command) || cur + lc->cmdsize > end) break;
+        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64) &&
+            strcmp(((const struct segment_command_64 *)lc)->segname, SEG_LINKEDIT) == 0)
             linkedit = (const struct segment_command_64 *)lc;
-        else if (lc->cmd == LC_SYMTAB) symtabCmd = (const struct symtab_command *)lc;
-        else if (lc->cmd == LC_DYSYMTAB) dysymtabCmd = (const struct dysymtab_command *)lc;
+        else if (lc->cmd == LC_SYMTAB && lc->cmdsize >= sizeof(struct symtab_command))
+            symtabCmd = (const struct symtab_command *)lc;
+        else if (lc->cmd == LC_DYSYMTAB && lc->cmdsize >= sizeof(struct dysymtab_command))
+            dysymtabCmd = (const struct dysymtab_command *)lc;
+        cur += lc->cmdsize;
     }
-    if (!linkedit || !symtabCmd || !dysymtabCmd || !dysymtabCmd->nindirectsyms) return 0;
+    if (!linkedit || !symtabCmd || !dysymtabCmd || !dysymtabCmd->nindirectsyms || !symtabCmd->nsyms || !symtabCmd->strsize) return 0;
 
     uintptr_t base = (uintptr_t)slide + linkedit->vmaddr - linkedit->fileoff;
     const struct nlist_64 *symtab = (const struct nlist_64 *)(base + symtabCmd->symoff);
@@ -64,17 +80,25 @@ static int CLDRebindImage(CLDRebinding *rb, size_t count, const struct mach_head
 
     int done = 0;
     cur = (uintptr_t)header + sizeof(struct mach_header_64);
-    for (uint32_t i = 0; i < header->ncmds; i++, cur += ((const struct load_command *)cur)->cmdsize) {
+    for (uint32_t i = 0; i < header->ncmds && cur + sizeof(struct load_command) <= end; i++) {
         const struct load_command *lc = (const struct load_command *)cur;
-        if (lc->cmd != LC_SEGMENT_64) continue;
-        const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
-        if (strcmp(seg->segname, SEG_DATA) != 0 && strcmp(seg->segname, SEG_DATA_CONST) != 0) continue;
-        const struct section_64 *sect = (const struct section_64 *)(cur + sizeof(struct segment_command_64));
-        for (uint32_t s = 0; s < seg->nsects; s++) {
-            uint32_t type = sect[s].flags & SECTION_TYPE;
-            if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS)
-                done += CLDRebindSection(rb, count, &sect[s], slide, symtab, strtab, indirect);
+        if (lc->cmdsize < sizeof(struct load_command) || cur + lc->cmdsize > end) break;
+        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            int isDataConst = (strcmp(seg->segname, SEG_DATA_CONST) == 0);
+            if (isDataConst || strcmp(seg->segname, SEG_DATA) == 0) {
+                const struct section_64 *sect = (const struct section_64 *)(cur + sizeof(struct segment_command_64));
+                uint32_t maxSects = (uint32_t)((lc->cmdsize - sizeof(struct segment_command_64)) / sizeof(struct section_64));
+                uint32_t nsects = seg->nsects < maxSects ? seg->nsects : maxSects;
+                for (uint32_t s = 0; s < nsects; s++) {
+                    uint32_t type = sect[s].flags & SECTION_TYPE;
+                    if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS)
+                        done += CLDRebindSection(rb, count, &sect[s], slide, symtab, symtabCmd->nsyms,
+                                                 strtab, symtabCmd->strsize, indirect, dysymtabCmd->nindirectsyms, isDataConst);
+                }
+            }
         }
+        cur += lc->cmdsize;
     }
     return done;
 }

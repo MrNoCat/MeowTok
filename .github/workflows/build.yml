@@ -88,12 +88,20 @@ jobs:
 
           # Rewrite CydiaSubstrate load path inside MeowTok.dylib to @rpath so it loads on non-jailbroken iOS
           INT="$THEOS/toolchain/linux/iphone/bin/install_name_tool"
-          if [ -x "$INT" ]; then
-            "$INT" -id "@rpath/MeowTok.dylib" dist/mod-stage/MeowTok.dylib
-            "$INT" -change "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" \
-              "@rpath/CydiaSubstrate.framework/CydiaSubstrate" dist/mod-stage/MeowTok.dylib || true
-            "$INT" -change "@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" \
-              "@rpath/CydiaSubstrate.framework/CydiaSubstrate" dist/mod-stage/MeowTok.dylib || true
+          if [ ! -x "$INT" ]; then
+            INT="$(command -v llvm-install-name-tool || command -v install_name_tool || true)"
+          fi
+          if [ -z "$INT" ] || [ ! -x "$INT" ]; then
+            echo "ERROR: install_name_tool not found"
+            exit 1
+          fi
+          "$INT" -id "@rpath/MeowTok.dylib" dist/mod-stage/MeowTok.dylib
+          "$INT" -change "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" \
+            "@rpath/CydiaSubstrate.framework/CydiaSubstrate" dist/mod-stage/MeowTok.dylib || true
+          "$INT" -change "@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" \
+            "@rpath/CydiaSubstrate.framework/CydiaSubstrate" dist/mod-stage/MeowTok.dylib || true
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S dist/mod-stage/MeowTok.dylib
           fi
 
           # Fetch ElleKit (CydiaSubstrate.framework) directly from pyzule-rw archive

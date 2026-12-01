@@ -92,8 +92,12 @@ static void CLDHookPlayer(NSString *clsName, NSString *setName) {
     char t[8] = {0};
     method_getArgumentType(ms, 2, t, sizeof t);
     if (t[0] != 'f' && t[0] != 'd') { CLDLog(@"speed: %@ -%@ takes '%s' — not hooked", clsName, setName, t); return; }
-    CLDSpeedHook *h = &gHooks[gHookCount++];
+    CLDSpeedHook *h = &gHooks[gHookCount];
     h->cls = c; h->set = set; h->type = t[0]; h->play = play;
+    h->orig = method_getImplementation(ms);
+    h->origPlay = method_getImplementation(mp);
+    __sync_synchronize();
+    gHookCount++;
     h->orig = CLDReplace(c, set, t[0] == 'f' ? (IMP)cld_setRateF : (IMP)cld_setRateD);
     h->origPlay = CLDReplace(c, play, (IMP)cld_play);
 }

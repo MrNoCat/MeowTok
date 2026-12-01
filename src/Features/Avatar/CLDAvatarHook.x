@@ -209,7 +209,10 @@ static BOOL CLDIsCornerBadge(UIView *v) {
         [n containsString:@"Mark"] || [n containsString:@"Tag"]) return YES;
     CGFloat h = 0, sat = 0, b = 0, a = 0;
     UIColor *c = v.backgroundColor;
-    if (!c && [v.layer isKindOfClass:CAShapeLayer.class]) c = [UIColor colorWithCGColor:((CAShapeLayer *)v.layer).fillColor];
+    if (!c && [v.layer isKindOfClass:CAShapeLayer.class]) {
+        CGColorRef fc = ((CAShapeLayer *)v.layer).fillColor;
+        if (fc) c = [UIColor colorWithCGColor:fc];
+    }
     return [c getHue:&h saturation:&sat brightness:&b alpha:&a] && a > 0.6 && sat > 0.3 && b > 0.4;
 }
 

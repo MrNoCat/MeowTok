@@ -125,10 +125,11 @@ def download_file(
 
 
 def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
+    root = os.path.realpath(dest_dir)
     with zipfile.ZipFile(zip_path, "r") as zf:
         for info in zf.infolist():
-            target = os.path.normpath(os.path.join(dest_dir, info.filename))
-            if not target.startswith(os.path.normpath(dest_dir)):
+            target = os.path.realpath(os.path.join(root, info.filename))
+            if target != root and not target.startswith(root + os.sep):
                 raise ValueError(f"Unsafe zip path: {info.filename}")
             if info.is_dir():
                 os.makedirs(target, exist_ok=True)
@@ -174,10 +175,9 @@ def _pack_ipa(payload_parent: str, output_ipa: str, on_progress: Optional[Callab
             mode = 0o100755 if is_exec else 0o100644
             zi.external_attr = (mode & 0xFFFF) << 16
             zi.compress_type = comp
-            with open(full, "rb") as f:
-                data = f.read()
-            zf.writestr(zi, data, compress_type=comp)
-            written += len(data)
+            with open(full, "rb") as src, zf.open(zi, "w", force_zip64=True) as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+            written += os.path.getsize(full)
             if on_progress and total_bytes > 0:
                 on_progress(written, total_bytes)
 
