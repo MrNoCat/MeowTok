@@ -141,10 +141,10 @@ static OSStatus CLDDelete(CFDictionaryRef query) {
 
 void CLDKeychainFixInit(void) {
     // Bind originals directly to Security.framework exports BEFORE rebinding so we never capture a lazy __stub_helper.
-    gCopy   = SecItemCopyMatching;
-    gAdd    = SecItemAdd;
-    gUpdate = SecItemUpdate;
-    gDelete = SecItemDelete;
+    gCopy   = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))SecItemCopyMatching;
+    gAdd    = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))SecItemAdd;
+    gUpdate = (OSStatus (*)(CFDictionaryRef, CFDictionaryRef))SecItemUpdate;
+    gDelete = (OSStatus (*)(CFDictionaryRef))SecItemDelete;
     const char *app = [NSBundle.mainBundle.bundlePath fileSystemRepresentation];
     CLDRebinding rb[] = {
         { "SecItemCopyMatching", (void *)CLDCopy,   NULL },

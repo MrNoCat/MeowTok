@@ -64,6 +64,8 @@ static NSDictionary *CLDOverrides(void) {
     return self.keys.count ? CLDL(@"Ключи, которые TikTok запрашивал: «·» значит в этом запуске, остальные из прошлых. Большинство флагов применяется после перезапуска. Неосторожное значение может сломать часть TikTok, «Как в TikTok» возвращает всё.")
                            : CLDL(@"Пока пусто: полистай TikTok и открой этот экран снова.");
 }
+static id CLDParseValue(NSString *t);
+
 - (void)addKey {
     __weak typeof(self) ws = self;
     UIAlertController *in = [UIAlertController alertControllerWithTitle:CLDL(@"Новый флаг") message:CLDL(@"ключ и значение: число, текст или JSON") preferredStyle:UIAlertControllerStyleAlert];
