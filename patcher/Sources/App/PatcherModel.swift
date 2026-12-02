@@ -568,34 +568,33 @@ final class PatcherModel: ObservableObject {
                 let dir = Self.inputDir
                 let needsScope = url.startAccessingSecurityScopedResource()
                 handedOff = true
-                Task.detached(priority: .userInitiated) { [weak self] in
-                    defer {
-                        if needsScope { url.stopAccessingSecurityScopedResource() }
-                        if ownCopy { try? FileManager.default.removeItem(at: url) }
-                    }
+                Task { [weak self] in
                     do {
-                        let fm = FileManager.default
-                        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                        if fm.fileExists(atPath: dest.path) {
-                            try fm.removeItem(at: dest)
-                        }
-                        try fm.copyItem(at: url, to: dest)
-                        let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
-                        let info = IPAInfo.read(dest, fileName: fileName)
-                        let file = TikTokFile(name: fileName, size: size, version: info.version, bundleID: info.bundleID)
-                        await MainActor.run {
-                            guard let self else { return }
-                            self.tiktok = file
-                            UserDefaults.standard.set(try? JSONEncoder().encode(file), forKey: "tiktokFile")
-                            UserDefaults.standard.removeObject(forKey: "tiktokServer")
-                            self.openTab = .patch
-                            Haptics.success()
-                        }
+                        let file: TikTokFile = try await Task.detached(priority: .userInitiated) {
+                            defer {
+                                if needsScope { url.stopAccessingSecurityScopedResource() }
+                                if ownCopy { try? FileManager.default.removeItem(at: url) }
+                            }
+                            let fm = FileManager.default
+                            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                            if fm.fileExists(atPath: dest.path) {
+                                try fm.removeItem(at: dest)
+                            }
+                            try fm.copyItem(at: url, to: dest)
+                            let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
+                            let info = IPAInfo.read(dest, fileName: fileName)
+                            return TikTokFile(name: fileName, size: size, version: info.version, bundleID: info.bundleID)
+                        }.value
+                        guard let self else { return }
+                        self.tiktok = file
+                        UserDefaults.standard.set(try? JSONEncoder().encode(file), forKey: "tiktokFile")
+                        UserDefaults.standard.removeObject(forKey: "tiktokServer")
+                        self.openTab = .patch
+                        self.importError = nil
+                        Haptics.success()
                     } catch {
-                        await MainActor.run {
-                            self?.importError = error.localizedDescription
-                            Haptics.error()
-                        }
+                        self?.importError = error.localizedDescription
+                        Haptics.error()
                     }
                 }
                 return
