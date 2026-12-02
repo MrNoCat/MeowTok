@@ -826,6 +826,22 @@ ZSignAsset::ZSignAsset()
 	m_bSHA256Only = false;
 }
 
+ZSignAsset::~ZSignAsset()
+{
+	if (NULL != m_evpPKey) {
+		EVP_PKEY_free((EVP_PKEY*)m_evpPKey);
+		m_evpPKey = NULL;
+	}
+	if (NULL != m_x509Cert) {
+		X509_free((X509*)m_x509Cert);
+		m_x509Cert = NULL;
+	}
+	if (NULL != m_caCerts) {
+		sk_X509_pop_free((STACK_OF(X509)*)m_caCerts, X509_free);
+		m_caCerts = NULL;
+	}
+}
+
 bool ZSignAsset::Init(
 	const string& strCertFile,
 	const string& strPKeyFile, 
@@ -884,7 +900,11 @@ bool ZSignAsset::Init(
 			evpPKey = d2i_PrivateKey_bio(bioPKey, NULL);
 			if (NULL == evpPKey) {
 				BIO_reset(bioPKey);
-				OSSL_PROVIDER_load(NULL, "legacy");
+				static bool s_legacyLoaded = false;
+				if (!s_legacyLoaded) {
+					OSSL_PROVIDER_load(NULL, "legacy");
+					s_legacyLoaded = true;
+				}
 				PKCS12* p12 = d2i_PKCS12_bio(bioPKey, NULL);
 				if (NULL != p12) {
 					STACK_OF(X509)* caCerts = NULL;
@@ -935,6 +955,7 @@ bool ZSignAsset::Init(
 				x509Cert = d2i_X509_bio(bioCert, NULL);
 				if (NULL != x509Cert) {
 					if (X509_check_private_key(x509Cert, evpPKey)) {
+						BIO_free(bioCert);
 						break;
 					}
 					X509_free(x509Cert);

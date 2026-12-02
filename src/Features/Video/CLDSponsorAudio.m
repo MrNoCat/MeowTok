@@ -18,6 +18,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <Accelerate/Accelerate.h>
 #import <stdatomic.h>
+#import <os/lock.h>
 #import <mach/mach_time.h>
 #import "CLDRebind.h"
 #import "CLDLogger.h"
@@ -196,46 +197,60 @@ void CLDSponsorAudioFlushSpeech(uint64_t *cursor) {
 }
 // 2.1.7: the phrase listener needs the samples too, without the fingerprint or the beats running.
 static _Atomic bool gWantSpeech;
+static _Atomic bool gWantSponsorA;
+static _Atomic bool gWantBeatA;
+static inline void CLDUpdateWanted(void) {
+    atomic_store(&gWanted, atomic_load(&gWantSponsorA) || atomic_load(&gWantBeatA) || atomic_load(&gWantSpeech));
+}
 void CLDSponsorAudioWantSpeech(BOOL on) {
     atomic_store(&gWantSpeech, on);
-    atomic_store(&gWanted, gWantSponsor || gWantBeat || on);
+    CLDUpdateWanted();
 }
 
 #pragma mark - catching the player's output
 
 // AudioUnit: the render callback TikTok's player installs is wrapped — TikTok's runs, then its output is copied.
 typedef struct { AURenderCallback proc; void *refCon; AudioUnit unit; } CLDWrapped;
-#define MAX_UNITS 8
+#define MAX_UNITS 32
+static os_unfair_lock gFmtLock = OS_UNFAIR_LOCK_INIT;
 static struct { AudioUnit unit; AudioStreamBasicDescription f; } gUnitFmt[MAX_UNITS];
-static const AudioStreamBasicDescription *CLDUnitFormat(AudioUnit u) {
-    for (int i = 0; i < MAX_UNITS; i++) if (gUnitFmt[i].unit == u) return &gUnitFmt[i].f;
-    return NULL;
+static int gUnitNext = 0;
+static BOOL CLDUnitFormatCopy(AudioUnit u, AudioStreamBasicDescription *out) {
+    if (!os_unfair_lock_trylock(&gFmtLock)) return NO;
+    BOOL found = NO;
+    for (int i = 0; i < MAX_UNITS; i++) {
+        if (gUnitFmt[i].unit == u) { *out = gUnitFmt[i].f; found = YES; break; }
+    }
+    os_unfair_lock_unlock(&gFmtLock);
+    return found;
 }
 static void CLDUnitFormatSet(AudioUnit u, const AudioStreamBasicDescription *f) {
-    int free = -1;
+    os_unfair_lock_lock(&gFmtLock);
+    int slot = -1;
     for (int i = 0; i < MAX_UNITS; i++) {
-        if (gUnitFmt[i].unit == u) { gUnitFmt[i].f = *f; return; }
-        if (!gUnitFmt[i].unit && free < 0) free = i;
+        if (gUnitFmt[i].unit == u) { gUnitFmt[i].f = *f; os_unfair_lock_unlock(&gFmtLock); return; }
+        if (!gUnitFmt[i].unit && slot < 0) slot = i;
     }
-    if (free >= 0) { gUnitFmt[free].f = *f; gUnitFmt[free].unit = u; }
+    if (slot < 0) { slot = gUnitNext++ % MAX_UNITS; }
+    gUnitFmt[slot].f = *f;
+    gUnitFmt[slot].unit = u;
+    os_unfair_lock_unlock(&gFmtLock);
 }
 
 static OSStatus CLDRender(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *io) {
     CLDWrapped *w = (CLDWrapped *)ref;
     OSStatus st = w->proc ? w->proc(w->refCon, flags, ts, bus, frames, io) : noErr;
     if (st == noErr && !(flags && (*flags & kAudioUnitRenderAction_OutputIsSilence))) {
-        const AudioStreamBasicDescription *f = CLDUnitFormat(w->unit);
         AudioStreamBasicDescription def;
-        if (!f) {   // never told: the RemoteIO default on iOS is 32-bit float, non-interleaved
+        if (!CLDUnitFormatCopy(w->unit, &def)) {   // never told: the RemoteIO default on iOS is 32-bit float, non-interleaved
             memset(&def, 0, sizeof def);
             def.mFormatID = kAudioFormatLinearPCM;
             def.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsNonInterleaved;
             def.mBitsPerChannel = 32;
             def.mChannelsPerFrame = io && io->mNumberBuffers ? io->mNumberBuffers : 1;
             def.mSampleRate = 44100;
-            f = &def;
         }
-        CLDRingPush((uintptr_t)w->unit, f, io, frames);
+        CLDRingPush((uintptr_t)w->unit, &def, io, frames);
     }
     return st;
 }
@@ -262,25 +277,38 @@ static OSStatus cld_AudioUnitSetProperty(AudioUnit u, AudioUnitPropertyID pid, A
 }
 
 // AudioQueue: the format is known at creation; each buffer handed to the queue is copied on its way out.
-#define MAX_QUEUES 8
+#define MAX_QUEUES 32
 static struct { AudioQueueRef q; AudioStreamBasicDescription f; } gQueueFmt[MAX_QUEUES];
+static int gQueueNext = 0;
 static OSStatus cld_AudioQueueNewOutput(const AudioStreamBasicDescription *f, AudioQueueOutputCallback cb, void *ud, CFRunLoopRef rl, CFStringRef mode, UInt32 flags, AudioQueueRef *out) {
     OSStatus st = AudioQueueNewOutput(f, cb, ud, rl, mode, flags, out);
     if (st == noErr && out && *out && f) {
-        for (int i = 0; i < MAX_QUEUES; i++) if (!gQueueFmt[i].q || gQueueFmt[i].q == *out) { gQueueFmt[i].q = *out; gQueueFmt[i].f = *f; break; }
+        os_unfair_lock_lock(&gFmtLock);
+        int slot = -1;
+        for (int i = 0; i < MAX_QUEUES; i++) {
+            if (gQueueFmt[i].q == *out) { slot = i; break; }
+            if (!gQueueFmt[i].q && slot < 0) slot = i;
+        }
+        if (slot < 0) slot = gQueueNext++ % MAX_QUEUES;
+        gQueueFmt[slot].q = *out;
+        gQueueFmt[slot].f = *f;
+        os_unfair_lock_unlock(&gFmtLock);
     }
     return st;
 }
 static OSStatus cld_AudioQueueEnqueueBuffer(AudioQueueRef q, AudioQueueBufferRef b, UInt32 n, const AudioStreamPacketDescription *pd) {
     if (b && b->mAudioDataByteSize && atomic_load_explicit(&gWanted, memory_order_relaxed)) {
-        for (int i = 0; i < MAX_QUEUES; i++) {
-            if (gQueueFmt[i].q != q) continue;
-            const AudioStreamBasicDescription *f = &gQueueFmt[i].f;
-            if (f->mFormatID == kAudioFormatLinearPCM && f->mBytesPerFrame) {
-                AudioBufferList abl = { 1, { { f->mChannelsPerFrame, b->mAudioDataByteSize, b->mAudioData } } };
-                CLDRingPush((uintptr_t)q, f, &abl, b->mAudioDataByteSize / f->mBytesPerFrame);
+        AudioStreamBasicDescription fCopy;
+        BOOL found = NO;
+        if (os_unfair_lock_trylock(&gFmtLock)) {
+            for (int i = 0; i < MAX_QUEUES; i++) {
+                if (gQueueFmt[i].q == q) { fCopy = gQueueFmt[i].f; found = YES; break; }
             }
-            break;
+            os_unfair_lock_unlock(&gFmtLock);
+        }
+        if (found && fCopy.mFormatID == kAudioFormatLinearPCM && fCopy.mBytesPerFrame) {
+            AudioBufferList abl = { 1, { { fCopy.mChannelsPerFrame, b->mAudioDataByteSize, b->mAudioData } } };
+            CLDRingPush((uintptr_t)q, &fCopy, &abl, b->mAudioDataByteSize / fCopy.mBytesPerFrame);
         }
     }
     return AudioQueueEnqueueBuffer(q, b, n, pd);
@@ -655,7 +683,8 @@ void CLDSponsorAudioRun(BOOL on, BOOL (^enabled)(NSString *sid), void (^onHit)(N
         gOnHit = [onHit copy];
         gEnabledRef = [enabled copy];
         gWantSponsor = on;
-        atomic_store(&gWanted, gWantSponsor || gWantBeat || atomic_load(&gWantSpeech));
+        atomic_store(&gWantSponsorA, on);
+        CLDUpdateWanted();
         if (on && !gTimer) {
             gTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gQ);
             dispatch_source_set_timer(gTimer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)(0.05 * NSEC_PER_SEC), (uint64_t)(0.015 * NSEC_PER_SEC));
@@ -948,7 +977,7 @@ static void CLDBeatAnalyse(void) {
 void CLDBeatAudioRun(BOOL on, void (^onBeat)(double power)) {
     CLDAudioInstall();
     if (!gBQ) gBQ = dispatch_queue_create("meowtok.beat.audio", DISPATCH_QUEUE_SERIAL);
-    dispatch_async(gQ, ^{ gWantBeat = on; atomic_store(&gWanted, gWantSponsor || gWantBeat || atomic_load(&gWantSpeech)); });
+    dispatch_async(gQ, ^{ gWantBeat = on; atomic_store(&gWantBeatA, on); CLDUpdateWanted(); });
     dispatch_async(gBQ, ^{
         gOnBeat = [onBeat copy];
         if (on && !gBTimer) {

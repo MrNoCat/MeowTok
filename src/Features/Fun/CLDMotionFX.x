@@ -67,6 +67,15 @@ static void CLDFXPressIn(CALayer *l) {
     a.fillMode = kCAFillModeForwards;
     a.removedOnCompletion = NO;
     [l addAnimation:a forKey:@"cld.fx.in"];
+    // Failsafe: if touchesCancelled/touchesEnded is missed (gesture cancel / modal), unstick the 0.87x scale.
+    __weak CALayer *wl = l;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CALayer *sl = wl;
+        if (!sl || ![sl animationForKey:@"cld.fx.in"]) return;
+        UIView *v = [sl.delegate isKindOfClass:UIView.class] ? (UIView *)sl.delegate : nil;
+        if ([v isKindOfClass:UIControl.class] && ((UIControl *)v).isTracking) return;
+        [sl removeAnimationForKey:@"cld.fx.in"];
+    });
 }
 
 // The jelly (2.1.6: smoother, «как старый раздел «Анимации», но более плавно»): on release the button springs back

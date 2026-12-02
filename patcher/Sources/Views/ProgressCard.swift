@@ -216,8 +216,8 @@ struct ProgressCard: View {
     }
 
     private var modProgress: Double? {
-        if case .downloadingMod(let r, let t) = model.phase, t > 0 { return Double(r) / Double(t) }
-        if case .downloadingTikTok(let r, let t) = model.phase, t > 0 { return Double(r) / Double(t) }
+        if case .downloadingMod(let r, let t) = model.phase, t > 0 { return min(1, max(0, Double(r) / Double(t))) }
+        if case .downloadingTikTok(let r, let t) = model.phase, t > 0 { return min(1, max(0, Double(r) / Double(t))) }
         return nil
     }
 
@@ -253,7 +253,7 @@ struct ProgressCard: View {
     /// The four zsign stages as a 0…1 bar (no byte-level progress inside a stage).
     private var patchProgress: Double? {
         if case .patching(let s) = model.phase {
-            return (Double(s.rawValue) + (s == .zip ? max(0.05, model.packProgress) : 0.5)) / 4
+            return min(1, max(0, (Double(s.rawValue) + (s == .zip ? max(0.05, model.packProgress) : 0.5)) / 4))
         }
         return nil
     }
@@ -267,7 +267,7 @@ struct ProgressCard: View {
     }
 
     private var installProgress: Double? {
-        if case .transferring(let s, let t) = model.phase, t > 0 { return Double(s) / Double(t) }
+        if case .transferring(let s, let t) = model.phase, t > 0 { return min(1, max(0, Double(s) / Double(t))) }
         return nil
     }
 

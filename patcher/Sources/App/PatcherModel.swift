@@ -558,24 +558,47 @@ final class PatcherModel: ObservableObject {
         // Picker copies (tmp/…-Inbox) and "Open in" copies (Documents/Inbox) are ours to delete.
         let ownCopy = url.path.contains("/Documents/Inbox/") || url.path.hasPrefix(FileManager.default.temporaryDirectory.path)
             || url.path.contains("-Inbox/")
-        defer { if ownCopy { try? FileManager.default.removeItem(at: url) } }
+        var handedOff = false
+        defer { if ownCopy && !handedOff { try? FileManager.default.removeItem(at: url) } }
         do {
             switch Self.sniff(url) ?? expected {
             case .tiktok:
-                let fm = FileManager.default
-                try fm.createDirectory(at: Self.inputDir, withIntermediateDirectories: true)
-                if fm.fileExists(atPath: Self.tiktokURL.path) {
-                    try fm.removeItem(at: Self.tiktokURL)
+                let fileName = url.lastPathComponent
+                let dest = Self.tiktokURL
+                let dir = Self.inputDir
+                let needsScope = url.startAccessingSecurityScopedResource()
+                handedOff = true
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    defer {
+                        if needsScope { url.stopAccessingSecurityScopedResource() }
+                        if ownCopy { try? FileManager.default.removeItem(at: url) }
+                    }
+                    do {
+                        let fm = FileManager.default
+                        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                        if fm.fileExists(atPath: dest.path) {
+                            try fm.removeItem(at: dest)
+                        }
+                        try fm.copyItem(at: url, to: dest)
+                        let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
+                        let info = IPAInfo.read(dest, fileName: fileName)
+                        let file = TikTokFile(name: fileName, size: size, version: info.version, bundleID: info.bundleID)
+                        await MainActor.run {
+                            guard let self else { return }
+                            self.tiktok = file
+                            UserDefaults.standard.set(try? JSONEncoder().encode(file), forKey: "tiktokFile")
+                            UserDefaults.standard.removeObject(forKey: "tiktokServer")
+                            self.openTab = .patch
+                            Haptics.success()
+                        }
+                    } catch {
+                        await MainActor.run {
+                            self?.importError = error.localizedDescription
+                            Haptics.error()
+                        }
+                    }
                 }
-                try fm.copyItem(at: url, to: Self.tiktokURL)
-                let size = (try? fm.attributesOfItem(atPath: Self.tiktokURL.path)[.size] as? Int64) ?? 0
-                let info = IPAInfo.read(Self.tiktokURL, fileName: url.lastPathComponent)
-                let file = TikTokFile(name: url.lastPathComponent, size: size, version: info.version, bundleID: info.bundleID)
-                tiktok = file
-                UserDefaults.standard.set(try? JSONEncoder().encode(file), forKey: "tiktokFile")
-                UserDefaults.standard.removeObject(forKey: "tiktokServer")
-                openTab = .patch
-                Haptics.success()
+                return
             case .p12:
                 pendingP12 = PickedFile(name: url.lastPathComponent, data: try Data(contentsOf: url))
                 openTab = .signing

@@ -135,11 +135,16 @@ static void CLDStyleButtons(UIView *container) {
         if (!saved) {
             // Only TikTok's grey buttons are recoloured; a coloured one («Подписаться» in red) keeps its colour.
             BOOL neutral = CLDNeutral(cur, NULL) || !cur;
-            saved = @{ @"c": cur ?: (id)NSNull.null, @"r": @(b.layer.cornerRadius), @"n": @(neutral) };
+            saved = @{ @"c": cur ?: (id)NSNull.null, @"r": @(b.layer.cornerRadius), @"n": @(neutral), @"m": mine };
             objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        } else if (cur && ![cur isEqual:mine] && !CLDNeutral(cur, NULL)) {
+        } else if (cur && ![cur isEqual:mine] && ![cur isEqual:saved[@"m"]] && !CLDNeutral(cur, NULL)) {
             // TikTok changed the button's own colour since (followed → «Подписан»): take that as its colour now.
-            saved = @{ @"c": cur, @"r": saved[@"r"], @"n": @NO };
+            saved = @{ @"c": cur, @"r": saved[@"r"], @"n": @NO, @"m": mine };
+            objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if ([saved[@"n"] boolValue] && ![mine isEqual:saved[@"m"]]) {
+            NSMutableDictionary *upd = [saved mutableCopy];
+            upd[@"m"] = mine;
+            saved = upd;
             objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if ([saved[@"n"] boolValue] && ![cur isEqual:mine]) fill.backgroundColor = mine;

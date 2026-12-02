@@ -448,10 +448,11 @@ static void CLDInstallChannelHooks(void) {
             CLDSwizzle(cls, sDict, (IMP)cld_bdDeviceRegionParams, &gOrigBDParams);
         for (NSString *selName in @[ @"countryCode", @"regionCode", @"country", @"region" ]) {
             SEL s = NSSelectorFromString(selName);
+            IMP tmp1 = NULL, tmp2 = NULL;
             if ([cls instancesRespondToSelector:s])
-                CLDSwizzle(cls, s, (IMP)cld_bdCountry, &gOrigBDCountry);
+                CLDSwizzle(cls, s, (IMP)cld_bdCountry, gOrigBDCountry ? &tmp1 : &gOrigBDCountry);
             if ([cls respondsToSelector:s])
-                CLDSwizzle(object_getClass(cls), s, (IMP)cld_bdCountry, &gOrigBDCountry);
+                CLDSwizzle(object_getClass(cls), s, (IMP)cld_bdCountry, gOrigBDCountry ? &tmp2 : &gOrigBDCountry);
         }
     }
     CLDLog(@"region: PNS/BDRegion каналы установлены");
@@ -753,15 +754,16 @@ static void CLDInstallParityHooks(void) {
                            @"AFNetworkReachabilityManager", @"TTNetReachability" ]) {
         Class cls = NSClassFromString(n);
         if (!cls) continue;
+        IMP t1 = NULL, t2 = NULL, t3 = NULL, t4 = NULL, t5 = NULL, t6 = NULL;
         SEL sR = NSSelectorFromString(@"isReachable");
-        if ([cls instancesRespondToSelector:sR]) CLDSwizzle(cls, sR, (IMP)cld_isReachable, &gOrigIsReachable);
-        if ([cls respondsToSelector:sR]) CLDSwizzleClassMethod(cls, sR, (IMP)cld_isReachable, &gOrigIsReachable);
+        if ([cls instancesRespondToSelector:sR]) CLDSwizzle(cls, sR, (IMP)cld_isReachable, gOrigIsReachable ? &t1 : &gOrigIsReachable);
+        if ([cls respondsToSelector:sR]) CLDSwizzleClassMethod(cls, sR, (IMP)cld_isReachable, gOrigIsReachable ? &t2 : &gOrigIsReachable);
         SEL sC = NSSelectorFromString(@"isNetworkConnected");
-        if ([cls instancesRespondToSelector:sC]) CLDSwizzle(cls, sC, (IMP)cld_isNetConnected, &gOrigIsNetConnected);
-        if ([cls respondsToSelector:sC]) CLDSwizzleClassMethod(cls, sC, (IMP)cld_isNetConnected, &gOrigIsNetConnected);
+        if ([cls instancesRespondToSelector:sC]) CLDSwizzle(cls, sC, (IMP)cld_isNetConnected, gOrigIsNetConnected ? &t3 : &gOrigIsNetConnected);
+        if ([cls respondsToSelector:sC]) CLDSwizzleClassMethod(cls, sC, (IMP)cld_isNetConnected, gOrigIsNetConnected ? &t4 : &gOrigIsNetConnected);
         SEL sS = NSSelectorFromString(@"currentReachabilityStatus");
-        if ([cls instancesRespondToSelector:sS]) CLDSwizzle(cls, sS, (IMP)cld_reachStatus, &gOrigReachStatus);
-        if ([cls respondsToSelector:sS]) CLDSwizzleClassMethod(cls, sS, (IMP)cld_reachStatus, &gOrigReachStatus);
+        if ([cls instancesRespondToSelector:sS]) CLDSwizzle(cls, sS, (IMP)cld_reachStatus, gOrigReachStatus ? &t5 : &gOrigReachStatus);
+        if ([cls respondsToSelector:sS]) CLDSwizzleClassMethod(cls, sS, (IMP)cld_reachStatus, gOrigReachStatus ? &t6 : &gOrigReachStatus);
     }
     CLDLog(@"region: commonParams/reachability каналы установлены (parity)");
 }

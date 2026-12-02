@@ -63,12 +63,14 @@ static BOOL CLDCheckInternetReachable(void) {
     dispatch_once(&onceToken, ^{
         scHandle = dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", RTLD_LAZY);
         if (scHandle) {
-            createWithName = (SCNetworkReachabilityRef (*)(CFAllocatorRef, const char *))dlsym(scHandle, "SCNetworkReachabilityCreateWithName");
+            createWithName = (SCNetworkReachabilityRef (*)(CFAllocatorRef, const char *))dlsym(scHandle, "SCNetworkReachabilityCreateWithAddress");
             getFlags = (Boolean (*)(SCNetworkReachabilityRef, SCNetworkReachabilityFlags *))dlsym(scHandle, "SCNetworkReachabilityGetFlags");
         }
     });
     if (!createWithName || !getFlags) return YES;
-    SCNetworkReachabilityRef ref = createWithName(kCFAllocatorDefault, "www.tiktok.com");
+    // Zero-address reachability checks the local routing table without blocking the main thread on DNS.
+    uint8_t zeroAddr[16] = { 16, 2 /* AF_INET */ };
+    SCNetworkReachabilityRef ref = ((SCNetworkReachabilityRef (*)(CFAllocatorRef, const void *))createWithName)(kCFAllocatorDefault, zeroAddr);
     if (!ref) return YES;
     SCNetworkReachabilityFlags flags = 0;
     Boolean ok = getFlags(ref, &flags);
@@ -818,36 +820,40 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
                    [name localizedCaseInsensitiveContainsString:@"огон"] ||
                    [name containsString:@"🔥"]);
 
-    CLDStreakStickerCandidate *cand = _runtimeStickers[sid] ?: [CLDStreakStickerCandidate new];
-    cand.stickerID = sid;
-    if (pkg.length) cand.packageID = pkg;
-    if (res.length) cand.resourceID = res;
-    cand.displayName = name;
-    if (anim.length) cand.animateURL = anim;
-    if (stat.length) cand.staticURL = stat;
-    cand.stickerType = stType;
-    cand.width = w;
-    cand.height = h;
-    cand.isFireDefault = cand.isFireDefault || isFire;
-    cand.rawEmoticonModel = obj;
-    _runtimeStickers[sid] = cand;
+    NSArray *toSaveSnap = nil;
+    @synchronized(self) {
+        CLDStreakStickerCandidate *cand = _runtimeStickers[sid] ?: [CLDStreakStickerCandidate new];
+        cand.stickerID = sid;
+        if (pkg.length) cand.packageID = pkg;
+        if (res.length) cand.resourceID = res;
+        cand.displayName = name;
+        if (anim.length) cand.animateURL = anim;
+        if (stat.length) cand.staticURL = stat;
+        cand.stickerType = stType;
+        cand.width = w;
+        cand.height = h;
+        cand.isFireDefault = cand.isFireDefault || isFire;
+        cand.rawEmoticonModel = obj;
+        _runtimeStickers[sid] = cand;
 
-    NSMutableArray *toSave = [NSMutableArray array];
-    for (CLDStreakStickerCandidate *c in _runtimeStickers.allValues) {
-        [toSave addObject:@{
-            @"id": c.stickerID ?: @"",
-            @"pkg": c.packageID ?: @"",
-            @"res": c.resourceID ?: @"",
-            @"name": c.displayName ?: @"Стикер",
-            @"anim": c.animateURL ?: @"",
-            @"stat": c.staticURL ?: @"",
-            @"type": @(c.stickerType),
-            @"w": @(c.width),
-            @"h": @(c.height),
-            @"fire": @(c.isFireDefault)
-        }];
+        NSMutableArray *toSave = [NSMutableArray array];
+        for (CLDStreakStickerCandidate *c in _runtimeStickers.allValues) {
+            [toSave addObject:@{
+                @"id": c.stickerID ?: @"",
+                @"pkg": c.packageID ?: @"",
+                @"res": c.resourceID ?: @"",
+                @"name": c.displayName ?: @"Стикер",
+                @"anim": c.animateURL ?: @"",
+                @"stat": c.staticURL ?: @"",
+                @"type": @(c.stickerType),
+                @"w": @(c.width),
+                @"h": @(c.height),
+                @"fire": @(c.isFireDefault)
+            }];
+        }
+        toSaveSnap = [toSave copy];
     }
-    [_db setObject:toSave forKey:kCapturedStickersKey];
+    if (toSaveSnap) [_db setObject:toSaveSnap forKey:kCapturedStickersKey];
 }
 
 static NSString * const kOwnStickersKey = @"streak.stickers.own";   // [{id, name, data: archived model}]
@@ -2133,6 +2139,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 NSTimeInterval delay = sent ? (kSendMinGap + (arc4random_uniform(40) / 10.0)) : 0.5;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
+                    if (taskGen != self->_queueGeneration) return;
                     self->_isSendingQueueActive = NO;
                     [self->_queuedCIDs removeObject:cid];
                     [self pumpSendQueue];
@@ -2171,6 +2178,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
         CLDLoadConversation(cid);
         [self journal:@"%@: диалог не загружен TikTok — загружаю и пробую снова", name];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gen != self->_queueGeneration || !self.isEnabled) { if (completion) completion(NO); return; }
             [self performAtomicSendForEntry:entry accountUID:accountUID generation:gen completion:completion];
         });
         return;
@@ -2254,7 +2262,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 NSString *shareWhy = nil;
                 CLDStreakStickerCandidate *stk = self.contentType == CLDStreakContentTypeSticker ? [self resolvedActiveStickerCandidate] : nil;
                 if (stk.rawEmoticonModel) sendAccepted = CLDShareSendSticker(cid, stk.rawEmoticonModel, &shareWhy);
-                if (!sendAccepted) sendAccepted = CLDShareSendText(cid, CLDConfiguredText(self.customText), &shareWhy);
+                if (!sendAccepted && self.contentType != CLDStreakContentTypeSticker) sendAccepted = CLDShareSendText(cid, CLDConfiguredText(self.customText), &shareWhy);
                 [self journal:@"%@: контроллер не принял (%@ → %@); через «Поделиться»: %@", name, NSStringFromClass([msg class]),
                  NSStringFromClass([conv class]), sendAccepted ? @"отправлено" : (shareWhy ?: @"ошибка")];
             }
@@ -2943,8 +2951,10 @@ static NSString *CLDConfiguredText(NSString *raw) {
 
 - (NSArray<NSString *> *)knownUIDs {
     NSDictionary *all = [self contacts];
-    return [all keysSortedByValueUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        return [b[@"seen"] compare:a[@"seen"]];
+    return [all keysSortedByValueUsingComparator:^NSComparisonResult(id a, id b) {
+        NSDate *da = ([a isKindOfClass:NSDictionary.class] && [a[@"seen"] isKindOfClass:NSDate.class]) ? a[@"seen"] : NSDate.distantPast;
+        NSDate *db = ([b isKindOfClass:NSDictionary.class] && [b[@"seen"] isKindOfClass:NSDate.class]) ? b[@"seen"] : NSDate.distantPast;
+        return [db compare:da];
     }];
 }
 

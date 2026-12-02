@@ -6,6 +6,7 @@ class ZSignAsset
 {
 public:
 	ZSignAsset();
+	~ZSignAsset();
 
 public:
 	bool Init(const string& strCertFile, 

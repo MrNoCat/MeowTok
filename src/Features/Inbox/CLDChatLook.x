@@ -130,8 +130,8 @@ static void CLDChatLookApply(UIViewController *vc) {
         if (v.hidden || v.alpha < 0.01) continue;
         CGRect f = [v convertRect:v.bounds toView:root];
         NSString *cls = NSStringFromClass(v.class);
-        // the text input's capsule at the bottom
-        if (!inList && ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) && CGRectGetMinY(f) > H * 0.6) {
+        // the text input's capsule at the bottom (threshold 0.35 so raised keyboard still matches)
+        if (!inList && ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) && CGRectGetMinY(f) > H * 0.35) {
             UIView *box = v;
             for (int up = 0; up < 3 && box.superview && box.superview != root; up++) {
                 CGRect bf = [box.superview convertRect:box.superview.bounds toView:root];
@@ -150,7 +150,7 @@ static void CLDChatLookApply(UIViewController *vc) {
             continue;
         }
         // the buttons round the input (camera, gallery, stickers, «+», the heart)
-        if (!inList && [v isKindOfClass:UIButton.class] && CGRectGetMinY(f) > H * 0.72 && f.size.width >= 30 && f.size.width <= 52
+        if (!inList && [v isKindOfClass:UIButton.class] && CGRectGetMinY(f) > H * 0.35 && f.size.width >= 30 && f.size.width <= 52
             && f.size.height >= 30 && f.size.height <= 52) {
             [bottom addObject:v];
             continue;

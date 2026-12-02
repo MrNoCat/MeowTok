@@ -19,18 +19,21 @@ static void CLDStreakWakeRun(NSString *why, void (^done)(void)) {
     __block BOOL finished = NO;
     __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
     void (^finish)(void) = ^{
-        if (finished) return;
-        finished = YES;
-        if (done) done();
-        if (task != UIBackgroundTaskInvalid) { [UIApplication.sharedApplication endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
+        dispatch_block_t end = ^{
+            if (finished) return;
+            finished = YES;
+            if (done) done();
+            if (task != UIBackgroundTaskInvalid) { [UIApplication.sharedApplication endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
+        };
+        if (NSThread.isMainThread) end(); else dispatch_async(dispatch_get_main_queue(), end);
     };
     if (!CLDStreak.shared.isEnabled) { finish(); return; }
     task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"meowtok.streak" expirationHandler:^{ finish(); }];
     static int said;
     if (said++ < 6) CLDLog(@"streak wake: %@ (app %ld)", why, (long)UIApplication.sharedApplication.applicationState);
     @try { [CLDStreak.shared evaluateScheduleTriggerWithReason:why]; } @catch (__unused NSException *e) {}
-    // the round sends one by one; 25 s covers a day's list and stays under iOS's 30 s
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
+    // Keep background fetch/push wake short enough to avoid iOS throttling while giving streak sends time to complete.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
 }
 
 %group WakeFetch

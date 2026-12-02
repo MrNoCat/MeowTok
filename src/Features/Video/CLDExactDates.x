@@ -150,8 +150,9 @@ static void CLDDateElementSoon(id element, id model, BOOL wholeOnly, BOOL repost
                 UILabel *time = CLDKV(e, @"timeLabel");
                 NSString *date = CLDExactDate(t);
                 if ([time isKindOfClass:UILabel.class] && date) {
-                    NSRange r = CLDRelativeRange(time.text);
-                    CLDPinLabelText(time, r.location == NSNotFound ? date : [time.text stringByReplacingCharactersInRange:r withString:date]);
+                    NSString *origText = CLDLabelAskedText(time) ?: time.text;
+                    NSRange r = CLDRelativeRange(origText);
+                    CLDPinLabelText(time, r.location == NSNotFound ? date : [origText stringByReplacingCharactersInRange:r withString:date]);
                     return;
                 }
             } else t = CLDCreateTime(aweme);

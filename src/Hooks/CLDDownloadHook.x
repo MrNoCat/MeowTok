@@ -225,11 +225,21 @@ static BOOL CLDPanelHasDownload(NSArray<UIView *> *rows) {
 // 0.69 (owner: «на видео, где нет кнопки «Скачать», мод сам её добавляет»): not only stories — any
 // share panel for a post that came without TikTok's own download tile (the author switched
 // downloads off) gets ours; tapping it opens the same «Скачать» sheet (video / photos / audio).
+static const void *kTileRoomKey = &kTileRoomKey;
+
 static void CLDAddStoryTile(UIViewController *vc) {
     if (![CLDSettings.shared boolForKey:@"feature.downloads"] || !vc.view.window) return;
     NSArray<UIView *> *rows = CLDShareRows(vc.view);
     if (CLDPanelHasDownload(rows)) {   // TikTok's own is there: ours never stays next to it
         UIView *mine = objc_getAssociatedObject(vc, kStoryTileKey);
+        UICollectionView *cv = [mine.superview isKindOfClass:UICollectionView.class] ? (UICollectionView *)mine.superview : nil;
+        NSNumber *room = cv ? objc_getAssociatedObject(cv, kTileRoomKey) : nil;
+        if (cv && room) {
+            UIEdgeInsets in = cv.contentInset;
+            in.left = MAX(0, in.left - room.doubleValue);
+            cv.contentInset = in;
+            objc_setAssociatedObject(cv, kTileRoomKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         [mine removeFromSuperview];
         objc_setAssociatedObject(vc, kStoryTileKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -299,7 +309,6 @@ static void CLDAddStoryTile(UIViewController *vc) {
         NSInteger sec0 = cv.numberOfSections > 0 && [cv numberOfItemsInSection:0] > 0 ? 0 : -1;
         UICollectionViewLayoutAttributes *fa = sec0 == 0 ? [cv.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]] : nil;
         if (fa) first = fa.frame;
-        static const void *kTileRoomKey = &kTileRoomKey;
         CGFloat w = last.bounds.size.width, room = w + gap;
         CGFloat had = [objc_getAssociatedObject(cv, kTileRoomKey) doubleValue];
         if (fabs(had - room) > 0.5) {

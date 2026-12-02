@@ -106,6 +106,8 @@ static void CLDShapeCover(UIView *iv) {
             // A reused cell now shows something else (an avatar, a sticker): take ours off.
             objc_setAssociatedObject(self, kCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             CLDRound((UIView *)self, NO);
+            UICollectionViewCell *cell = CLDCellOf((UIImageView *)self);
+            if (cell) CLDRound(cell.contentView, NO);
         }
     } @catch (__unused NSException *e) {}
 }

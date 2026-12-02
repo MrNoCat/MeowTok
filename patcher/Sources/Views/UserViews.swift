@@ -121,37 +121,39 @@ struct ProfileSheet: View {
     var body: some View {
         ZStack {
             Palette.bg.ignoresSafeArea()
-            VStack(spacing: 14) {
-                HStack {
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 28)).foregroundColor(Palette.muted)
+            ScrollView {
+                VStack(spacing: 14) {
+                    HStack {
+                        Spacer()
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 28)).foregroundColor(Palette.muted)
+                        }
+                        .accessibilityLabel(T("Закрыть"))
                     }
-                    .accessibilityLabel(T("Закрыть"))
-                }
-                AvatarView(path: user.avatar, size: 96, fallback: user.handle)
-                NickText(text: user.nick, style: user.style, size: 24)
-                Text("@\(user.handle)").font(Font2.rounded(15)).foregroundColor(Palette.muted)
-                if let b = user.style?.badges, !b.isEmpty {
-                    VStack(spacing: 8) {
-                        ForEach(b) { badge in
-                            HStack(spacing: 10) {
-                                BadgeChip(badge: badge, size: 28)
-                                Text(BadgeNames.title(badge.title)).font(Font2.rounded(15, .medium)).foregroundColor(Palette.text)
-                                Spacer()
+                    AvatarView(path: user.avatar, size: 96, fallback: user.handle)
+                    NickText(text: user.nick, style: user.style, size: 24)
+                    Text("@\(user.handle)").font(Font2.rounded(15)).foregroundColor(Palette.muted)
+                    if let b = user.style?.badges, !b.isEmpty {
+                        VStack(spacing: 8) {
+                            ForEach(b) { badge in
+                                HStack(spacing: 10) {
+                                    BadgeChip(badge: badge, size: 28)
+                                    Text(BadgeNames.title(badge.title)).font(Font2.rounded(15, .medium)).foregroundColor(Palette.text)
+                                    Spacer()
+                                }
                             }
                         }
+                        .card(padding: 14)
                     }
-                    .card(padding: 14)
+                    if let tg = user.tg, let url = URL(string: "https://t.me/\(tg)") {
+                        Link(destination: url) { Label("Telegram", systemImage: "paperplane.fill") }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
                 }
-                if let tg = user.tg, let url = URL(string: "https://t.me/\(tg)") {
-                    Link(destination: url) { Label("Telegram", systemImage: "paperplane.fill") }
-                        .buttonStyle(PrimaryButtonStyle())
-                }
-                Spacer()
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
         }
         .preferredColorScheme(.dark)
     }

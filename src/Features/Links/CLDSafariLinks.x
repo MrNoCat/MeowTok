@@ -154,7 +154,7 @@ BOOL CLDModDisabled(void);
     NSString *name = [roles isKindOfClass:NSArray.class] && [roles.firstObject isKindOfClass:NSDictionary.class] ? roles.firstObject[@"UISceneDelegateClassName"] : nil;
     // A Swift class name in Info.plist may be «Module.Class»: NSClassFromString takes that form too.
     Class sd = name.length ? NSClassFromString(name) : nil;
-    if (sd && class_getInstanceMethod(sd, @selector(scene:openURLContexts:)) && class_getInstanceMethod(sd, @selector(scene:willConnectToSession:options:))) {
+    if (sd && (class_getInstanceMethod(sd, @selector(scene:openURLContexts:)) || class_getInstanceMethod(sd, @selector(scene:willConnectToSession:options:)))) {
         %init(SceneLinks, CLDSceneDelegate = sd);
         CLDLog(@"safari link: meowtok:// on %@", name);
     } else CLDLog(@"safari link: no scene delegate to take meowtok:// (%@)", name ?: @"-");

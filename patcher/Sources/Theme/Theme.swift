@@ -148,7 +148,7 @@ struct Pill: View {
     var body: some View {
         HStack(spacing: 5) {
             if let icon { Image(systemName: icon).font(.system(size: 11, weight: .bold)) }
-            Text(text).font(Font2.rounded(12, .semibold))
+            Text(text).font(Font2.rounded(12, .semibold)).lineLimit(1)
         }
         .foregroundColor(tint)
         .padding(.horizontal, 10)

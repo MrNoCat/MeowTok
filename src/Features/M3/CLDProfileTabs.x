@@ -40,6 +40,9 @@ static void CLDStyleProfileTabs(UIView *bar) {
         if (!sv || !CLDProfileTabsOn()) {
             [capsule removeFromSuperview];
             [pill removeFromSuperview];
+            for (UIView *v in sv.subviews) {
+                if (v.bounds.size.height <= 3 && v.bounds.size.width >= 20 && v.bounds.size.width < sv.bounds.size.width * 0.6) v.alpha = 1;
+            }
             objc_setAssociatedObject(bar, kPillTargetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
@@ -49,7 +52,7 @@ static void CLDStyleProfileTabs(UIView *bar) {
             if (v == capsule || v == pill) continue;
             NSString *n = NSStringFromClass(v.class);
             if ([n hasPrefix:@"TTKProfileTab"] && [n hasSuffix:@"Button"]) [buttons addObject:v];
-            else if (v.bounds.size.height <= 3 && v.bounds.size.width >= 20) underline = v;
+            else if (v.bounds.size.height <= 3 && v.bounds.size.width >= 20 && v.bounds.size.width < sv.bounds.size.width * 0.6) underline = v;
         }
         if (buttons.count < 2) return;
         CGRect all = CGRectNull;

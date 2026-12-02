@@ -179,7 +179,6 @@ static void CLDReadAllNow(void) {
                     if ([cid isKindOfClass:NSString.class] && [cid length] && (![unread respondsToSelector:@selector(longLongValue)] || [unread longLongValue] > 0))
                         [ids addObject:cid];
                 }
-                if (ids.count) break;
             }
         }
         Class rm = NSClassFromString(@"AWEIMMessageAddedReadManager");

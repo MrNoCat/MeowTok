@@ -1899,7 +1899,10 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     [self styleLayout];
     CLDM3Item *plus = [self plusItem];
     UIView *src = plus.source;
-    if (src && self.tabBar && objc_getAssociatedObject(src, kGhostKey)) CLDMoveGhost(src, [self plusTargetInBar]);
+    if (src && self.tabBar && objc_getAssociatedObject(src, kGhostKey)) {
+        CLDMoveGhost(src, [self plusTargetInBar]);
+        if (!CGRectIsEmpty(gPlusTopRect)) gPlusButton = src;
+    }
 }
 
 - (void)layoutItems {

@@ -145,6 +145,7 @@ struct ReviewEditor: View {
     var body: some View {
         ZStack {
             Palette.bg.ignoresSafeArea()
+            ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Text(existing == nil ? T("Отзыв о %@", product.name) : T("Изменить отзыв"))
@@ -204,9 +205,10 @@ struct ReviewEditor: View {
                 if let e = account.error {
                     Text(e).font(Font2.rounded(13)).foregroundColor(Palette.danger)
                 }
-                Spacer()
+                Spacer(minLength: 24)
             }
             .padding(.horizontal, 16)
+            }
         }
         .preferredColorScheme(.dark)
         .onAppear {
