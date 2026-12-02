@@ -76,7 +76,10 @@ jobs:
 
       - name: Build MeowPatcher.ipa (iOS Patcher app)
         run: |
-          bash patcher/scripts/build-patcher.sh
+          if ! bash patcher/scripts/build-patcher.sh; then
+            grep -E "error:|fatal error:|Undefined symbols|ld: " patcher/build.log | head -n 15 | sed 's/^/::error::/'
+            exit 1
+          fi
           mkdir -p dist
           PATCHER_VER=$(grep -i '^Version:' patcher/control | awk '{print $2}')
           echo "PATCHER_VER=$PATCHER_VER" >> "$GITHUB_ENV"
