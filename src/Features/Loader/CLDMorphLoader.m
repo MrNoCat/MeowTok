@@ -68,6 +68,7 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     if (self.window) [self refreshColor];
+    else [self stopAnimating];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
@@ -141,11 +142,6 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
     _animating = NO;
     [_shape removeAllAnimations];
     _shape.hidden = YES;
-}
-
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    if (!self.window) [self stopAnimating];
 }
 
 @end
