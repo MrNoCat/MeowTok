@@ -112,16 +112,17 @@
     _track.path = [UIBezierPath bezierPathWithRoundedRect:tr cornerRadius:tr.size.height / 2].CGPath;
     if (d == CLDDesignNewYear) {
         CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        UIColor *gold = [CLDTheme colorFromHex:pal.accent];
         _track.fillColor = (self.on ? [CLDTheme colorFromHex:pal.secondary] : [CLDTheme colorFromHex:pal.surface2]).CGColor;
-        _track.strokeColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:self.on ? 0.85 : 0.35].CGColor;
-        _track.lineWidth = 1.25;
+        _track.strokeColor = [gold colorWithAlphaComponent:self.on ? 0.82 : 0.28].CGColor;
+        _track.lineWidth = 1.05;
         _knob.backgroundColor = [CLDTheme colorFromHex:self.on ? pal.frost : pal.textMuted];
-        _knob.layer.borderWidth = self.on ? 1.5 : 0;
-        _knob.layer.borderColor = [CLDTheme colorFromHex:pal.accent].CGColor;
-        _knob.layer.shadowColor = UIColor.blackColor.CGColor;
-        _knob.layer.shadowOpacity = 0.22;
-        _knob.layer.shadowRadius = 4;
-        _knob.layer.shadowOffset = CGSizeMake(0, 2);
+        _knob.layer.borderWidth = self.on ? 1.35 : 0;
+        _knob.layer.borderColor = gold.CGColor;
+        _knob.layer.shadowColor = (self.on ? gold : UIColor.blackColor).CGColor;
+        _knob.layer.shadowOpacity = self.on ? 0.38 : 0.20;
+        _knob.layer.shadowRadius = self.on ? 4.5 : 3.5;
+        _knob.layer.shadowOffset = CGSizeMake(0, self.on ? 1 : 2);
         _knobRim.hidden = YES;
     } else if (d == CLDDesignMaterial) {
         _knob.layer.borderWidth = 0;
@@ -222,9 +223,13 @@
     _knob.layer.cornerRadius = kr.size.height / 2;
     if (t.design == CLDDesignNewYear) {
         CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        UIColor *gold = [CLDTheme colorFromHex:pal.accent];
         _knob.backgroundColor = [CLDTheme colorFromHex:self.on ? pal.frost : pal.textMuted];
-        _knob.layer.borderWidth = self.on ? 1.5 : 0;
-        _knob.layer.borderColor = [CLDTheme colorFromHex:pal.accent].CGColor;
+        _knob.layer.borderWidth = self.on ? 1.35 : 0;
+        _knob.layer.borderColor = gold.CGColor;
+        _knob.layer.shadowColor = (self.on ? gold : UIColor.blackColor).CGColor;
+        _knob.layer.shadowOpacity = self.on ? 0.38 : 0.20;
+        _knob.layer.shadowRadius = self.on ? 4.5 : 3.5;
     } else if (t.design == CLDDesignMaterial) { _knob.layer.borderWidth = 0; [self m3Knob]; }
     else if (t.design == CLDDesignNothing) { _knob.layer.borderWidth = 0; _knob.backgroundColor = self.on ? t.bg : [t.textPrimary colorWithAlphaComponent:0.85]; }
     else { _knob.layer.borderWidth = 0; _knob.backgroundColor = [UIColor colorWithWhite:1 alpha:_pressed ? 0.72 : 0.97]; }

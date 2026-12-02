@@ -11,6 +11,8 @@
 @implementation CLDSparkChip {
     CAShapeLayer *_mask;
     CAShapeLayer *_ring;
+    CAGradientLayer *_nyGloss;   // New Year: subtle 3D glass bauble highlight
+    CAShapeLayer *_nyCap;        // New Year: tiny golden ornament crown at top
     UIImageView *_glyph;
 }
 @synthesize glyph = _glyph;
@@ -60,23 +62,44 @@
             _ring.lineWidth = 1.2;
             break;
         case CLDDesignNewYear: {
-            // Christmas ornament medallion: warm festive bauble with golden rim!
+            // 3D Christmas ornament medallion: warm festive bauble with specular glass sheen, golden crown & rim
             CLDNewYearPalette pal = CLDNewYearCurrentPalette();
             UIColor *gold = [CLDTheme colorFromHex:pal.accent];
             UIColor *berry = [CLDTheme colorFromHex:pal.secondary];
-            self.backgroundColor = _soft ? [berry colorWithAlphaComponent:0.26] : berry;
+            self.backgroundColor = _soft ? [berry colorWithAlphaComponent:0.24] : berry;
             _glyph.tintColor = _soft ? gold : [CLDTheme colorFromHex:pal.frost];
-            _ring.lineWidth = 1.45;
-            _ring.strokeColor = [gold colorWithAlphaComponent:_soft ? 0.62 : 0.90].CGColor;
+            _ring.lineWidth = 1.25;
+            _ring.strokeColor = [gold colorWithAlphaComponent:_soft ? 0.56 : 0.88].CGColor;
+            if (!_nyGloss) {
+                _nyGloss = [CAGradientLayer layer];
+                _nyGloss.startPoint = CGPointMake(0.15, 0.05);
+                _nyGloss.endPoint = CGPointMake(0.85, 0.85);
+                [self.layer insertSublayer:_nyGloss below:_ring];
+            }
+            _nyGloss.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:_soft ? 0.16 : 0.28].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            ];
+            if (!_nyCap) {
+                _nyCap = [CAShapeLayer layer];
+                [self.layer addSublayer:_nyCap];
+            }
+            _nyCap.fillColor = [gold colorWithAlphaComponent:_soft ? 0.65 : 0.92].CGColor;
             break;
         }
         default:
+            [_nyGloss removeFromSuperlayer]; _nyGloss = nil;
+            [_nyCap removeFromSuperlayer]; _nyCap = nil;
             // MeowTok signature squircle chip: soft tinted fill + subtle glowing accent rim.
             self.backgroundColor = _soft ? [t.accentBright colorWithAlphaComponent:0.18] : t.accentBright;
             _glyph.tintColor     = _soft ?  t.accentBright : t.accentPillFg;
             _ring.lineWidth = _soft ? 1.15 : 0;
             _ring.strokeColor = _soft ? [t.accentBright colorWithAlphaComponent:0.38].CGColor : UIColor.clearColor.CGColor;
             break;
+    }
+    if (t.design != CLDDesignNewYear) {
+        [_nyGloss removeFromSuperlayer]; _nyGloss = nil;
+        [_nyCap removeFromSuperlayer]; _nyCap = nil;
     }
     [self setNeedsLayout];
 }
@@ -97,6 +120,19 @@
     }
     _mask.path = shape.CGPath;
     _ring.frame = self.bounds;
+    if (_nyGloss) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _nyGloss.frame = self.bounds;
+        if (_nyCap) {
+            CGFloat cw = MAX(6.0, self.bounds.size.width * 0.28);
+            CGFloat ch = 3.2;
+            _nyCap.frame = self.bounds;
+            _nyCap.path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake((self.bounds.size.width - cw) * 0.5, 1.5, cw, ch)
+                                                     cornerRadius:1.2].CGPath;
+        }
+        [CATransaction commit];
+    }
     if (d == CLDDesignMaterial) {
         CGRect r = CGRectInset(self.bounds, 1.6, 1.6);
         _ring.path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:MIN(r.size.width, r.size.height) * 0.30].CGPath;

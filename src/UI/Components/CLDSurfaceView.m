@@ -14,6 +14,7 @@
     UIView *_content;
     UIVisualEffectView *_glass;
     CAGradientLayer *_glassFill;   // 2.1.9: the light card's veil (no backdrop)
+    CAGradientLayer *_nySheen;     // New Year: subtle frosted diagonal winter gradient
     CAGradientLayer *_rim;
     CAShapeLayer *_rimMask;
     NSInteger _builtFor;
@@ -47,6 +48,7 @@
 
 - (void)dropGlass {
     [_glassFill removeFromSuperlayer]; _glassFill = nil;
+    [_nySheen removeFromSuperlayer]; _nySheen = nil;
     [_glass removeFromSuperview]; _glass = nil;
     [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
 }
@@ -124,20 +126,36 @@
             self.layer.shadowOffset = CGSizeMake(0, 4);
         }
     } else if (d == CLDDesignNewYear && !_bare) {
-        // Festive winter card: deep evergreen/midnight fill, frosted golden rim & sculpted snowdrift cap on top!
+        // Festive winter card: frosted diagonal winter gradient, balanced golden hairline & sculpted snowdrift cap!
         CLDNewYearPalette pal = CLDNewYearCurrentPalette();
-        self.backgroundColor = [CLDTheme colorFromHex:pal.surface];
-        self.layer.borderWidth = 1.15;
-        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.34].CGColor;
-        self.layer.shadowOpacity = _elevated ? 0.30 : 0.14;
+        UIColor *s1 = [CLDTheme colorFromHex:pal.surface];
+        UIColor *s2 = [CLDTheme colorFromHex:pal.surface2];
+        self.backgroundColor = s1;
+        if (!_nySheen) {
+            _nySheen = [CAGradientLayer layer];
+            _nySheen.cornerCurve = kCACornerCurveContinuous;
+            _nySheen.startPoint = CGPointMake(0.0, 0.0);
+            _nySheen.endPoint = CGPointMake(1.0, 1.0);
+            [self.layer insertSublayer:_nySheen atIndex:0];
+        }
+        _nySheen.colors = @[
+            (id)[s2 colorWithAlphaComponent:0.94].CGColor,
+            (id)[s1 colorWithAlphaComponent:0.98].CGColor,
+        ];
+        _nySheen.cornerRadius = [self shownRadius];
+        self.layer.borderWidth = 0.95;
+        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.36].CGColor;
+        self.layer.shadowOpacity = _elevated ? 0.28 : 0.14;
         self.layer.shadowColor = UIColor.blackColor.CGColor;
         self.layer.shadowRadius = _elevated ? 18 : 10;
         self.layer.shadowOffset = CGSizeMake(0, _elevated ? 8 : 4);
     } else if (_bare) {
+        [_nySheen removeFromSuperlayer]; _nySheen = nil;
         self.backgroundColor = UIColor.clearColor;
         self.layer.borderWidth = 0;
         self.layer.shadowOpacity = 0;
     } else {
+        [_nySheen removeFromSuperlayer]; _nySheen = nil;
         // MeowTok signature floating card: soft tonal fill + subtle accent-tinted rim.
         self.backgroundColor = t.surface;
         self.layer.borderWidth = 1.0;
@@ -157,7 +175,14 @@
     [super layoutSubviews];
     if (_builtFor != CLDTheme.shared.design) [self applyTheme];   // the style changed while we were off screen
     CGFloat R = [self shownRadius];
-    if (fabs(self.layer.cornerRadius - R) > 0.1) { self.layer.cornerRadius = R; _glass.layer.cornerRadius = R; _glassFill.cornerRadius = R; }
+    if (fabs(self.layer.cornerRadius - R) > 0.1) { self.layer.cornerRadius = R; _glass.layer.cornerRadius = R; _glassFill.cornerRadius = R; _nySheen.cornerRadius = R; }
+    if (_nySheen) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _nySheen.frame = self.bounds;
+        _nySheen.cornerRadius = R;
+        [CATransaction commit];
+    }
     if (self.layer.shadowOpacity > 0)   // 2.1.9: from the outline (no offscreen pass per frame)
         self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:R].CGPath;
     if (_glassFill) {
@@ -180,6 +205,6 @@
         [self sendSubviewToBack:_glass];
     }
     [self bringSubviewToFront:_content];
-    CLDNewYearApplySnowCap(self, R, 8.5, CLDTheme.shared.design == CLDDesignNewYear && !_bare);
+    CLDNewYearApplySnowCap(self, R, 7.5, CLDTheme.shared.design == CLDDesignNewYear && !_bare);
 }
 @end

@@ -1635,14 +1635,14 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         self.layer.borderColor = th.hairline.CGColor;
         UIColor *ink = th.textPrimary;
         iconC = [ink colorWithAlphaComponent:0.55]; labelC = th.bg; selIconC = th.bg; pillC = ink;
-    } else if (design == CLDDesignNewYear) {   // New Year: deep festive evergreen/midnight capsule with golden rim + snow cap!
+    } else if (design == CLDDesignNewYear) {   // New Year: deep festive evergreen/midnight capsule with balanced golden-frost rim + snow cap
         CLDNewYearPalette pal = CLDNewYearCurrentPalette();
         self.backgroundColor = [[CLDTheme colorFromHex:pal.surface] colorWithAlphaComponent:0.95];
-        self.layer.borderWidth = 1.25;
-        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.56].CGColor;
+        self.layer.borderWidth = 1.05;
+        self.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.46].CGColor;
         self.layer.shadowColor = [CLDTheme colorFromHex:pal.accent].CGColor;
-        self.layer.shadowOpacity = 0.22;
-        iconC = [[CLDTheme colorFromHex:pal.frost] colorWithAlphaComponent:0.84];
+        self.layer.shadowOpacity = 0.18;
+        iconC = [[CLDTheme colorFromHex:pal.frost] colorWithAlphaComponent:0.86];
         labelC = [CLDTheme colorFromHex:pal.pillFg];
         selIconC = [CLDTheme colorFromHex:pal.pillFg];
         pillC = [CLDTheme colorFromHex:pal.pillBg];
@@ -1653,7 +1653,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         self.backgroundColor = CLDAdaptiveTone(0.2, 0.92) ?: CLDTone(0.20, 0.17);
         self.layer.borderColor = (CLDAdaptiveTone(0.38, 1) ?: CLDTone(0.16, 0.30)).CGColor;
     }
-    CLDNewYearApplySnowCap(self, self.layer.cornerRadius > 0 ? self.layer.cornerRadius : 24, 6.8, design == CLDDesignNewYear);
+    CLDNewYearApplySnowCap(self, self.layer.cornerRadius > 0 ? self.layer.cornerRadius : 24, 5.8, design == CLDDesignNewYear);
     NSArray *outline = @[@"house", @"person.2", @"envelope", @"person", @"bag", @"magnifyingglass"];
     NSArray *filled = @[@"house.fill", @"person.2.fill", @"envelope.fill", @"person.fill", @"bag.fill", @"magnifyingglass"];
     NSMutableString *sig = [NSMutableString stringWithFormat:@"%ld|%d|%.3f|%@|d%ld%d%d|ny%ld%d",

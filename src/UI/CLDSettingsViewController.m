@@ -3854,7 +3854,7 @@ static NSString *CLDFold(NSString *s) {
     self.view.backgroundColor = t.bg;
     self.navigationController.view.backgroundColor = t.bg;
     self.glow.colors = (t.design == CLDDesignNewYear)
-        ? @[ (id)[t.accentBright colorWithAlphaComponent:0.22].CGColor, (id)[t.surface colorWithAlphaComponent:0.55].CGColor, (id)t.bg.CGColor ]
+        ? @[ (id)[t.accentBright colorWithAlphaComponent:0.16].CGColor, (id)[t.surface2 colorWithAlphaComponent:0.42].CGColor, (id)t.bg.CGColor ]
         : @[ (id)[t.glow colorWithAlphaComponent:0.28].CGColor, (id)t.bg.CGColor ];
     UINavigationBar *bar = self.navigationController.navigationBar;
     bar.tintColor = t.accentBright;
