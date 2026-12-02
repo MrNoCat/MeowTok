@@ -12,7 +12,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kCLDMobileUA = @"TikTok 47.9.0 rv:479014 (iPhone; iOS 18.0; en_US) Cronet";
+static NSString *const kCLDMobileUA = @"TikTok 48.0.0 rv:480032 (iPhone; iOS 18.0; en_US) Cronet";
 
 /// Multi-tier image decoder supporting JPEG, PNG, HEIC, WebP, AVIF, and TikTok's BDImage/YYImage formats.
 static UIImage *CLDDecodeImageData(NSData *d) {

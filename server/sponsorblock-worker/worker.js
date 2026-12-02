@@ -319,7 +319,7 @@ export default {
       }
       const xml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
       const title = xml((url.searchParams.get("title") || "MeowTok").slice(0, 64));
-      const version = xml((url.searchParams.get("version") || "47.9.0").slice(0, 32));
+      const version = xml((url.searchParams.get("version") || "48.0.0").slice(0, 32));
       const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>items</key><array><dict>

@@ -8,7 +8,7 @@
 // Update display name (shown in Meow Patcher and the mod's menu footer), creator @m3owmeres.
 #define CLD_UPDATE_NAME @"Meow Edition"
 // Base TikTok version this build is adapted to.
-#define CLD_TIKTOK_VERSION @"47.9.0"
+#define CLD_TIKTOK_VERSION @"48.0.0"
 #define CLD_OWNER @"@m3owmeres"
 
 #import <Foundation/Foundation.h>

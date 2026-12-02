@@ -441,7 +441,7 @@ final class PatcherModel: ObservableObject {
     var keepsTikTokID: Bool { options.bundleID == tiktokBundleID }
 
     /// TikTok version the selected mod was built for.
-    var modTarget: String { selectedRelease?.tiktokVersion ?? "47.9.0" }
+    var modTarget: String { selectedRelease?.tiktokVersion ?? "48.0.0" }
 
     /// True when the user picked a local decrypted TikTok.ipa via Files.
     var hasLocalTikTok: Bool {

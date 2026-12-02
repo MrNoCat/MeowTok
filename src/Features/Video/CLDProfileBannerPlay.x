@@ -64,7 +64,7 @@ __attribute__((unused)) static void CLDBannerPlay(id comp) {
 static NSString *CLDBannerUA(void) {
     // TikTok's CDN answers its own app: the same user agent as TikTok's player.
     return [NSString stringWithFormat:@"com.zhiliaoapp.musically/%@ (iPhone; iOS %@; Scale/3.00)",
-            NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"47.9.0", UIDevice.currentDevice.systemVersion];
+            NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"48.0.0", UIDevice.currentDevice.systemVersion];
 }
 // `u` is the stream's address, or (2.1.40) the path of the banner's file in the mod's cache.
 - (void)playURL:(NSString *)u {
