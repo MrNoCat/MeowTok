@@ -223,7 +223,30 @@ enum ReleaseFeed {
             throw FeedError.rateLimited(reset)
         default: throw FeedError.http(http.statusCode)
         }
-        return try decode(data)
+        var decoded = try decode(data)
+        // GitHub's /releases list can occasionally lag behind /releases/latest; merge latest if missing.
+        if ReleaseSource.base.contains("api.github.com/"),
+           let latestURL = URL(string: "\(ReleaseSource.base)/releases/latest") {
+            var lreq = URLRequest(url: latestURL)
+            lreq.cachePolicy = .reloadIgnoringLocalCacheData
+            lreq.setValue("MeowPatcher/1.0", forHTTPHeaderField: "User-Agent")
+            lreq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            if let (ldata, lresp) = try? await URLSession.shared.data(for: lreq),
+               (lresp as? HTTPURLResponse)?.statusCode == 200 {
+                let dec = JSONDecoder()
+                dec.keyDecodingStrategy = .convertFromSnakeCase
+                dec.dateDecodingStrategy = .iso8601
+                if let latest = try? dec.decode(GHRelease.self, from: ldata),
+                   !latest.draft,
+                   !decoded.contains(where: { $0.id == latest.id || $0.tagName == latest.tagName }) {
+                    if let ipa = latest.tiktokIPA { latestTikTokIPA = ipa }
+                    if latest.modPackage != nil {
+                        decoded.insert(latest, at: 0)
+                    }
+                }
+            }
+        }
+        return decoded
     }
 
     static func decode(_ data: Data) throws -> [GHRelease] {
