@@ -639,9 +639,13 @@ static NSMutableSet<NSNumber *> *gLetPlay;
 static NSMutableSet<NSNumber *> *gPrompted;
 static __weak UIViewController *gFeedVC;
 static __weak id gActiveEngine;
+static __weak id gLastSeenEngine;
 static __weak UISlider *gActiveSlider;
 static CFTimeInterval gSkipAt = 0;
 static NSTimer *gPollTimer;
+static NSString *gAuthor;               // author uid of the current video (adaptive learning prior)
+static NSString *gDescHint;             // sponsor hint found in the description
+static CFTimeInterval gSeekBusyUntil = 0; // a confirmed seek is in flight
 
 static double CLDEngineTime(id e, NSString *key) {
     if (!e) return -1;
@@ -1048,6 +1052,243 @@ void CLDSponsorSubmitManual(double start, double end, NSString *category, void (
     }
 }
 
+#pragma mark - adaptive auto-learning model v2 (on-device, learns from what the user does)
+//  • Tail learning: after an auto-skip, if the user still scrubs forward within 6 s, the ad was longer —
+//    the real length per category is learned (EMA) and used for every next skip of that sponsor.
+//  • Missed-ad learning: a manual forward scrub over an unskipped region with ad evidence (subtitles CTA,
+//    brand word, description hint, author history, or a recurring same-length scrub from that author)
+//    becomes a segment + an audio fingerprint + phrases, so the next video with that ad is caught.
+//  • Negative learning: «Вернуться» / 👎 raise the bar for that category (fewer false skips).
+//  • Author prior: authors that run integrations get a wider/faster audio pre-scan and a lower threshold.
+
+static NSMutableDictionary *CLDLearnModel(void) {
+    static NSMutableDictionary *m;
+    if (!m) {
+        id v = [CLDSettings.shared objectForKey:@"sponsor.learnModel"];
+        m = [v isKindOfClass:NSDictionary.class] ? [v mutableCopy] : [NSMutableDictionary dictionary];
+    }
+    return m;
+}
+static void CLDLearnSave(void) {
+    NSMutableDictionary *m = CLDLearnModel();
+    NSDictionary *a = m[@"authors"];
+    if ([a isKindOfClass:NSDictionary.class] && a.count > 500) m[@"authors"] = @{};
+    NSDictionary *w = m[@"weak"];
+    if ([w isKindOfClass:NSDictionary.class] && w.count > 300) m[@"weak"] = @{};
+    [CLDSettings.shared setObject:[m copy] forKey:@"sponsor.learnModel"];
+}
+static NSMutableDictionary *CLDLearnBucket(NSString *name) {
+    NSMutableDictionary *m = CLDLearnModel();
+    NSMutableDictionary *b = [m[name] isKindOfClass:NSDictionary.class] ? [m[name] mutableCopy] : [NSMutableDictionary dictionary];
+    m[name] = b;
+    return b;
+}
+static void CLDLearnBump(NSString *bucket, NSString *key, NSInteger delta) {
+    if (!key.length) return;
+    NSMutableDictionary *b = CLDLearnBucket(bucket);
+    NSInteger v = MAX(0, MIN(999, [b[key] integerValue] + delta));
+    b[key] = @(v);
+    CLDLearnSave();
+}
+static NSInteger CLDAuthorAdScore(NSString *uid) {
+    if (!uid.length) return 0;
+    id b = CLDLearnModel()[@"authors"];
+    return [b isKindOfClass:NSDictionary.class] ? [b[uid] integerValue] : 0;
+}
+// Higher = stricter (fewer false skips) for a category users keep rejecting.
+static double CLDLearnPenalty(NSString *cat) {
+    NSString *k = cat.length ? cat : @"generic";
+    id neg = CLDLearnModel()[@"neg"], pos = CLDLearnModel()[@"pos"];
+    double n = [neg isKindOfClass:NSDictionary.class] ? [neg[k] doubleValue] : 0;
+    double p = [pos isKindOfClass:NSDictionary.class] ? [pos[k] doubleValue] : 0;
+    return MAX(0.0, MIN(0.15, (n - p * 0.5) * 0.03));
+}
+static double CLDBrandDefaultDur(NSString *sid) {
+    if ([sid isEqualToString:@"rubup"]) return 5.1;
+    if ([sid isEqualToString:@"musordrop"]) return 6.0;
+    if ([sid isEqualToString:@"natriavpn"]) return 7.2;
+    return 0;
+}
+// Learned real ad length for a category (0 = unknown).
+static double CLDLearnedBrandDur(NSString *sid) {
+    double def = CLDBrandDefaultDur(sid);
+    id d = CLDLearnModel()[@"dur"];
+    double v = [d isKindOfClass:NSDictionary.class] ? [d[sid ?: @"generic"] doubleValue] : 0;
+    if (v >= 1.5 && v <= 60.0) return def > 0 ? MAX(def * 0.8, v) : v;
+    return def;
+}
+static void CLDLearnBrandDur(NSString *sid, double observed) {
+    if (!sid.length || observed < 1.5 || observed > 60.0) return;
+    NSMutableDictionary *d = CLDLearnBucket(@"dur");
+    double old = [d[sid] doubleValue];
+    double nv = old > 0 ? old * 0.6 + observed * 0.4 : MAX(observed, CLDBrandDefaultDur(sid));
+    d[sid] = @(round(nv * 10.0) / 10.0);
+    CLDLearnSave();
+}
+
+// Replace the segment that starts near `from` (± 3 s) with `seg`, persist and rebuild.
+static void CLDReplaceSegment(NSString *aid, double from, CLDSponsorSegment *seg) {
+    if (![gAweme isEqualToString:aid]) return;
+    NSMutableArray<CLDSponsorSegment *> *kept = [NSMutableArray array];
+    for (CLDSponsorSegment *s in gRawSegments) if (fabs(s.start - from) > 3.0) [kept addObject:s];
+    [kept addObject:seg];
+    gRawSegments = kept;
+    [[CLDSponsorDB shared] saveSegments:kept forVideoID:aid];
+    CLDRebuildActiveSegments();
+}
+
+// Post-skip watch window + playback observer state.
+static NSString *gWatchAid, *gWatchCat;
+static double gWatchFrom = 0, gWatchTo = 0;
+static CFTimeInterval gWatchUntil = 0;
+static double gObsT = -1;
+static CFTimeInterval gObsAt = 0;
+static BOOL gObsTracking = NO;
+static NSMutableSet<NSString *> *gAuthorCounted;
+static NSMutableSet<NSString *> *gLearnedThisVideo;
+
+static void CLDLearnResetVideo(void) {
+    gWatchAid = nil;
+    gObsT = -1;
+    gObsTracking = NO;
+    gLearnedThisVideo = [NSMutableSet set];
+}
+
+static void CLDLearnAuthorHit(NSString *aid) {
+    if (!gAuthor.length || !aid.length) return;
+    if (!gAuthorCounted) gAuthorCounted = [NSMutableSet set];
+    if ([gAuthorCounted containsObject:aid]) return;
+    if (gAuthorCounted.count > 400) [gAuthorCounted removeAllObjects];
+    [gAuthorCounted addObject:aid];
+    CLDLearnBump(@"authors", gAuthor, 1);
+}
+
+// The user scrubbed forward right after our skip: the ad really ended at `newTo`.
+static void CLDLearnExtend(NSString *cat, double from, double newTo, double dur) {
+    double end = dur > 0 ? MIN(newTo, dur - 0.2) : newTo;
+    if (!CLDIsSafeSkipRange(from, end, dur) || end - from > 75.0) return;
+    NSString *c = cat.length ? cat : @"generic";
+    CLDLearnBrandDur(c, end - from);
+    CLDLearnBump(@"pos", c, 1);
+    CLDSponsorSegment *seg = [CLDSponsorSegment new];
+    seg.videoID = gAweme;
+    seg.start = from;
+    seg.end = end;
+    seg.category = c;
+    seg.categories = @[c];
+    seg.source = @"auto_learn_tail";
+    seg.language = @"ru";
+    seg.confidence = 0.95;
+    seg.verified = YES;
+    CLDReplaceSegment(gAweme, from, seg);
+    if (CLDSponsorCloudOn()) CLDUploadSegmentToCloud(seg, dur, nil);
+    CLDLog(@"tiktokblock learn: %@ tail %.1f→%.1f s (learned len %.1f s)", c, from, end, CLDLearnedBrandDur(c));
+}
+
+// Manual forward scrub over a region we did not skip: decide if it was an ad and learn it.
+static void CLDLearnMissed(double from, double to, double dur) {
+    if (!CLDSponsorAutoLearnOn() || !gAweme.length) return;
+    NSString *key = [NSString stringWithFormat:@"%.0f", from];
+    if ([gLearnedThisVideo containsObject:key]) return;
+    NSInteger evidence = 0;
+    NSString *cat = gDescHint.length ? gDescHint : @"generic";
+    for (CLDCue *c in gLastCues) {
+        if (c.end < from - 2.0 || c.start > to + 1.0) continue;
+        NSString *f = CLDFold(c.text ?: @"");
+        NSString *sid = nil;
+        if (CLDHasBrandTrigger(f, &sid)) { evidence += 3; if (sid.length) cat = sid; }
+        evidence += CLDHardAdHits(f) * 2 + MIN(2, CLDSoftAdHits(f));
+        if (CLDLeadIn(c.text)) evidence += 1;
+    }
+    if (gDescHint.length) evidence += 1;
+    if (CLDAuthorAdScore(gAuthor) >= 2) evidence += 1;
+    // Recurring integration pattern: same author, similar scrub length on another video.
+    double len = to - from;
+    if (gAuthor.length) {
+        NSMutableDictionary *weak = CLDLearnBucket(@"weak");
+        NSArray *prev = [weak[gAuthor] isKindOfClass:NSArray.class] ? weak[gAuthor] : @[];
+        for (NSDictionary *p in prev) {
+            if (![p[@"v"] isEqualToString:gAweme] && fabs([p[@"len"] doubleValue] - len) <= 4.0) { evidence += 2; break; }
+        }
+        NSMutableArray *next = [prev mutableCopy];
+        [next addObject:@{ @"v": gAweme, @"len": @(round(len)) }];
+        while (next.count > 6) [next removeObjectAtIndex:0];
+        weak[gAuthor] = next;
+        CLDLearnSave();
+    }
+    if (evidence < 2) return;
+    [gLearnedThisVideo addObject:key];
+    double end = dur > 0 ? MIN(to, dur - 0.2) : to;
+    if (!CLDIsSafeSkipRange(from, end, dur)) return;
+    CLDSponsorSegment *seg = [CLDSponsorSegment new];
+    seg.videoID = gAweme;
+    seg.start = from;
+    seg.end = end;
+    seg.category = cat;
+    seg.categories = @[cat];
+    seg.source = @"auto_learn_scrub";
+    seg.language = @"ru";
+    seg.confidence = evidence >= 4 ? 0.94 : 0.88;
+    seg.verified = evidence >= 4;
+    CLDAdoptSegments(gAweme, @[seg], YES);
+    CLDLearnAuthorHit(gAweme);
+    CLDLearnBump(@"pos", cat, 1);
+    // The audio just before the scrub IS the ad: remember its sound + subtitle phrases for other videos.
+    NSString *fp = CLDSponsorAudioCaptureFingerprint(4.0);
+    NSArray<NSString *> *phrases = CLDExtractLearnedPhrases(from, end);
+    if (fp.length || phrases.count) CLDSendLearnSignal(cat, end - from, fp, phrases);
+    if (evidence >= 4 && CLDSponsorCloudOn()) CLDUploadSegmentToCloud(seg, dur, nil);
+    CLDLog(@"tiktokblock learn: missed ad %.1f→%.1f s (%@, evidence %ld, fp %d, phrases %lu)",
+           from, end, cat, (long)evidence, fp.length > 0, (unsigned long)phrases.count);
+}
+
+static void CLDLearnNegative(NSString *cat, NSInteger weight) {
+    gWatchAid = nil;
+    CLDLearnBump(@"neg", cat.length ? cat : @"generic", weight);
+    if (gAuthor.length && weight >= 2) CLDLearnBump(@"authors", gAuthor, -1);
+}
+
+static void CLDLearnWatchSkip(NSString *cat, double from, double to) {
+    gWatchAid = [gAweme copy];
+    gWatchCat = cat ?: @"generic";
+    gWatchFrom = from;
+    gWatchTo = to;
+    gWatchUntil = CACurrentMediaTime() + 8.0;
+}
+
+// Called every poll tick (50 ms) with the real playback time.
+static void CLDLearnObserve(double t, double dur) {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (gActiveSlider.isTracking) { gObsTracking = YES; return; }
+    double prev = gObsT;
+    CFTimeInterval prevAt = gObsAt;
+    BOOL wasTracking = gObsTracking;
+    gObsT = t;
+    gObsAt = now;
+    gObsTracking = NO;
+    if (prev < 0 || t < 0 || !gAweme.length || dur < 10.0) return;
+    if (!wasTracking && now - prevAt > 0.6) return;      // paused / stale sample
+    if (now - gSkipAt < 1.6 || now < gSeekBusyUntil) return; // our own seek
+    double jump = t - prev - (wasTracking ? 0 : (now - prevAt));
+    if (jump < 1.2) return;
+    // A. Ad continued after our skip → learn the real end.
+    if (gWatchAid && [gWatchAid isEqualToString:gAweme] && now < gWatchUntil
+        && prev >= gWatchTo - 0.8 && prev <= gWatchTo + 6.0 && t - gWatchFrom <= 90.0) {
+        NSString *cat = gWatchCat;
+        double from = gWatchFrom;
+        gWatchAid = nil;
+        CLDLearnExtend(cat, from, t, dur);
+        return;
+    }
+    // B. Missed ad → learn it.
+    if (jump >= 3.0 && jump <= 75.0 && prev >= 0.4 && t < dur - 0.8) {
+        for (CLDSponsorSegment *s in gMergedSegments) {
+            if (s.start <= prev + 1.0 && s.end >= prev - 0.5) return;
+        }
+        CLDLearnMissed(prev, t, dur);
+    }
+}
+
 // Exported to CLDSeekWave.x for yellow timeline markers.
 NSArray<NSArray *> *CLDSponsorCurrentBlocks(double *outDuration) {
     double dur = CLDSponsorCurrentDuration();
@@ -1229,6 +1470,17 @@ static void CLDSponsorPrepare(id aweme) {
     gRawSegments = nil;
     gMergedSegments = nil;
     gLastCues = nil;
+    gSeekBusyUntil = 0;
+    CLDLearnResetVideo();
+    gAuthor = nil;
+    @try {
+        id au = [aweme valueForKey:@"author"];
+        for (NSString *k in @[@"userID", @"uid", @"userId"]) {
+            id v = nil;
+            @try { v = [au valueForKey:k]; } @catch (__unused NSException *e) {}
+            if (v) { gAuthor = [v isKindOfClass:NSString.class] ? v : [v description]; if (gAuthor.length) break; }
+        }
+    } @catch (__unused NSException *e) {}
     gLetPlay = [NSMutableSet set];
     gPrompted = [NSMutableSet set];
     BOOL isAd = NO;
@@ -1245,7 +1497,11 @@ static void CLDSponsorPrepare(id aweme) {
     if (gIsOfficialAd) return;
 
     NSString *descHint = CLDExtractDescSponsorHint(aweme);
-    NSString *scanURL = (dur >= 12.0 && dur <= 180.0) ? CLDExtractSmallestVideoURL(aweme) : nil;
+    gDescHint = descHint;
+    // Authors who already had ads get a wider audio pre-scan window (8–600 s) and a faster start.
+    NSInteger authScore = CLDAuthorAdScore(gAuthor);
+    BOOL wantScan = (dur >= 12.0 && dur <= 180.0) || (authScore >= 1 && dur >= 8.0 && dur <= 600.0) || (descHint.length && dur >= 8.0 && dur <= 400.0);
+    NSString *scanURL = wantScan ? CLDExtractSmallestVideoURL(aweme) : nil;
     NSString *capURL = CLDSponsorSubtitlesOn() ? CLDExtractCaptionURL(aweme) : nil;
 
     // 1. Local SQLite (instant offline, 0 bytes network)
@@ -1294,7 +1550,7 @@ static void CLDSponsorPrepare(id aweme) {
     //    - Skipped on quick swipes, short clips (< 12 s), repeated videos, or if SQLite/Cloud already has segments.
     BOOL anyBuiltinOn = CLDSponsorEnabled(@"rubup") || CLDSponsorEnabled(@"musordrop") || CLDSponsorEnabled(@"natriavpn") || CLDSponsorEnabled(@"generic");
     if (scanURL.length && anyBuiltinOn) {
-        double scanDelay = descHint.length ? 0.30 : 0.75;
+        double scanDelay = (descHint.length || authScore >= 1) ? 0.25 : 0.75;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(scanDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (![gAweme isEqualToString:aid]) return;
             if (gRawSegments.count > 0) return;
@@ -1352,11 +1608,14 @@ static CLDSkipPill *gPill;
 
 static void CLDSeek(double t);
 static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString *cat, NSString *segID);
+static void CLDSeekConfirmed(double to, double dur, NSString *aid, void (^done)(BOOL ok));
 
 @implementation CLDSkipPill
 - (void)back {
     if (!gLetPlay) gLetPlay = [NSMutableSet set];
     [gLetPlay addObject:@(round(self.backTo))];
+    CLDLearnNegative(self.category, 1);
+    gSkipAt = CACurrentMediaTime();
     CLDSeek(self.backTo);
     [self hideNow];
 }
@@ -1371,6 +1630,8 @@ static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString
 - (void)downvote {
     if (!gLetPlay) gLetPlay = [NSMutableSet set];
     [gLetPlay addObject:@(round(self.backTo))];
+    CLDLearnNegative(self.category, 2);
+    gSkipAt = CACurrentMediaTime();
     CLDSeek(self.backTo);
     // Remove bad segment locally from memory + SQLite so it never skips again and disappears from the seek bar!
     NSString *aid = gAweme;
@@ -1390,17 +1651,24 @@ static void CLDShowPill(UIView *anchor, double backTo, double savedSec, NSString
     [self hideNow];
 }
 - (void)doSkip {
-    gSkipAt = CACurrentMediaTime();
-    CLDSeek(self.skipTo);
-    if (CLDSponsorStatsOn()) {
-        [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:self.backTo category:self.category savedSec:self.savedSec manual:YES];
-    }
-    if (gAweme.length && self.segmentID.length) CLDSendViewedToCloud(gAweme, self.segmentID);
-    UIView *win = self.superview;
-    double bt = self.backTo, sv = self.savedSec;
+    NSString *aid = gAweme;
+    double to = self.skipTo, bt = self.backTo, sv = self.savedSec;
     NSString *cat = self.category, *sid = self.segmentID;
+    UIView *win = self.superview;
     [self hideNow];
-    if (win && CLDSponsorNotifyOn()) CLDShowPill(win, bt, sv, cat, sid);
+    CLDLearnBump(@"pos", cat.length ? cat : @"generic", 1);
+    gSeekBusyUntil = CACurrentMediaTime() + 1.8;
+    CLDSeekConfirmed(to, CLDSponsorCurrentDuration(), aid, ^(BOOL ok) {
+        gSeekBusyUntil = 0;
+        if (![gAweme isEqualToString:aid]) return;
+        if (CLDSponsorStatsOn()) {
+            [[CLDSponsorDB shared] recordSkipForVideoID:aid start:bt category:cat savedSec:sv manual:YES];
+        }
+        if (aid.length && sid.length) CLDSendViewedToCloud(aid, sid);
+        CLDLearnWatchSkip(cat, bt, to);
+        CLDLearnAuthorHit(aid);
+        if (ok && win && CLDSponsorNotifyOn()) CLDShowPill(win, bt, sv, cat, sid);
+    });
 }
 - (void)hideNow {
     [UIView animateWithDuration:0.22 animations:^{ self.alpha = 0; self.transform = CGAffineTransformMakeTranslation(0, 8); }
@@ -1524,91 +1792,175 @@ static void CLDShowManualPill(UIView *anchor, double backTo, double skipTo, doub
 
 #pragma mark - multi-path TikTok 47.9.0 seek adapter & playback monitor
 
-static void CLDSeek(double t) {
-    if (t < 0) t = 0;
-    BOOL sought = NO;
-    // Path 1: Direct TTVideoEngine seek (ABI-checked float vs double argument type on arm64!)
-    id e = CLDCurrentEngine();
-    if (e) {
-        SEL s3 = NSSelectorFromString(@"setCurrentPlaybackTime:complete:renderComplete:");
-        SEL s2 = NSSelectorFromString(@"setCurrentPlaybackTime:complete:");
-        SEL s1 = NSSelectorFromString(@"setCurrentPlaybackTime:");
-        SEL chosen = [e respondsToSelector:s3] ? s3 : [e respondsToSelector:s2] ? s2 : [e respondsToSelector:s1] ? s1 : NULL;
-        if (chosen) {
-            Method m = class_getInstanceMethod([e class], chosen);
-            char ty[8] = {0};
-            if (m) method_getArgumentType(m, 2, ty, sizeof ty);
-            BOOL isFloat = (ty[0] == 'f');
-            @try {
-                if (chosen == s3) {
-                    if (isFloat) ((void (*)(id, SEL, float, id, id))objc_msgSend)(e, s3, (float)t, nil, nil);
-                    else         ((void (*)(id, SEL, double, id, id))objc_msgSend)(e, s3, t, nil, nil);
-                    sought = YES;
-                } else if (chosen == s2) {
-                    if (isFloat) ((void (*)(id, SEL, float, id))objc_msgSend)(e, s2, (float)t, nil);
-                    else         ((void (*)(id, SEL, double, id))objc_msgSend)(e, s2, t, nil);
-                    sought = YES;
-                } else {
-                    if (isFloat) ((void (*)(id, SEL, float))objc_msgSend)(e, s1, (float)t);
-                    else         ((void (*)(id, SEL, double))objc_msgSend)(e, s1, t);
-                    sought = YES;
-                }
-            } @catch (__unused NSException *ex) {}
+// Seek one TTVideoEngine (ABI-checked float vs double argument type on arm64). Real completion blocks:
+// some TikTok builds ignore a seek whose completion is nil.
+static BOOL CLDSeekEngine(id e, double t) {
+    if (!e) return NO;
+    SEL s3 = NSSelectorFromString(@"setCurrentPlaybackTime:complete:renderComplete:");
+    SEL s2 = NSSelectorFromString(@"setCurrentPlaybackTime:complete:");
+    SEL s1 = NSSelectorFromString(@"setCurrentPlaybackTime:");
+    SEL chosen = [e respondsToSelector:s3] ? s3 : [e respondsToSelector:s2] ? s2 : [e respondsToSelector:s1] ? s1 : NULL;
+    if (!chosen) return NO;
+    Method m = class_getInstanceMethod([e class], chosen);
+    char ty[8] = {0};
+    if (m) method_getArgumentType(m, 2, ty, sizeof ty);
+    BOOL isFloat = (ty[0] == 'f');
+    id done = ^(__unused BOOL ok) {};
+    id render = ^{};
+    @try {
+        if (chosen == s3) {
+            if (isFloat) ((void (*)(id, SEL, float, id, id))objc_msgSend)(e, s3, (float)t, done, render);
+            else         ((void (*)(id, SEL, double, id, id))objc_msgSend)(e, s3, t, done, render);
+        } else if (chosen == s2) {
+            if (isFloat) ((void (*)(id, SEL, float, id))objc_msgSend)(e, s2, (float)t, done);
+            else         ((void (*)(id, SEL, double, id))objc_msgSend)(e, s2, t, done);
+        } else {
+            if (isFloat) ((void (*)(id, SEL, float))objc_msgSend)(e, s1, (float)t);
+            else         ((void (*)(id, SEL, double))objc_msgSend)(e, s1, t);
         }
-    }
-    // Path 2: Feed VC seek (if visible and direct engine wasn't available)
-    if (!sought) {
-        UIViewController *vc = gFeedVC;
-        SEL sel = @selector(seekToTime:completion:);
-        if ([vc respondsToSelector:sel] && vc.view.window) {
-            Method m = class_getInstanceMethod(object_getClass(vc), sel);
-            char ty[8] = {0};
-            if (m) method_getArgumentType(m, 2, ty, sizeof ty);
-            @try {
-                if (ty[0] == 'f') { ((void (*)(id, SEL, float, id))objc_msgSend)(vc, sel, (float)t, nil); sought = YES; }
-                else if (ty[0] == 'd') { ((void (*)(id, SEL, double, id))objc_msgSend)(vc, sel, t, nil); sought = YES; }
-            } @catch (__unused NSException *ex) {}
-        }
-    }
-    // Path 3: Sync slider visually
+        return YES;
+    } @catch (__unused NSException *ex) {}
+    return NO;
+}
+
+static BOOL CLDSeekFeedVC(double t) {
+    UIViewController *vc = gFeedVC;
+    SEL sel = @selector(seekToTime:completion:);
+    if (![vc respondsToSelector:sel] || !vc.view.window) return NO;
+    Method m = class_getInstanceMethod(object_getClass(vc), sel);
+    char ty[8] = {0};
+    if (m) method_getArgumentType(m, 2, ty, sizeof ty);
+    @try {
+        if (ty[0] == 'f') { ((void (*)(id, SEL, float, id))objc_msgSend)(vc, sel, (float)t, nil); return YES; }
+        if (ty[0] == 'd') { ((void (*)(id, SEL, double, id))objc_msgSend)(vc, sel, t, nil); return YES; }
+    } @catch (__unused NSException *ex) {}
+    return NO;
+}
+
+static void CLDSeekSlider(double t, BOOL fire) {
     UISlider *sl = gActiveSlider;
     double dur = CLDSponsorCurrentDuration();
-    if (sl && dur > 0 && sl.maximumValue > sl.minimumValue) {
-        float frac = (float)MAX(0.0, MIN(1.0, t / dur));
-        sl.value = sl.minimumValue + frac * (sl.maximumValue - sl.minimumValue);
-        if (!sought) {
-            [sl sendActionsForControlEvents:UIControlEventValueChanged];
-            [sl sendActionsForControlEvents:UIControlEventTouchUpInside];
-        }
+    if (!sl || dur <= 0 || sl.maximumValue <= sl.minimumValue) return;
+    float frac = (float)MAX(0.0, MIN(1.0, t / dur));
+    sl.value = sl.minimumValue + frac * (sl.maximumValue - sl.minimumValue);
+    if (fire) {
+        [sl sendActionsForControlEvents:UIControlEventValueChanged];
+        [sl sendActionsForControlEvents:UIControlEventTouchUpInside];
     }
 }
 
-// Seek with 1-shot keyframe snap-back verification (fixes H.264/HEVC GOP snap back into the ad!).
-static void CLDSeekVerified(double to, double dur, NSString *aid) {
-    CLDSeek(to);
-    CLDSponsorAudioAfterSeek(1.2);
-    if (!aid.length || dur <= 0) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!CLDSponsorOn() || ![gAweme isEqualToString:aid] || gActiveSlider.isTracking) return;
-        double now = CLDEngineTime(CLDCurrentEngine(), @"currentPlaybackTime");
-        // If TTVideoEngine snapped back > 1.1 s before target (still inside the ad!), nudge forward once.
-        if (now >= 0 && now < to - 1.1 && now > 0.2) {
-            double nudge = MIN(to + 0.75, dur - 0.15);
-            if (nudge > now + 0.5) {
-                CLDSeek(nudge);
-                CLDSponsorAudioAfterSeek(1.0);
-            }
+static void CLDSeek(double t) {
+    if (t < 0) t = 0;
+    BOOL sought = CLDSeekEngine(CLDCurrentEngine(), t);
+    if (!sought) sought = CLDSeekFeedVC(t);
+    CLDSeekSlider(t, !sought);
+}
+
+// The real time of the video on screen (engine first, progress bar as a fallback; -1 = unknown).
+static double CLDObservedTime(void) {
+    double t = CLDEngineTime(CLDCurrentEngine(), @"currentPlaybackTime");
+    if (t >= 0) return t;
+    UISlider *s = gActiveSlider;
+    double dur = CLDSponsorCurrentDuration();
+    if (s && dur > 0 && s.maximumValue > s.minimumValue) return (s.value - s.minimumValue) / (s.maximumValue - s.minimumValue) * dur;
+    return -1;
+}
+
+// Escalating seek strategies when the previous one did not move the video:
+//  1 — every candidate engine (on-screen, last played, last seen), 2 — feed VC + progress bar actions,
+//  3 — pause → seek → play on the on-screen engine (some builds drop seeks while buffering).
+static void CLDSeekAttempt(double t, NSInteger stage) {
+    if (stage <= 0) { CLDSeek(t); return; }
+    id cur = CLDCurrentEngine();
+    if (stage == 1) {
+        NSMutableArray *cands = [NSMutableArray array];
+        id p = CLDPlayingEngine(), a = gActiveEngine, l = gLastSeenEngine;
+        for (id e in @[p ?: NSNull.null, a ?: NSNull.null, l ?: NSNull.null]) {
+            if (e != NSNull.null && ![cands containsObject:e]) [cands addObject:e];
         }
+        BOOL any = NO;
+        for (id e in cands) any |= CLDSeekEngine(e, t);
+        if (!any) CLDSeekFeedVC(t);
+        CLDSeekSlider(t, NO);
+    } else if (stage == 2) {
+        CLDSeekFeedVC(t);
+        CLDSeekSlider(t, YES);
+    } else {
+        SEL pause = NSSelectorFromString(@"pause"), play = NSSelectorFromString(@"play");
+        @try {
+            if ([cur respondsToSelector:pause]) ((void (*)(id, SEL))objc_msgSend)(cur, pause);
+            CLDSeekEngine(cur, t);
+            if ([cur respondsToSelector:play]) ((void (*)(id, SEL))objc_msgSend)(cur, play);
+        } @catch (__unused NSException *ex) {}
+        CLDSeekSlider(t, NO);
+    }
+}
+
+static NSInteger gSeekGen = 0;
+static void CLDSeekCheck(double to, double dur, NSString *aid, NSInteger gen, NSInteger attempt, void (^done)(BOOL ok)) {
+    static const double delays[] = { 0.24, 0.32, 0.40, 0.55 };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[MIN(attempt, 3)] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen != gSeekGen || ![gAweme isEqualToString:aid] || !CLDSponsorOn()) return;
+        if (gActiveSlider.isTracking) { if (done) done(YES); return; }   // the user took over
+        double now = CLDObservedTime();
+        if (now < 0 || now >= to - 0.9) { if (done) done(YES); return; }
+        if (attempt >= 3) {
+            CLDLog(@"tiktokblock: seek to %.1f s did not land (still at %.1f s)", to, now);
+            if (done) done(NO);
+            return;
+        }
+        gSkipAt = CACurrentMediaTime();
+        double target = dur > 0 ? MIN(to + 0.3 * (attempt + 1), dur - 0.15) : to + 0.3 * (attempt + 1);
+        CLDSeekAttempt(target, attempt + 1);
+        CLDSponsorAudioAfterSeek(1.0);
+        CLDSeekCheck(to, dur, aid, gen, attempt + 1, done);
+    });
+}
+
+// Seek and CONFIRM the video really moved past `to` (up to 4 strategies, ~1.5 s). `done(NO)` = it never landed.
+static void CLDSeekConfirmed(double to, double dur, NSString *aid, void (^done)(BOOL ok)) {
+    NSInteger gen = ++gSeekGen;
+    gSkipAt = CACurrentMediaTime();
+    CLDSeekAttempt(to, 0);
+    CLDSponsorAudioAfterSeek(1.2);
+    if (!aid.length) { if (done) done(YES); return; }
+    CLDSeekCheck(to, dur, aid, gen, 0, done);
+}
+
+// One auto-skip: seek, confirm, and only then say «Пропущено». If the player refused, offer a manual skip.
+static void CLDPerformAutoSkip(UIView *anchor, double st, double to, double dur, NSString *cat, NSString *segID) {
+    NSString *aid = gAweme;
+    double from = CLDObservedTime();
+    double saved = MAX(1.0, to - MAX(from >= 0 ? from : st, st));
+    gSeekBusyUntil = CACurrentMediaTime() + 1.9;
+    __weak UIView *wa = anchor;
+    CLDSeekConfirmed(to, dur, aid, ^(BOOL ok) {
+        gSeekBusyUntil = 0;
+        if (![gAweme isEqualToString:aid]) return;
+        UIView *an = wa ?: ((UIViewController *)gFeedVC).view;
+        if (!ok) {
+            if (!gPrompted) gPrompted = [NSMutableSet set];
+            [gPrompted addObject:@(round(st))];
+            CLDShowManualPill(an, st, to, saved, cat, segID);
+            return;
+        }
+        if (CLDSponsorStatsOn()) {
+            [[CLDSponsorDB shared] recordSkipForVideoID:aid start:st category:cat savedSec:saved manual:NO];
+        }
+        if (aid.length && segID.length) CLDSendViewedToCloud(aid, segID);
+        CLDLearnWatchSkip(cat, st, to);
+        CLDLearnAuthorHit(aid);
+        CLDShowPill(an, st, saved, cat, segID);
     });
 }
 
 static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
     if (!CLDSponsorOn() || gIsOfficialAd || !gMergedSegments.count || dur <= 0) return;
     if (gActiveSlider.isTracking) return;
-    if (CACurrentMediaTime() - gSkipAt < 0.85) return;
+    if (CACurrentMediaTime() - gSkipAt < 0.85 || CACurrentMediaTime() < gSeekBusyUntil) return;
 
     NSInteger mode = CLDSponsorMode();
-    double thresh = CLDSponsorThreshold();
+    double authBoost = CLDAuthorAdScore(gAuthor) >= 2 ? 0.06 : 0.0;
     BOOL inAnyManual = NO;
     for (CLDSponsorSegment *seg in gMergedSegments) {
         if (seg.videoID.length && gAweme.length && ![seg.videoID isEqualToString:gAweme]) continue;
@@ -1617,7 +1969,9 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
             double to = MIN(en + 0.12, dur - 0.18);
             if (!CLDIsSafeSkipRange(st, to, dur)) continue;
             double saved = MAX(1.0, to - t);
-            BOOL useManual = (mode == 1) || (seg.confidence < thresh && !seg.verified);
+            double thresh = MIN(0.97, MAX(0.5, CLDSponsorThreshold() + CLDLearnPenalty(seg.category) - authBoost));
+            BOOL failedBefore = [gPrompted containsObject:@(round(st))];
+            BOOL useManual = (mode == 1) || failedBefore || (seg.confidence < thresh && !seg.verified);
             if (useManual) {
                 inAnyManual = YES;
                 if (![gPrompted containsObject:@(round(st))]) {
@@ -1626,13 +1980,7 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
                 }
                 return;
             }
-            gSkipAt = CACurrentMediaTime();
-            CLDSeekVerified(to, dur, gAweme);
-            if (CLDSponsorStatsOn()) {
-                [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:st category:seg.category savedSec:saved manual:NO];
-            }
-            if (gAweme.length && seg.segmentID.length) CLDSendViewedToCloud(gAweme, seg.segmentID);
-            CLDShowPill(anchor, st, saved, seg.category, seg.segmentID);
+            CLDPerformAutoSkip(anchor, st, to, dur, seg.category, seg.segmentID);
             return;
         }
     }
@@ -1647,7 +1995,6 @@ static void CLDSponsorTickSlider(UISlider *s) {
     CLDEvaluateTime(t, dur, s);
 }
 
-static __weak id gLastSeenEngine;
 static void CLDSponsorPollTimerTick(void) {
     if (!CLDSponsorOn()) return;
     id e = CLDCurrentEngine();
@@ -1666,12 +2013,13 @@ static void CLDSponsorPollTimerTick(void) {
             }
         } @catch (__unused NSException *ex) {}
     }
-    if (gIsOfficialAd || !gMergedSegments.count) return;
+    if (gIsOfficialAd) return;
     double t = CLDEngineTime(e, @"currentPlaybackTime");
     double dur = CLDSponsorCurrentDuration();
     if (dur <= 0 && e) { dur = CLDEngineTime(e, @"duration"); if (dur > 0) gDuration = dur; }
     if (t >= 0 && dur > 0) {
-        CLDEvaluateTime(t, dur, ((UIViewController *)gFeedVC).view);
+        CLDLearnObserve(t, dur);
+        if (gMergedSegments.count) CLDEvaluateTime(t, dur, ((UIViewController *)gFeedVC).view);
     }
 }
 
@@ -1686,6 +2034,9 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
     double start = MAX(0, now - into);
     if ([gLetPlay containsObject:@(round(start))]) return;
     double to = now + left + 0.38;
+    // Banner ads keep playing after the jingle: use the learned real length of this sponsor.
+    double learnedLen = CLDLearnedBrandDur(sid);
+    if (learnedLen > 0) to = MAX(to, start + learnedLen);
     for (CLDSponsorSegment *seg in gMergedSegments) {
         if (seg.start <= to && seg.end > to && seg.start >= start - 3) to = seg.end + 0.1;
     }
@@ -1716,12 +2067,8 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
         CLDShowManualPill(anchor, round(start), to, saved, sid, nil);
         return;
     }
-    gSkipAt = CACurrentMediaTime();
-    CLDSeekVerified(to, dur, gAweme);
-    if (CLDSponsorStatsOn()) {
-        [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:start category:sid savedSec:saved manual:NO];
-    }
-    CLDShowPill(anchor, round(start), saved, sid, nil);
+    if (CACurrentMediaTime() < gSeekBusyUntil) return;
+    CLDPerformAutoSkip(anchor, start, to, dur, sid, nil);
 }
 
 static void CLDSponsorPhraseHeard(NSString *phrase) {
@@ -1757,12 +2104,8 @@ static void CLDSponsorPhraseHeard(NSString *phrase) {
         CLDShowManualPill(anchor, round(start), to, saved, @"generic", nil);
         return;
     }
-    gSkipAt = CACurrentMediaTime();
-    CLDSeek(to);
-    if (CLDSponsorStatsOn()) {
-        [[CLDSponsorDB shared] recordSkipForVideoID:gAweme start:start category:@"generic" savedSec:saved manual:NO];
-    }
-    CLDShowPill(anchor, round(start), saved, @"generic", nil);
+    if (CACurrentMediaTime() < gSeekBusyUntil) return;
+    CLDPerformAutoSkip(anchor, start, to, dur, @"generic", nil);
 }
 
 void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NSString *phrase));
