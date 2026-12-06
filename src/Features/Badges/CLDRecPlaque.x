@@ -21,8 +21,11 @@ void CLDTelegramOpen(NSString *username);
 
 NSDictionary *CLDSocialRec(NSString *uid);
 BOOL CLDSocialRecIsBad(NSDictionary *rec);   // CLDSocial.m
+extern UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size);
 static const void *kPlateKey = &kPlateKey;
 static const void *kPlateHKey = &kPlateHKey;
+static const void *kHeaderLastUIDKey = &kHeaderLastUIDKey;
+static NSHashTable<UIView *> *gProfileHeaders;
 
 static id CLDKV(id o, NSString *k) {
     if (!o) return nil;
@@ -884,8 +887,15 @@ static BOOL CLDLayoutPlates(UIView *bioRow, NSString *uid) {
 }
 
 static void CLDLayoutCapsules(UIView *header) {
+    if (!gProfileHeaders) gProfileHeaders = [NSHashTable weakObjectsHashTable];
+    if (header) [gProfileHeaders addObject:header];
     UIView *bioRow = CLDFindBioRow(header);
-    NSString *uid = objc_getAssociatedObject(bioRow, kBioUIDKey) ?: CLDHeaderUID(header);
+    NSString *freshUID = objc_getAssociatedObject(bioRow, kBioUIDKey) ?: CLDHeaderUID(header);
+    if (freshUID.length) {
+        objc_setAssociatedObject(header, kHeaderLastUIDKey, freshUID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    // Keep last known valid UID across momentary nil states during pull-to-refresh!
+    NSString *uid = freshUID.length ? freshUID : objc_getAssociatedObject(header, kHeaderLastUIDKey);
     // TikTok measured the block before it knew it was your profile (no room for the buttons): now, on screen, it is known
     // — the block is marked and TikTok is asked to measure again.
     if (bioRow && bioRow.window && [CLDSettings.shared boolForKey:@"feature.m3Profile"] && !objc_getAssociatedObject(bioRow, kBioBtnKey)) {
@@ -930,11 +940,14 @@ static void CLDLayoutCapsules(UIView *header) {
             c.backgroundColor = [tgBlue colorWithAlphaComponent:0.16];
             continue;
         }
-        UIImage *pic = frame ? CLDAvatarFramePreview(200) : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
+        NSDictionary *fdef = frame && fid.length ? [CLDRegistry.shared frameDefForID:fid] : nil;
+        UIImage *pic = frame
+            ? (fdef ? CLDCustomFramePreview(fdef[@"style"], fdef[@"c1"], fdef[@"c2"], 44) : CLDAvatarFramePreview(200))
+            : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
         c.icon.image = pic;
         c.icon.hidden = pic == nil;
         c.icon.tintColor = bad ? UIColor.systemRedColor : acc;
-        NSString *frameName = [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
+        NSString *frameName = fdef[@"title"] ?: ([fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid);
         c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName])
                      : bad ? CLDL(@"Не рекомендовано") : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
         c.label.textColor = UIColor.labelColor;
@@ -1043,25 +1056,46 @@ static void CLDLayoutCapsules(UIView *header) {
             if (fabs(CGRectGetMidY(s.frame) - midY) < 9 && CGRectGetMinX(s.frame) >= CGRectGetMinX(hf)) x = MAX(x, CGRectGetMaxX(s.frame) + 6);
         }
         endX = row.bounds.size.width - 6;
-        // 2.1.12 (owner: «плашка «Рекомендовано» налезает на бейджи»): the mod's badge row on this line comes first.
+        // Never overlap the profile avatar on the right (new profile layout puts avatar right of @handle)
+        UIView *avView = CLDFindClassIn(header, @"TTKProfileAvatarContainerView", 10);
+        if (avView && !avView.hidden) {
+            CGRect af = [avView convertRect:avView.bounds toView:row];
+            if (CGRectGetMinY(af) <= midY + 14 && CGRectGetMaxY(af) >= midY - 14 && CGRectGetMinX(af) > CGRectGetMaxX(hf)) {
+                endX = MIN(endX, CGRectGetMinX(af) - 8);
+            }
+        }
+        // 2.1.12 + 1.3.29: the mod's badge row on this line comes first — check live CLDBadgeView AND reserve
+        // expected badge width if CLDBadgeView hasn't finished laying out yet so capsules NEVER overlap badges!
+        BOOL foundLiveBadges = NO;
         Class bv = NSClassFromString(@"CLDBadgeView");
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:header];
         for (int n = 0; q.count && n < 400 && bv; n++) {
             UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-            if ([v isKindOfClass:bv] && !v.hidden && v.alpha > 0.05) {
+            if ([v isKindOfClass:bv] && !v.hidden && v.alpha > 0.05 && v.bounds.size.width > 4) {
                 CGRect bf = [v convertRect:v.bounds toView:row];
-                if (fabs(CGRectGetMidY(bf) - midY) < 14) x = MAX(x, CGRectGetMaxX(bf) + 6);
+                if (fabs(CGRectGetMidY(bf) - midY) < 16) {
+                    x = MAX(x, CGRectGetMaxX(bf) + 6);
+                    foundLiveBadges = YES;
+                }
                 continue;
             }
             [q addObjectsFromArray:v.subviews];
         }
+        if (!foundLiveBadges && uid.length) {
+            NSUInteger bCount = [CLDRegistry.shared styleForUID:uid].badges.count;
+            if (bCount > 0) {
+                CGFloat estW = MIN(112.0, bCount * 22.0 + 4.0);
+                x = MAX(x, CGRectGetMaxX(hf) + 6 + estW + 6);
+            }
+        }
+        compact = YES;   // if full text doesn't fit after badges before avatar, show clean icon pill instead of disappearing!
     }
     for (CLDProfileCapsule *c in caps) {
         c.label.font = [CLDTheme.shared bodyFontOfSize:h >= 30 ? 14 : 12 weight:UIFontWeightSemibold];
         CGFloat w = [c fitWidth];
         if (compact && x + w > endX) {   // only the icon (or the emoji), the words open on a tap as before
             BOOL pic = c.icon.image && !c.icon.hidden;
-            c.label.text = pic ? @"" : [c.kind isEqualToString:@"rec"] ? @"✅" : @"😇";
+            c.label.text = pic ? @"" : ([c.kind isEqualToString:@"rec"] ? @"✅" : [c.kind isEqualToString:@"bad"] ? @"⛔" : @"😇");
             c.bounds = CGRectMake(0, 0, 100, h);
             w = [c fitWidth];
         }
@@ -1216,8 +1250,26 @@ static BOOL gInBioMeasure;
 - (void)layoutSubviews {
     %orig;
     @try { CLDLayoutPlate((UIView *)self); } @catch (__unused NSException *e) {}
+    // Coalesced post-refresh pass: catches async pull-to-refresh & late CLDBadgeView layout!
+    static const void *kRelayoutPendingKey = &kRelayoutPendingKey;
+    if (![objc_getAssociatedObject(self, kRelayoutPendingKey) boolValue]) {
+        objc_setAssociatedObject(self, kRelayoutPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *wh = (UIView *)self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIView *h = wh;
+            if (!h) return;
+            objc_setAssociatedObject(h, kRelayoutPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (h.window) @try { CLDLayoutPlate(h); } @catch (__unused NSException *e) {}
+        });
+    }
 }
 %end
+
+static void CLDRelayoutAllProfileHeaders(void) {
+    for (UIView *h in gProfileHeaders.allObjects) {
+        if (h.window) @try { CLDLayoutPlate(h); } @catch (__unused NSException *e) {}
+    }
+}
 
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
 BOOL CLDModDisabled(void);
@@ -1229,4 +1281,9 @@ BOOL CLDModDisabled(void);
     char rt[4] = {0};
     if (vh) method_getReturnType(vh, rt, sizeof rt);
     if (vh && rt[0] == 'd') %init(BioRow);
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    void (^refresh)(NSNotification *) = ^(__unused NSNotification *n) { CLDRelayoutAllProfileHeaders(); };
+    [nc addObserverForName:@"CLDSocialChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:refresh];
+    [nc addObserverForName:CLDRegistryNamesChangedNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:refresh];
+    [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:refresh];
 }
