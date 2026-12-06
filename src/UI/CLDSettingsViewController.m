@@ -3292,44 +3292,45 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         }],
     ]];
 
-    // Огонёк (Streak 2, 0.90): only existing streaks; the boards are off (CLDStreakClosed → NO).
+    // Огонёк (Streak 2, 1.3.32): live status card + 1-tap extend + clean grouped settings.
     CLDStreak *streak = CLDStreak.shared;
     if (CLDStreakClosed()) {
         if (!CLDFold(self.search.text ?: @"").length && !self.page) {
             if (!_tiles) _tiles = [NSMutableArray array];
             [_tiles addObject:CLDL(@"Огонёк")];
         }
-    } else
-    [self addSection:CLDL(@"Огонёк") rows:@[
-        [self toggleRow:@"flame" title:CLDL(@"Автоогонёк") subtitle:CLDL(@"сразу, как огонёк ждёт твоё сообщение") key:@"feature.streak"],
-        [self valueRow:@"person.2.wave.2" title:CLDL(@"Кому продлевать")
-                 value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)streak.consentCount, (unsigned long)streak.liveUIDs.count]
-                   tap:^{ [ws showStreakPeople]; }],
-        // 0.90: Streak 2 — a daily time (its own schedule, with catch-up when the app opens later).
-        // 2.1.1 (owner: «выбор времени отправки как iOS-таймер (барабан), а не скучный переключатель; вариант «Любое
-        // время»»): a wheel picker sheet with «Любое время» on top.
-        [self valueRow:@"clock" title:CLDL(@"Время продления")
-                 value:streak.anyTime ? CLDL(@"любое время") : [NSString stringWithFormat:@"%02ld:%02ld", (long)streak.scheduledHour, (long)streak.scheduledMinute] tap:^{
-            [CLDTimeWheel showFrom:ws done:^{ [ws rebuild]; }];
-        }],
-        // 0.106 (owner: «добавь возможность свои стикеры для продления ставить»): text or one of your own stickers.
-        [self valueRow:@"face.smiling.inverse" title:CLDL(@"Что отправлять") value:[self streakContentName] tap:^{ [ws pickStreakContent]; }],
-        [self valueRow:@"text.bubble" title:CLDL(@"Текст") value:[CLDSettings.shared objectForKey:@"streak.text"] ?: @"🔥" tap:^{
-            [CLDSheet showTextFieldFrom:ws title:CLDL(@"Текст огонька") placeholder:CLDL(@"варианты через | — выбирается случайный")
-                                   text:[CLDSettings.shared objectForKey:@"streak.text"] onDone:^(NSString *text) {
-                NSString *t = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                [CLDSettings.shared setObject:(t.length ? t : @"🔥") forKey:@"streak.text"];
-                [ws rebuild];
-            }];
-        }],
-        // 0.98 (owner): a short test message to everyone with a streak — asks first, then one by one.
-        [self linkRow:@"paperplane" title:CLDL(@"Тест отправки") subtitle:CLDL(@"всем, с кем огонёк — проверить, что продление работает")
-                  tap:^{ [CLDStreak.shared sendTestMessageFrom:ws]; }],
-        // 0.91: journal + the log collector in one place (owner: «добавь собиратель логов»).
-        [self valueRow:@"list.bullet.rectangle" title:CLDL(@"Журнал и логи")
-                 value:[NSString stringWithFormat:@"%lu", (unsigned long)streak.journalLines.count]
-                   tap:^{ [ws showStreakJournal]; }],
-    ]];
+    } else {
+        if ([self.page isEqualToString:CLDL(@"Огонёк")]) {
+            [self.stack addArrangedSubview:[self buildStreakStatusCard]];
+        }
+        NSMutableArray *sRows = [NSMutableArray arrayWithArray:@[
+            [self groupRow:CLDL(@"Основное")],
+            [self toggleRow:@"flame" title:CLDL(@"Автоогонёк") subtitle:CLDL(@"сразу, как огонёк ждёт твоё сообщение") key:@"feature.streak"],
+            [self valueRow:@"person.2.wave.2" title:CLDL(@"Кому продлевать")
+                     value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)streak.consentCount, (unsigned long)streak.liveUIDs.count]
+                       tap:^{ [ws showStreakPeople]; }],
+            [self valueRow:@"clock" title:CLDL(@"Время продления")
+                     value:streak.anyTime ? CLDL(@"любое время") : [NSString stringWithFormat:@"%02ld:%02ld", (long)streak.scheduledHour, (long)streak.scheduledMinute] tap:^{
+                [CLDTimeWheel showFrom:ws done:^{ [ws rebuild]; }];
+            }],
+            [self groupRow:CLDL(@"Сообщение")],
+            [self valueRow:@"face.smiling.inverse" title:CLDL(@"Что отправлять") value:[self streakContentName] tap:^{ [ws pickStreakContent]; }],
+        ]];
+        if (streak.contentType != CLDStreakContentTypeSticker) {
+            [sRows addObject:[self valueRow:@"text.bubble" title:CLDL(@"Текст") value:[CLDSettings.shared objectForKey:@"streak.text"] ?: @"🔥" tap:^{
+                [ws pickStreakText];
+            }]];
+        }
+        [sRows addObjectsFromArray:@[
+            [self groupRow:CLDL(@"Проверка и диагностика")],
+            [self linkRow:@"paperplane" title:CLDL(@"Тест отправки") subtitle:CLDL(@"всем, с кем огонёк — проверить, что продление работает")
+                      tap:^{ [CLDStreak.shared sendTestMessageFrom:ws]; }],
+            [self valueRow:@"list.bullet.rectangle" title:CLDL(@"Журнал и логи")
+                     value:[NSString stringWithFormat:@"%lu", (unsigned long)streak.journalLines.count]
+                       tap:^{ [ws showStreakJournal]; }],
+        ]];
+        [self addSection:CLDL(@"Огонёк") rows:sRows];
+    }
 
     // Аватар
     // 2.1.6: «Форма аватара» is a function with its own page (the shape, banners, the spin); the frame stays a row of
@@ -4962,6 +4963,166 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     __weak typeof(self) ws = self;
     CLDSocialPublishMe(@{@"color": h.length ? h : NSNull.null, @"grad": @([CLDRegistry.shared nickGradientOn])},
                        ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+}
+
+- (UIView *)buildStreakStatusCard {
+    CLDTheme *t = CLDTheme.shared;
+    CLDStreak *st = CLDStreak.shared;
+    NSArray<CLDStreakContactEntry *> *entries = st.currentEntries ?: @[];
+    NSUInteger needMe = 0, doneToday = 0;
+    for (CLDStreakContactEntry *e in entries) {
+        if (e.status == CLDStreakDialogStatusNeedsMyMessage) needMe++;
+        else if (e.status == CLDStreakDialogStatusActiveToday || e.status == CLDStreakDialogStatusConfirmedExtended || e.status == CLDStreakDialogStatusSentToday || e.status == CLDStreakDialogStatusAlreadyWroteToday) doneToday++;
+    }
+
+    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:22];
+    card.elevated = YES;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *cv = card.contentView;
+
+    // Header: Flame icon + live state + next run
+    UIView *dot = [UIView new];
+    dot.translatesAutoresizingMaskIntoConstraints = NO;
+    dot.backgroundColor = st.isEnabled ? [UIColor colorWithRed:0.20 green:0.83 blue:0.60 alpha:1.0] : t.textMuted;
+    dot.layer.cornerRadius = 5;
+
+    UILabel *hdr = [UILabel new];
+    hdr.translatesAutoresizingMaskIntoConstraints = NO;
+    hdr.text = st.isEnabled ? CLDL(@"Автоогонёк активен") : CLDL(@"Автоогонёк выключен");
+    hdr.font = [t displayFontOfSize:16 weight:UIFontWeightBold];
+    hdr.textColor = t.textPrimary;
+
+    UILabel *sched = [UILabel new];
+    sched.translatesAutoresizingMaskIntoConstraints = NO;
+    sched.text = st.anyTime
+        ? CLDL(@"Отправка сразу, как только огонёк ждёт твоего сообщения")
+        : [NSString stringWithFormat:CLDL(@"Ежедневно в %02ld:%02ld (с досылом при открытии)"), (long)st.scheduledHour, (long)st.scheduledMinute];
+    sched.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
+    sched.textColor = t.textMuted;
+    sched.numberOfLines = 2;
+
+    // 3 compact live stat pills
+    UIStackView *stats = [UIStackView new];
+    stats.translatesAutoresizingMaskIntoConstraints = NO;
+    stats.axis = UILayoutConstraintAxisHorizontal;
+    stats.distribution = UIStackViewDistributionFillEqually;
+    stats.spacing = 8;
+
+    UIView *(^mkStat)(NSString *, NSString *, UIColor *) = ^UIView *(NSString *val, NSString *cap, UIColor *col) {
+        UIView *box = [UIView new];
+        box.backgroundColor = [t.surface2 colorWithAlphaComponent:0.85];
+        box.layer.cornerRadius = 14;
+        box.layer.cornerCurve = kCACornerCurveContinuous;
+        UILabel *v = [UILabel new];
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        v.text = val;
+        v.font = [t displayFontOfSize:17 weight:UIFontWeightHeavy];
+        v.textColor = col;
+        v.textAlignment = NSTextAlignmentCenter;
+        UILabel *c = [UILabel new];
+        c.translatesAutoresizingMaskIntoConstraints = NO;
+        c.text = cap;
+        c.font = [t bodyFontOfSize:11 weight:UIFontWeightMedium];
+        c.textColor = t.textMuted;
+        c.textAlignment = NSTextAlignmentCenter;
+        [box addSubview:v]; [box addSubview:c];
+        [NSLayoutConstraint activateConstraints:@[
+            [v.topAnchor constraintEqualToAnchor:box.topAnchor constant:8],
+            [v.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:4],
+            [v.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-4],
+            [c.topAnchor constraintEqualToAnchor:v.bottomAnchor constant:2],
+            [c.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:4],
+            [c.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-4],
+            [c.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-8],
+        ]];
+        return box;
+    };
+    [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu", (unsigned long)needMe], CLDL(@"Ждут меня"), needMe > 0 ? UIColor.systemOrangeColor : t.textPrimary)];
+    [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu", (unsigned long)doneToday], CLDL(@"Продлено"), [UIColor colorWithRed:0.20 green:0.83 blue:0.60 alpha:1.0])];
+    [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu/%lu", (unsigned long)st.consentCount, (unsigned long)st.liveUIDs.count], CLDL(@"Выбрано"), t.accentBright)];
+
+    // 1-tap "Проверить и продлить сейчас" button
+    UIButton *runBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    runBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [runBtn setTitle:CLDL(@"Проверить и продлить сейчас") forState:UIControlStateNormal];
+    [runBtn setImage:[UIImage systemImageNamed:@"flame.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightBold]] forState:UIControlStateNormal];
+    runBtn.titleLabel.font = [t displayFontOfSize:14.5 weight:UIFontWeightBold];
+    runBtn.tintColor = t.accentPillFg;
+    [runBtn setTitleColor:t.accentPillFg forState:UIControlStateNormal];
+    runBtn.backgroundColor = t.accentPillBg;
+    runBtn.layer.cornerRadius = 15;
+    runBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    runBtn.imageEdgeInsets = UIEdgeInsetsMake(0, -6, 0, 6);
+    [runBtn addTarget:self action:@selector(runStreakCheckNow:) forControlEvents:UIControlEventTouchUpInside];
+
+    for (UIView *v in @[dot, hdr, sched, stats, runBtn]) [cv addSubview:v];
+    [NSLayoutConstraint activateConstraints:@[
+        [dot.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
+        [dot.centerYAnchor constraintEqualToAnchor:hdr.centerYAnchor],
+        [dot.widthAnchor constraintEqualToConstant:10],
+        [dot.heightAnchor constraintEqualToConstant:10],
+
+        [hdr.topAnchor constraintEqualToAnchor:cv.topAnchor constant:18],
+        [hdr.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:8],
+        [hdr.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
+
+        [sched.topAnchor constraintEqualToAnchor:hdr.bottomAnchor constant:4],
+        [sched.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
+        [sched.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
+
+        [stats.topAnchor constraintEqualToAnchor:sched.bottomAnchor constant:12],
+        [stats.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:14],
+        [stats.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-14],
+
+        [runBtn.topAnchor constraintEqualToAnchor:stats.bottomAnchor constant:12],
+        [runBtn.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:14],
+        [runBtn.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-14],
+        [runBtn.heightAnchor constraintEqualToConstant:42],
+        [runBtn.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-14],
+    ]];
+    return card;
+}
+
+- (void)runStreakCheckNow:(UIButton *)btn {
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    btn.enabled = NO;
+    [btn setTitle:CLDL(@"Проверяю огоньки…") forState:UIControlStateNormal];
+    __weak typeof(self) ws = self;
+    [CLDStreak.shared runScheduledPassIsManual:YES dryRun:NO completion:^(NSDictionary *summary) {
+        CLDSettingsViewController *s = ws;
+        if (!s) return;
+        NSUInteger el = [summary[@"eligible"] unsignedIntegerValue];
+        NSUInteger ac = [summary[@"active"] unsignedIntegerValue];
+        NSUInteger tot = [summary[@"total"] unsignedIntegerValue];
+        NSString *msg = el > 0
+            ? [NSString stringWithFormat:CLDL(@"В очередь на продление: %lu · уже активны: %lu (всего серий: %lu)"), (unsigned long)el, (unsigned long)ac, (unsigned long)tot]
+            : [NSString stringWithFormat:CLDL(@"Все выбранные огоньки уже продлены или ждут ответа (всего серий: %lu)"), (unsigned long)tot];
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+        [CLDSheet showActionsFrom:s title:CLDL(@"Проверка завершена") subtitle:msg actions:@[CLDL(@"Понятно")]
+                          symbols:@[@"flame.fill"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+        [s rebuild];
+    }];
+}
+
+- (void)pickStreakText {
+    __weak typeof(self) ws = self;
+    NSArray<NSString *> *presets = @[@"🔥", @"привет 🔥", @"огонёк 🔥", @"❤️ | 🔥 | ✨", CLDL(@"Свой текст…")];
+    NSString *cur = [CLDSettings.shared objectForKey:@"streak.text"] ?: @"🔥";
+    NSInteger sel = (NSInteger)[presets indexOfObject:cur];
+    [CLDSheet showOptionsFrom:self title:CLDL(@"Текст огонька") options:presets swatches:nil selected:(sel == NSNotFound ? -1 : sel) onPick:^(NSInteger i) {
+        if (!ws || i < 0) return;
+        if (i == (NSInteger)presets.count - 1) {
+            [CLDSheet showTextFieldFrom:ws title:CLDL(@"Текст огонька") placeholder:CLDL(@"варианты через | — выбирается случайный")
+                                   text:cur onDone:^(NSString *text) {
+                NSString *t = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                [CLDSettings.shared setObject:(t.length ? t : @"🔥") forKey:@"streak.text"];
+                [ws rebuild];
+            }];
+            return;
+        }
+        [CLDSettings.shared setObject:presets[(NSUInteger)i] forKey:@"streak.text"];
+        [ws rebuild];
+    }];
 }
 
 #pragma mark - Мой ник и мои значки (me.json)

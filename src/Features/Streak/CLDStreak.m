@@ -1710,16 +1710,24 @@ static NSString *CLDConfiguredText(NSString *raw) {
     }
 
     if ([ledgerState isEqualToString:@"uncertain"]) {
-        entry.status = CLDStreakDialogStatusUncertainTimeout;
-        entry.statusTitle = CLDStatusTitleForEnum(entry.status);
-        entry.statusDetail = @"Предыдущая отправка завершилась тайм-аутом, статус в диалоге ещё не подтверждён — повтор заблокирован во избежание дубля";
-        return entry;
+        NSTimeInterval age = now - [ledger[@"ts"] doubleValue];
+        NSInteger attempts = [ledger[@"attempts"] integerValue];
+        // Allow 1 clean automatic recovery after 3 minutes if the message truly never appeared in chat.
+        if (!(age >= 180.0 && attempts < 2 && conv && !selfWrote && !matchedClientMsg)) {
+            entry.status = CLDStreakDialogStatusUncertainTimeout;
+            entry.statusTitle = CLDStatusTitleForEnum(entry.status);
+            entry.statusDetail = @"Предыдущая отправка завершилась тайм-аутом, статус в диалоге ещё не подтверждён — повтор временно заблокирован";
+            return entry;
+        }
     }
-    if ([ledgerState isEqualToString:@"inflight"] && [_queuedCIDs containsObject:cid]) {
-        entry.status = CLDStreakDialogStatusInFlight;
-        entry.statusTitle = CLDStatusTitleForEnum(entry.status);
-        entry.statusDetail = @"Сообщение находится в процессе отправки";
-        return entry;
+    if ([ledgerState isEqualToString:@"inflight"]) {
+        NSTimeInterval age = now - [ledger[@"ts"] doubleValue];
+        if ([_queuedCIDs containsObject:cid] || age < 120.0) {
+            entry.status = CLDStreakDialogStatusInFlight;
+            entry.statusTitle = CLDStatusTitleForEnum(entry.status);
+            entry.statusDetail = @"Сообщение находится в процессе отправки";
+            return entry;
+        }
     }
 
     if ([ledgerState isEqualToString:@"sent"]) {
@@ -2218,57 +2226,59 @@ static NSString *CLDConfiguredText(NSString *raw) {
     id ctrl = CLDSendController();
     SEL sendSel = NSSelectorFromString(@"sendMessage:conversation:");
     SEL altSel = NSSelectorFromString(@"p_sendMessage:toConversation:sentMessageDict:");
-    BOOL hasPrimary = CLDSig(ctrl, sendSel, 0, "@@");
-    BOOL hasAlt = !hasPrimary && CLDSig(ctrl, altSel, 'v', "@@@");
-
-    if (!ctrl || (!hasPrimary && !hasAlt)) {
-        entry.status = CLDStreakDialogStatusError;
-        entry.statusTitle = @"Ошибка (API отправки недоступен)";
-        [self journal:@"Ошибка отправки %@: контроллер AWEIMSendMessageController не поддерживает известные селекторы", name];
-        if (completion) completion(NO);
-        return;
+    BOOL hasPrimary = ctrl && CLDSig(ctrl, sendSel, 0, "@@");
+    BOOL primaryReturnsVoid = NO;
+    if (hasPrimary) {
+        Method pm = class_getInstanceMethod([ctrl class], sendSel);
+        char rt[8] = {0};
+        if (pm) method_getReturnType(pm, rt, sizeof rt);
+        primaryReturnsVoid = (rt[0] == 'v');
     }
+    BOOL hasAlt = ctrl && !hasPrimary && CLDSig(ctrl, altSel, 'v', "@@@");
 
     NSString *buildError = nil;
-    id msg = [self buildConfiguredMessageWithError:&buildError];
-    if (!msg) {
-        entry.status = CLDStreakDialogStatusError;
-        entry.statusTitle = @"Ошибка (стикер/текст недоступен)";
-        entry.statusDetail = buildError ?: @"Не удалось собрать сообщение";
-        [self journal:@"Ошибка сборки сообщения для %@: %@", name, entry.statusDetail];
-        if (completion) completion(NO);
-        return;
-    }
+    id msg = (hasPrimary || hasAlt) ? [self buildConfiguredMessageWithError:&buildError] : nil;
 
+    NSDictionary *prevLedger = [self ledgerRecordForCID:cid windowKey:windowKey account:accountUID];
+    NSInteger prevAttempts = [prevLedger[@"attempts"] integerValue];
     NSString *clientMsgID = NSUUID.UUID.UUIDString;
-    [self setFirst:@[@"clientMessageID", @"identifier", @"localMessageID"] on:msg to:clientMsgID];
+    if (msg) [self setFirst:@[@"clientMessageID", @"identifier", @"localMessageID"] on:msg to:clientMsgID];
 
     NSDictionary *inFlightRecord = @{
         @"windowKey": windowKey,
         @"state": @"inflight",
         @"clientMsgID": clientMsgID,
         @"ts": @(NSDate.date.timeIntervalSince1970),
-        @"daysAtSend": @(entry.days)
+        @"daysAtSend": @(entry.days),
+        @"attempts": @(prevAttempts + 1)
     };
     [self saveLedgerRecord:inFlightRecord forCID:cid account:accountUID];
 
     BOOL sendAccepted = NO;
     @try {
-        if (hasPrimary) {
-            id ret = ((id(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
-            sendAccepted = (ret != nil);
-            if (!sendAccepted) {
-                // 0.105: TikTok's share-sheet sender, which builds the message itself.
-                NSString *shareWhy = nil;
-                CLDStreakStickerCandidate *stk = self.contentType == CLDStreakContentTypeSticker ? [self resolvedActiveStickerCandidate] : nil;
-                if (stk.rawEmoticonModel) sendAccepted = CLDShareSendSticker(cid, stk.rawEmoticonModel, &shareWhy);
-                if (!sendAccepted && self.contentType != CLDStreakContentTypeSticker) sendAccepted = CLDShareSendText(cid, CLDConfiguredText(self.customText), &shareWhy);
-                [self journal:@"%@: контроллер не принял (%@ → %@); через «Поделиться»: %@", name, NSStringFromClass([msg class]),
-                 NSStringFromClass([conv class]), sendAccepted ? @"отправлено" : (shareWhy ?: @"ошибка")];
+        if (hasPrimary && msg) {
+            if (primaryReturnsVoid) {
+                ((void(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
+                sendAccepted = YES;
+            } else {
+                id ret = ((id(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
+                sendAccepted = (ret != nil);
             }
-        } else {
+        } else if (hasAlt && msg) {
             ((void(*)(id, SEL, id, id, id))objc_msgSend)(ctrl, altSel, msg, conv, nil);
             sendAccepted = YES;
+        }
+        // Fallback: TikTok's share-sheet sender (works even when AWEIMSendMessageController selector changed!)
+        if (!sendAccepted) {
+            NSString *shareWhy = nil;
+            CLDStreakStickerCandidate *stk = self.contentType == CLDStreakContentTypeSticker ? [self resolvedActiveStickerCandidate] : nil;
+            if (stk.rawEmoticonModel) sendAccepted = CLDShareSendSticker(cid, stk.rawEmoticonModel, &shareWhy);
+            if (!sendAccepted && self.contentType != CLDStreakContentTypeSticker) {
+                sendAccepted = CLDShareSendText(cid, CLDConfiguredText(self.customText), &shareWhy);
+            }
+            [self journal:@"%@: основной контроллер %@; через «Поделиться»: %@", name,
+             (hasPrimary || hasAlt) ? @"не принял" : @"недоступен",
+             sendAccepted ? @"отправлено" : (shareWhy ?: buildError ?: @"ошибка")];
         }
     } @catch (NSException *e) {
         sendAccepted = NO;
@@ -2330,7 +2340,8 @@ static NSString *CLDConfiguredText(NSString *raw) {
                         @"windowKey": windowKey,
                         @"state": @"uncertain",
                         @"clientMsgID": clientMsgID,
-                        @"ts": @(NSDate.date.timeIntervalSince1970)
+                        @"ts": @(NSDate.date.timeIntervalSince1970),
+                        @"attempts": @(prevAttempts + 1)
                     } forCID:cid account:accountUID];
                     entry.status = CLDStreakDialogStatusUncertainTimeout;
                     entry.statusTitle = CLDStatusTitleForEnum(entry.status);
@@ -2635,6 +2646,25 @@ static NSString *CLDConfiguredText(NSString *raw) {
          NSTimeZone.localTimeZone.name];
         [weakSelf rearmScheduleTimer];
         [weakSelf evaluateScheduleTriggerWithReason:@"смена часового пояса"];
+    }];
+
+    // React immediately when user toggles «Автоогонёк» in MeowTok settings (no app restart needed!)
+    __block BOOL wasStreakOn = self.isEnabled;
+    [NSNotificationCenter.defaultCenter addObserverForName:@"CLDSettingsDidChangeNotification"
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        __strong __typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        BOOL nowOn = s.isEnabled;
+        if (nowOn != wasStreakOn) {
+            wasStreakOn = nowOn;
+            [s rearmScheduleTimer];
+            if (nowOn) {
+                s->_startupEmptyRetries = 0;
+                [s evaluateScheduleTriggerWithReason:@"включение в настройках"];
+            }
+        }
     }];
 }
 
