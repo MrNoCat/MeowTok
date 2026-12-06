@@ -1257,7 +1257,6 @@ static AVAudioPlayer *gMeow;
         CLDL(@"Регион"):            @[@"globe.europe.africa.fill", CLDL(@"страна ленты и поиска")],
         CLDL(@"Огонёк"):            @[@"flame.fill", CLDL(@"продление огоньков")],
         CLDL(@"Аватар"):            @[@"person.crop.circle.fill", CLDL(@"форма, обводка, кольца")],
-        CLDL(@"Иконка приложения"): @[@"app.badge.fill", CLDL(@"иконка на экране «Домой»")],
         CLDL(@"Шрифт"):             @[@"textformat", CLDL(@"семейство и размер")],
         CLDL(@"Смифно"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры")],
         CLDL(@"Скрытие интерфейса"): @[@"eye.slash.circle.fill", CLDL(@"Tako, вкладки сверху")],
@@ -1943,86 +1942,6 @@ static UIImage *CLDSwatchImage(UIColor *c, BOOL rainbow) {
     __weak typeof(self) ws = self;
     dots.onPick = ^(NSInteger i) { dispatch_async(dispatch_get_main_queue(), ^{ [ws chooseAccentRow:i]; }); };
     return [self tilesRow:@"paintpalette" title:CLDL(@"Акцент") choice:dots];
-}
-extern void CLDBundleIdentityBypass(BOOL on);
-static void CLDSetAppIcon(NSString *target, void (^completion)(NSError *e)) {
-    // Keep atomic process-wide Bundle ID bypass active across the ENTIRE async XPC call to SpringBoard/lsd
-    // (critical on SideInstaller / SideStore / Sideloadly where the installed Bundle ID differs from TikTok's).
-    CLDBundleIdentityBypass(YES);
-    __block BOOL done = NO;
-    void (^finish)(NSError *) = ^(NSError *e) {
-        if (done) return;
-        done = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CLDBundleIdentityBypass(NO);
-        });
-        if (completion) completion(e);
-    };
-    UIApplication *app = UIApplication.sharedApplication;
-    SEL silentSel = NSSelectorFromString(@"_setAlternateIconName:completionHandler:");
-    if ([app respondsToSelector:silentSel]) {
-        ((void (*)(id, SEL, NSString *, void (^)(NSError *)))objc_msgSend)(app, silentSel, target, ^(NSError *e) {
-            if (e) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [app setAlternateIconName:target completionHandler:finish];
-                });
-            } else {
-                finish(nil);
-            }
-        });
-    } else {
-        [app setAlternateIconName:target completionHandler:finish];
-    }
-}
-
-- (CLDRowView *)iconTilesRow {
-    __weak typeof(self) ws = self;
-    CLDBundleIdentityBypass(YES);
-    BOOL supported = UIApplication.sharedApplication.supportsAlternateIcons;
-    CLDBundleIdentityBypass(NO);
-    if (!supported)
-        return [self valueRow:@"app.badge" title:CLDL(@"Иконка") value:[self appIconName] tap:^{ [ws pickAppIcon]; }];
-    NSMutableArray *imgs = [NSMutableArray array];
-    for (NSString *ident in [self appIconIDs]) {
-        UIImage *img = ident.length ? [UIImage imageNamed:[@"cld_icon_" stringByAppendingString:ident]] : [UIImage imageNamed:@"cld_logo"];
-        [imgs addObject:[[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(52, 52)] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 52, 52) cornerRadius:12] addClip];
-            if (img) [img drawInRect:CGRectMake(0, 0, 52, 52)];
-            else { [CLDTheme.shared.accentBright setFill]; UIRectFill(CGRectMake(0, 0, 52, 52)); }
-        }]];
-    }
-    CLDTileChoice *tiles = [[CLDTileChoice alloc] initWithImages:imgs labels:[self appIconNames]
-                                                          chosen:(NSInteger)[[self appIconIDs] indexOfObject:[self currentIconID]] tile:CGSizeMake(80, 96)];
-    tiles.onPick = ^(NSInteger i) {
-        NSString *ident = [ws appIconIDs][i];
-        NSString *target = ident.length ? ident : nil;
-        void (^finish)(NSError *) = ^(NSError *e) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (e) {
-                    CLDLog(@"app icon: %@", e);
-                    [ws rebuild];
-                    NSString *why = e.localizedDescription.length ? e.localizedDescription : CLDL(@"iOS отклонила смену иконки.");
-                    [CLDSheet showActionsFrom:ws title:CLDL(@"Не удалось сменить иконку")
-                                     subtitle:[NSString stringWithFormat:@"%@\n%@", why, CLDL(@"Если установщик не поддерживает смену иконки, используй «Своё изображение» ниже.")]
-                                      actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
-                } else {
-                    [CLDSettings.shared setObject:ident forKey:@"app.icon"];
-                    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
-                    [ws rebuild];
-                }
-            });
-        };
-        CLDSetAppIcon(target, ^(NSError *e) {
-            if (e) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    CLDSetAppIcon(target, finish);
-                });
-            } else {
-                finish(nil);
-            }
-        });
-    };
-    return [self tilesRow:@"app.badge" title:CLDL(@"Иконка") choice:tiles];
 }
 static UIImage *CLDAaImage(UIFont *f) {
     return [[[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(56, 40)] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
@@ -3446,14 +3365,6 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         }],
     ]];
 
-    // Иконка приложения
-    [self addSection:CLDL(@"Оформление") rows:@[
-        [self groupRow:CLDL(@"Иконка приложения")],
-        [self iconTilesRow],
-        [self linkRow:@"photo.on.rectangle" title:CLDL(@"Своё изображение") subtitle:CLDL(@"ярлык на экран «Домой» с твоей картинкой")
-                  tap:^{ [ws pickCustomIconImage]; }],
-    ]];
-
     // Шрифт — выбор семейства/размера сам включает глобальный шрифт.
     [self addSection:CLDL(@"Оформление") rows:@[
         [self groupRow:CLDL(@"Шрифт")],
@@ -4157,72 +4068,6 @@ static NSString *CLDFold(NSString *s) {
         // 2.1.23: the nicknames on screen and the open profile take the new gradient now, not on their next redraw
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     }];
-}
-
-#pragma mark - Иконка приложения
-
-// Alternate icons bundled by repack.sh (CFBundleAlternateIcons); nil = the main icon.
-- (NSArray<NSString *> *)appIconIDs { return @[@"", @"king", @"night", @"eye"]; }
-- (NSArray<NSString *> *)appIconNames { return @[CLDL(@"Стандартная"), CLDL(@"Король"), CLDL(@"Ночной"), CLDL(@"Взгляд")]; }
-
-- (NSString *)currentIconID {
-    CLDBundleIdentityBypass(YES);
-    NSString *cur = UIApplication.sharedApplication.alternateIconName;
-    CLDBundleIdentityBypass(NO);
-    if ([[self appIconIDs] containsObject:cur ?: @""] && cur.length) return cur;
-    id saved = [CLDSettings.shared objectForKey:@"app.icon"];   // what we set last
-    return [saved isKindOfClass:NSString.class] ? saved : @"";
-}
-
-- (NSString *)appIconName {
-    NSString *cur = [self currentIconID];
-    NSUInteger i = [[self appIconIDs] indexOfObject:cur];
-    return i == NSNotFound ? cur : [self appIconNames][i];
-}
-
-- (void)pickAppIcon {
-    CLDBundleIdentityBypass(YES);
-    BOOL supported = UIApplication.sharedApplication.supportsAlternateIcons;
-    CLDBundleIdentityBypass(NO);
-    if (!supported) {
-        [CLDSheet showActionsFrom:self title:CLDL(@"Иконки недоступны") subtitle:CLDL(@"В этой установке нет альтернативных иконок. Обнови Meow Patcher до 1.0.1 и пропатчи TikTok заново (или поставь готовый IPA).")
-                          actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-        return;
-    }
-    NSMutableArray<UIImage *> *previews = [NSMutableArray array];
-    for (NSString *ident in [self appIconIDs]) {
-        UIImage *img = ident.length ? [UIImage imageNamed:[@"cld_icon_" stringByAppendingString:ident]] : [UIImage imageNamed:@"cld_logo"];
-        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30, 30)];
-        [previews addObject:[r imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 30, 30) cornerRadius:7] addClip];
-            if (img) [img drawInRect:CGRectMake(0, 0, 30, 30)];
-            else { [CLDTheme.shared.accentBright setFill]; UIRectFill(CGRectMake(0, 0, 30, 30)); }
-        }]];
-    }
-    NSString *cur = [self currentIconID];
-    __weak typeof(self) ws = self;
-    [CLDSheet showOptionsFrom:self title:CLDL(@"Иконка приложения") options:[self appIconNames] images:previews
-                     selected:(NSInteger)[[self appIconIDs] indexOfObject:cur] onPick:^(NSInteger i) {
-        NSString *ident = [ws appIconIDs][i];
-        CLDSetAppIcon((ident.length ? ident : nil), ^(NSError *e) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                // 2.1 (ТЗ §12: «убери предупреждение "Не удалось сменить иконку"»): a refusal from iOS (TrollStore's
-                // «System» registration) only goes to the log; no alert.
-                if (e) CLDLog(@"app icon: %@", e);
-                else [CLDSettings.shared setObject:ident forKey:@"app.icon"];
-                [ws rebuild];
-            });
-        });
-    }];
-}
-
-// iOS only switches between icons shipped inside the app, so a picture of your own
-// becomes a Home Screen shortcut instead: a configuration profile with a web clip that
-// opens TikTok (snssdk1233://) under your image. Saved to Files; tapping it there
-// downloads the profile, Settings → Profile Downloaded installs it.
-- (void)pickCustomIconImage {
-    __weak typeof(self) ws = self;
-    CLDPickPhoto(self, ^(UIImage *img) { [ws shareIconProfileWithImage:img]; });
 }
 
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
