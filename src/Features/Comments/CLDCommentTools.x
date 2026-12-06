@@ -284,30 +284,115 @@ static void CLDAttachSavers(UIView *root) {
     }
 }
 
+// «Полные комменты» (comments.expandAll):
+// 1) Force model unfold flags (both getters AND setters so direct ivar reads see YES too).
+// 2) Do NOT lie in +isCommentTruncatedWhenCollapsed: (returning NO there caused TikTok 48.0.0
+//    to keep the collapsed 4-line cell height while hiding «…ещё», clipping long comments).
+// 3) If TikTok's Swift TTKCommentItemView still renders a collapsed «ещё» / «more» button,
+//    trigger its native expand action once per comment so TikTok recalculates the full height.
+static inline BOOL CLDExpandAllCommentsOn(void) {
+    return [CLDSettings.shared boolForKey:@"comments.expandAll"];
+}
+
+static void CLDForceUnfoldModel(id model) {
+    if (!model || !CLDExpandAllCommentsOn()) return;
+    SEL s1 = NSSelectorFromString(@"setUi_hasUnFold:");
+    if ([model respondsToSelector:s1]) ((void (*)(id, SEL, BOOL))objc_msgSend)(model, s1, YES);
+    SEL s2 = NSSelectorFromString(@"setIsExpanded:");
+    if ([model respondsToSelector:s2]) ((void (*)(id, SEL, BOOL))objc_msgSend)(model, s2, YES);
+    SEL s3 = NSSelectorFromString(@"setHasExpanded:");
+    if ([model respondsToSelector:s3]) ((void (*)(id, SEL, BOOL))objc_msgSend)(model, s3, YES);
+}
+
+static BOOL CLDIsExpandButtonTitle(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class] || !raw.length || raw.length > 18) return NO;
+    NSString *s = [[raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    while ([s hasPrefix:@"."] || [s hasPrefix:@"…"] || [s hasPrefix:@" "]) s = [s substringFromIndex:1];
+    static NSSet<NSString *> *words;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        words = [NSSet setWithArray:@[@"ещё", @"еще", @"more", @"see more", @"развернуть", @"ще", @"больше", @"більше"]];
+    });
+    return [words containsObject:s];
+}
+
+static UIButton *CLDFindExpandButton(UIView *root, int depth) {
+    if (!root || root.hidden || root.alpha < 0.05) return nil;
+    if ([root isKindOfClass:UIButton.class]) {
+        UIButton *b = (UIButton *)root;
+        NSString *t = [b titleForState:UIControlStateNormal] ?: b.currentTitle ?: b.titleLabel.text;
+        if (CLDIsExpandButtonTitle(t)) return b;
+    }
+    if (depth <= 0) return nil;
+    for (UIView *sub in root.subviews) {
+        UIButton *found = CLDFindExpandButton(sub, depth - 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static NSMutableSet<NSString *> *gAutoExpandedCIDs;
+static const void *kAutoExpandedObjKey = &kAutoExpandedObjKey;
+
+static void CLDAutoExpandRowIfNeeded(UIView *row, id comment) {
+    if (!CLDExpandAllCommentsOn() || !row) return;
+    CLDForceUnfoldModel(comment);
+
+    NSString *cid = comment ? ([CLDKV(comment, @"commentID") description] ?: [CLDKV(comment, @"cid") description]) : nil;
+    if (cid.length && [gAutoExpandedCIDs containsObject:cid]) return;
+    if (comment && objc_getAssociatedObject(comment, kAutoExpandedObjKey)) return;
+
+    UIButton *btn = CLDFindExpandButton(row, 6);
+    if (!btn) return;
+
+    if (!gAutoExpandedCIDs) gAutoExpandedCIDs = [NSMutableSet set];
+    if (gAutoExpandedCIDs.count > 500) [gAutoExpandedCIDs removeAllObjects];
+    if (cid.length) [gAutoExpandedCIDs addObject:cid];
+    if (comment) objc_setAssociatedObject(comment, kAutoExpandedObjKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak UIButton *wbtn = btn;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIButton *sb = wbtn;
+        if (sb && sb.window && !sb.hidden && sb.alpha >= 0.05) {
+            @try { [sb sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (__unused NSException *e) {}
+        }
+    });
+}
+
 // Base class (0.42): replies are AWECommentPanelSubCell, a sibling of AWECommentPanelCell —
 // the owner's «Перевести все» left every reply untranslated.
 %hook AWECommentPanelBaseCell
 - (void)layoutSubviews {
     %orig;
-    @try { if (gTranslateAll) CLDQueueComment(CLDKV(self, @"commentModel")); } @catch (__unused NSException *e) {}
+    @try {
+        id cm = CLDKV(self, @"commentModel");
+        if (gTranslateAll) CLDQueueComment(cm);
+        CLDAutoExpandRowIfNeeded(((UITableViewCell *)self).contentView, cm);
+    } @catch (__unused NSException *e) {}
     @try { CLDAttachSavers(((UITableViewCell *)self).contentView); } @catch (__unused NSException *e) {}
 }
-// «Длинные комментарии» (comments.expandAll, owner 0.42): TikTok asks here whether a comment
-// is cut with «…ещё»; never — every comment is laid out whole.
 + (BOOL)isCommentTruncatedWhenCollapsed:(double)width commentModel:(id)model attributedContent:(id)content {
-    if ([CLDSettings.shared boolForKey:@"comments.expandAll"]) return NO;
+    if (CLDExpandAllCommentsOn()) CLDForceUnfoldModel(model);
     return %orig;
 }
 %end
 
-// 2.1.1 (owner: «длинные комментарии не работают — должны сами нажимать «ещё…»»): the panel of 47.x is the Swift
-// TTKCommentItemView, which never asks the class method above. What it reads is the comment's own «already
-// unfolded» flag (AWECommentModel.ui_hasUnFold — set by TikTok when «…ещё» is tapped). With the switch on every
-// comment answers «unfolded», so it is laid out whole from the start, exactly as after the tap.
 %hook AWECommentModel
 - (BOOL)ui_hasUnFold {
-    if ([CLDSettings.shared boolForKey:@"comments.expandAll"]) return YES;
+    if (CLDExpandAllCommentsOn()) return YES;
     return %orig;
+}
+- (void)setUi_hasUnFold:(BOOL)unfold {
+    if (CLDExpandAllCommentsOn()) { %orig(YES); return; }
+    %orig;
+}
+- (BOOL)isExpanded {
+    if (CLDExpandAllCommentsOn()) return YES;
+    return %orig;
+}
+- (void)setIsExpanded:(BOOL)expanded {
+    if (CLDExpandAllCommentsOn()) { %orig(YES); return; }
+    %orig;
 }
 %end
 
@@ -318,6 +403,7 @@ static void CLDAttachSavers(UIView *root) {
         id comment = CLDKV(self, @"comment");
         CLDNoteAuthor(comment);
         CLDQueueComment(comment);
+        CLDAutoExpandRowIfNeeded((UIView *)self, comment);
         CLDAttachSavers((UIView *)self);
     } @catch (__unused NSException *e) {}
 }
