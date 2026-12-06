@@ -1381,10 +1381,6 @@ UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex
     return CLDCustomFrameImage(style, c1Hex, c2Hex, MAX(44, size));
 }
 
-static UIImage *CLDAngelImage(void) {
-    return CLDCustomFrameImage(@"rays", @"#FFD65A", @"#FFF3C4", 300);
-}
-
 // The picture's own shape: our mask on it or on a same-size wrapper (a shaped avatar), a circle otherwise.
 static BOOL CLDPicShaped(UIView *pic) {
     CGSize s = pic.bounds.size;
