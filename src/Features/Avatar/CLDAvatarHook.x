@@ -1064,9 +1064,9 @@ static NSString *CLDAvatarFile(UIImageView *iv) {
     return f.length > 6 ? f : nil;
 }
 static NSInteger CLDFrameKindForUID(NSString *uid) {
-    // 2.1.4: only a frame given through the bot / admin panel (badges.json «frame»).
+    // 1.3.26: supports built-in "rays" + any admin-created custom frame in badges.json "_frames".
     if (!uid.length) return 0;
-    return [[CLDRegistry.shared frameIDForUID:uid] isEqualToString:@"rays"] ? kRaysKind : 0;
+    return [CLDRegistry.shared frameIDForUID:uid].length ? kRaysKind : 0;
 }
 __attribute__((unused)) static NSInteger CLDFrameKindForUIDOld(NSString *uid) {
     NSString *me = CLDRegistry.shared.currentUID;
@@ -1220,55 +1220,169 @@ static const CGFloat kAngelSpan = 1.9;          // the glow's side, in avatar di
 static NSHashTable<UIView *> *gAngelPics;       // pictures wearing the glow (weak)
 static CADisplayLink *gAngelLink;
 
-// Haze, ~36 rays of uneven length and a few sparks around a clear middle; drawn once, 3× for any avatar size.
-static UIImage *CLDAngelImage(void) {
-    static UIImage *img;
-    if (img) return img;
+static uint32_t CLDHexFromStr(NSString *hex, uint32_t fallback) {
+    if (![hex isKindOfClass:NSString.class] || !hex.length) return fallback;
+    NSString *s = [hex stringByReplacingOccurrencesOfString:@"#" withString:@""];
+    unsigned int v = 0;
+    return (s.length == 6 && [[NSScanner scannerWithString:s] scanHexInt:&v]) ? (uint32_t)v : fallback;
+}
+
+static void CLDRGBFromHex(uint32_t hex, CGFloat *r, CGFloat *g, CGFloat *b) {
+    *r = ((hex >> 16) & 0xFF) / 255.0;
+    *g = ((hex >> 8) & 0xFF) / 255.0;
+    *b = (hex & 0xFF) / 255.0;
+}
+
+// Procedural 5-style frame artwork (rays / halo / ring / neon / sparks), cached at 3x resolution.
+static UIImage *CLDCustomFrameImage(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat S) {
+    NSString *st = style.length ? style : @"rays";
+    uint32_t h1 = CLDHexFromStr(c1Hex, 0xFFD65A);
+    uint32_t h2 = CLDHexFromStr(c2Hex, 0xFFF3C4);
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 48; });
+    NSString *key = [NSString stringWithFormat:@"%@_%06x_%06x_%.0f", st, h1, h2, S];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+
+    CGFloat r1, g1, b1, r2, g2, b2;
+    CLDRGBFromHex(h1, &r1, &g1, &b1);
+    CLDRGBFromHex(h2, &r2, &g2, &b2);
+
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
     fmt.scale = 3;
-    const CGFloat S = 300, R = S / (2 * kAngelSpan), c = S / 2;
-    img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+    const CGFloat R = S / (2 * kAngelSpan), c = S / 2;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *rc) {
         CGContextRef cx = rc.CGContext;
         CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
         CGFloat gl[] = { 0, 1 };
-        CGFloat haze[] = { 1.0, 0.90, 0.62, 0.70,   1.0, 0.80, 0.42, 0.0 };
-        CGGradientRef g = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
-        CGContextDrawRadialGradient(cx, g, CGPointMake(c, c), R * 0.9, CGPointMake(c, c), R * 1.6, 0);
-        CGGradientRelease(g);
-        __block uint32_t seed = 0xA11E1C05;
+        __block uint32_t seed = 0xA11E1C05 ^ h1 ^ (h2 << 3);
         CGFloat (^rnd)(void) = ^CGFloat { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / (CGFloat)(1 << 24); };
-        CGContextSaveGState(cx);
-        CGContextSetShadowWithColor(cx, CGSizeZero, 5, [UIColor colorWithRed:1 green:0.86 blue:0.5 alpha:0.9].CGColor);
-        const int n = 36;
-        for (int i = 0; i < n; i++) {
-            CGFloat a = (CGFloat)i / n * 2 * M_PI + rnd() * 0.07;
-            CGFloat len = R * (1.32 + rnd() * 0.5), w = 0.04 + rnd() * 0.035;
-            CGPoint p0 = CGPointMake(c + cos(a - w) * R * 0.96, c + sin(a - w) * R * 0.96);
-            CGPoint p1 = CGPointMake(c + cos(a + w) * R * 0.96, c + sin(a + w) * R * 0.96);
-            CGPoint tip = CGPointMake(c + cos(a) * len, c + sin(a) * len);
-            CGContextBeginPath(cx);
-            CGContextMoveToPoint(cx, p0.x, p0.y);
-            CGContextAddLineToPoint(cx, tip.x, tip.y);
-            CGContextAddLineToPoint(cx, p1.x, p1.y);
-            CGContextClosePath(cx);
+
+        if ([st isEqualToString:@"halo"]) {
+            // Soft luminous dual-color aura + orbiting stardust dots
+            CGFloat locs[] = { 0.0, 0.45, 1.0 };
+            CGFloat comps[] = {
+                r2, g2, b2, 0.82,
+                r1, g1, b1, 0.48,
+                r1, g1, b1, 0.0
+            };
+            CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, 3);
+            CGContextDrawRadialGradient(cx, g, CGPointMake(c, c), R * 0.92, CGPointMake(c, c), R * 1.72, 0);
+            CGGradientRelease(g);
+            for (int i = 0; i < 22; i++) {
+                CGFloat a = rnd() * 2 * M_PI, d = R * (1.18 + rnd() * 0.56), rr = S * (0.004 + rnd() * 0.007);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:(i % 2 ? r1 : r2) green:(i % 2 ? g1 : g2) blue:(i % 2 ? b1 : b2) alpha:0.55 + rnd() * 0.45].CGColor);
+                CGContextFillEllipseInRect(cx, CGRectMake(c + cos(a) * d - rr, c + sin(a) * d - rr, rr * 2, rr * 2));
+            }
+        } else if ([st isEqualToString:@"ring"] || [st isEqualToString:@"neon"]) {
+            BOOL neon = [st isEqualToString:@"neon"];
+            // Outer bloom
+            CGFloat haze[] = { r1, g1, b1, neon ? 0.72 : 0.45, r2, g2, b2, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.96, CGPointMake(c, c), R * (neon ? 1.56 : 1.38), 0);
+            CGGradientRelease(hg);
+            // Smooth dual-color gradient ring (72 arc segments for seamless sweep)
+            const int segs = 72;
+            CGFloat lineW = R * (neon ? 0.14 : 0.22);
+            CGFloat rad = R * (neon ? 1.12 : 1.14);
+            CGContextSetLineCap(cx, kCGLineCapRound);
+            for (int i = 0; i < segs; i++) {
+                CGFloat a0 = (CGFloat)i / segs * 2 * M_PI;
+                CGFloat a1 = (CGFloat)(i + 1.2) / segs * 2 * M_PI;
+                CGFloat mix = 0.5 + 0.5 * sin(a0);
+                CGFloat rr = r1 + (r2 - r1) * mix, gg = g1 + (g2 - g1) * mix, bb = b1 + (b2 - b1) * mix;
+                CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:rr green:gg blue:bb alpha:0.96].CGColor);
+                CGContextSetLineWidth(cx, lineW);
+                CGContextBeginPath(cx);
+                CGContextAddArc(cx, c, c, rad, a0, a1, 0);
+                CGContextStrokePath(cx);
+            }
+            if (neon) {
+                // Inner bright neon core
+                CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:MIN(1, r2 + 0.25) green:MIN(1, g2 + 0.25) blue:MIN(1, b2 + 0.25) alpha:0.95].CGColor);
+                CGContextSetLineWidth(cx, R * 0.055);
+                CGContextAddArc(cx, c, c, rad, 0, 2 * M_PI, 0);
+                CGContextStrokePath(cx);
+            }
+        } else if ([st isEqualToString:@"sparks"]) {
+            // Glowing aura + crisp 4-point diamond stars around the avatar
+            CGFloat haze[] = { r1, g1, b1, 0.58, r2, g2, b2, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.94, CGPointMake(c, c), R * 1.58, 0);
+            CGGradientRelease(hg);
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.88].CGColor);
+            CGContextSetLineWidth(cx, R * 0.08);
+            CGContextAddArc(cx, c, c, R * 1.08, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+            for (int i = 0; i < 14; i++) {
+                CGFloat a = (CGFloat)i / 14.0 * 2 * M_PI + rnd() * 0.2;
+                CGFloat d = R * (1.22 + rnd() * 0.48);
+                CGFloat sx = c + cos(a) * d, sy = c + sin(a) * d;
+                CGFloat sr = R * (0.11 + rnd() * 0.13);
+                CGContextSaveGState(cx);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:(i % 2 ? r1 : r2) green:(i % 2 ? g1 : g2) blue:(i % 2 ? b1 : b2) alpha:0.95].CGColor);
+                CGContextBeginPath(cx);
+                CGContextMoveToPoint(cx, sx, sy - sr);
+                CGContextAddLineToPoint(cx, sx + sr * 0.34, sy - sr * 0.34);
+                CGContextAddLineToPoint(cx, sx + sr, sy);
+                CGContextAddLineToPoint(cx, sx + sr * 0.34, sy + sr * 0.34);
+                CGContextAddLineToPoint(cx, sx, sy + sr);
+                CGContextAddLineToPoint(cx, sx - sr * 0.34, sy + sr * 0.34);
+                CGContextAddLineToPoint(cx, sx - sr, sy);
+                CGContextAddLineToPoint(cx, sx - sr * 0.34, sy - sr * 0.34);
+                CGContextClosePath(cx);
+                CGContextFillPath(cx);
+                CGContextRestoreGState(cx);
+            }
+        } else {
+            // Default: "rays" — radiant haze, 36 uneven tapered light rays & sparks
+            CGFloat haze[] = { r1, g1, b1, 0.70, r1, g1, b1, 0.0 };
+            CGGradientRef g = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, g, CGPointMake(c, c), R * 0.9, CGPointMake(c, c), R * 1.6, 0);
+            CGGradientRelease(g);
             CGContextSaveGState(cx);
-            CGContextClip(cx);
-            CGFloat rcol[] = { 1.0, 0.98, 0.9, 0.95,   1.0, 0.82, 0.4, 0.0 };
-            CGGradientRef rg = CGGradientCreateWithColorComponents(sp, rcol, gl, 2);
-            CGContextDrawLinearGradient(cx, rg, CGPointMake(c + cos(a) * R, c + sin(a) * R), tip, 0);
-            CGGradientRelease(rg);
+            CGContextSetShadowWithColor(cx, CGSizeZero, 5, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.9].CGColor);
+            const int n = 36;
+            for (int i = 0; i < n; i++) {
+                CGFloat a = (CGFloat)i / n * 2 * M_PI + rnd() * 0.07;
+                CGFloat len = R * (1.32 + rnd() * 0.5), w = 0.04 + rnd() * 0.035;
+                CGPoint p0 = CGPointMake(c + cos(a - w) * R * 0.96, c + sin(a - w) * R * 0.96);
+                CGPoint p1 = CGPointMake(c + cos(a + w) * R * 0.96, c + sin(a + w) * R * 0.96);
+                CGPoint tip = CGPointMake(c + cos(a) * len, c + sin(a) * len);
+                CGContextBeginPath(cx);
+                CGContextMoveToPoint(cx, p0.x, p0.y);
+                CGContextAddLineToPoint(cx, tip.x, tip.y);
+                CGContextAddLineToPoint(cx, p1.x, p1.y);
+                CGContextClosePath(cx);
+                CGContextSaveGState(cx);
+                CGContextClip(cx);
+                CGFloat rcol[] = { r2, g2, b2, 0.95, r1, g1, b1, 0.0 };
+                CGGradientRef rg = CGGradientCreateWithColorComponents(sp, rcol, gl, 2);
+                CGContextDrawLinearGradient(cx, rg, CGPointMake(c + cos(a) * R, c + sin(a) * R), tip, 0);
+                CGGradientRelease(rg);
+                CGContextRestoreGState(cx);
+            }
             CGContextRestoreGState(cx);
-        }
-        CGContextRestoreGState(cx);
-        for (int i = 0; i < 18; i++) {
-            CGFloat a = rnd() * 2 * M_PI, d = R * (1.3 + rnd() * 0.55), rr = 0.9 + rnd() * 1.5;
-            CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:1 green:0.92 blue:0.65 alpha:0.55 + rnd() * 0.45].CGColor);
-            CGContextFillEllipseInRect(cx, CGRectMake(c + cos(a) * d - rr, c + sin(a) * d - rr, rr * 2, rr * 2));
+            for (int i = 0; i < 18; i++) {
+                CGFloat a = rnd() * 2 * M_PI, d = R * (1.3 + rnd() * 0.55), rr = S * (0.003 + rnd() * 0.005);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.55 + rnd() * 0.45].CGColor);
+                CGContextFillEllipseInRect(cx, CGRectMake(c + cos(a) * d - rr, c + sin(a) * d - rr, rr * 2, rr * 2));
+            }
         }
         CGColorSpaceRelease(sp);
     }];
+    if (img) [cache setObject:img forKey:key];
     return img;
+}
+
+UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size) {
+    return CLDCustomFrameImage(style, c1Hex, c2Hex, MAX(44, size));
+}
+
+static UIImage *CLDAngelImage(void) {
+    return CLDCustomFrameImage(@"rays", @"#FFD65A", @"#FFF3C4", 300);
 }
 
 // The picture's own shape: our mask on it or on a same-size wrapper (a shaped avatar), a circle otherwise.
@@ -1380,7 +1494,9 @@ static void CLDAngelFollow(UIView *pic) {
     if (fabs(g.position.x - c.x) > 0.1 || fabs(g.position.y - c.y) > 0.1) { g.position = c; gAngelMoved = YES; }
     if (fabs(g.opacity - alpha) > 0.01) { g.opacity = alpha; gAngelMoved = YES; }
     for (UIView *v = pic; v && v != host; v = v.superview) if (v.layer.animationKeys.count) { gAngelMoved = YES; break; }
-    BOOL shaped = CLDPicShaped(pic), spin = shaped && gSpin && gEnabled;
+    BOOL shaped = CLDPicShaped(pic);
+    BOOL frameSpin = [[g valueForKey:@"cldSpin"] boolValue];
+    BOOL spin = (shaped && gSpin && gEnabled) || frameSpin;
     NSInteger sig = ((NSInteger)lround(D * 4) << 8) | (shaped ? gShape : 0) | (spin ? 64 : 0);
     if ([[g valueForKey:@"cldSig"] integerValue] != sig) {
         [g setValue:@(sig) forKey:@"cldSig"];
@@ -1395,24 +1511,27 @@ static void CLDAngelFollow(UIView *pic) {
         rim.path = (shaped ? CLDAvatarPath(pr) : [UIBezierPath bezierPathWithOvalInRect:pr]).CGPath;
         rim.shadowRadius = MAX(3, D * 0.075);
         rim.shadowPath = rim.path;
-        [CLDShapes spinLayer:rays seconds:gSpinSecs on:spin];
-        [CLDShapes spinLayer:rim seconds:gSpinSecs on:spin];
+        [CLDShapes spinLayer:rays seconds:(frameSpin && !(shaped && gSpin && gEnabled) ? 14.0 : gSpinSecs) on:spin];
+        [CLDShapes spinLayer:rim seconds:gSpinSecs on:(shaped && gSpin && gEnabled)];
     }
     [CATransaction commit];
 }
 
-static void CLDAngelSet(UIView *pic, BOOL on) {
+static void CLDAngelSetFrame(UIView *pic, NSString *fid) {
+    BOOL on = fid.length > 0;
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
     if (!on || pic.bounds.size.width < 18 || fabs(pic.bounds.size.width - pic.bounds.size.height) > 3) { CLDAngelOff(pic); return; }
+    NSDictionary *def = [CLDRegistry.shared frameDefForID:fid];
+    NSString *st = def[@"style"] ?: @"rays";
+    NSString *c1 = def[@"c1"] ?: @"#FFD65A";
+    NSString *c2 = def[@"c2"] ?: @"#FFF3C4";
+    BOOL spin = [def[@"spin"] boolValue];
+    NSString *fKey = [NSString stringWithFormat:@"%@|%@|%@|%@|%d", fid, st, c1, c2, spin];
     if (!g) {
         g = [CALayer layer];
         g.name = @"cld.angel";
         CALayer *rays = [CALayer layer];
-        UIImage *img = CLDAngelImage();
-        rays.contents = (__bridge id)img.CGImage;
-        rays.contentsScale = img.scale;
         rays.contentsGravity = kCAGravityResize;
-        // It breathes: the light swells and settles every few seconds.
         CABasicAnimation *b = [CABasicAnimation animationWithKeyPath:@"opacity"];
         b.fromValue = @0.78;
         b.toValue = @1.0;
@@ -1425,14 +1544,28 @@ static void CLDAngelSet(UIView *pic, BOOL on) {
         [rays addAnimation:b forKey:@"cld.breathe"];
         [g addSublayer:rays];
         CAShapeLayer *rim = [CAShapeLayer layer];
-        rim.fillColor = [UIColor colorWithRed:1 green:0.97 blue:0.88 alpha:1].CGColor;
-        rim.shadowColor = [UIColor colorWithRed:1 green:0.86 blue:0.52 alpha:1].CGColor;
         rim.shadowOpacity = 1;
         rim.shadowOffset = CGSizeZero;
         [g addSublayer:rim];
         objc_setAssociatedObject(pic, kAngelKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!gAngelPics) gAngelPics = [NSHashTable weakObjectsHashTable];
         [gAngelPics addObject:pic];
+    }
+    if (![[g valueForKey:@"cldFKey"] isEqualToString:fKey]) {
+        [g setValue:fKey forKey:@"cldFKey"];
+        [g setValue:@(spin) forKey:@"cldSpin"];
+        [g setValue:@0 forKey:@"cldSig"];
+        CALayer *rays = g.sublayers.count > 0 ? g.sublayers[0] : nil;
+        CAShapeLayer *rim = g.sublayers.count > 1 ? (CAShapeLayer *)g.sublayers[1] : nil;
+        UIImage *img = CLDCustomFrameImage(st, c1, c2, 300);
+        rays.contents = (__bridge id)img.CGImage;
+        rays.contentsScale = img.scale;
+        uint32_t h1 = CLDHexFromStr(c1, 0xFFD65A), h2 = CLDHexFromStr(c2, 0xFFF3C4);
+        CGFloat r1, g1, b1, r2, g2, b2;
+        CLDRGBFromHex(h1, &r1, &g1, &b1);
+        CLDRGBFromHex(h2, &r2, &g2, &b2);
+        rim.fillColor = [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:1].CGColor;
+        rim.shadowColor = [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:1].CGColor;
     }
     CLDAngelFollow(pic);
     // The avatar's block can move without the picture's own layout (a header that slides, a ring that appears):
@@ -1490,8 +1623,8 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // Your own avatar, wherever it is shown (0.99). 2.1.6: no longer behind the old self-picked frame switch
             // (always off since 2.1.4), which kept your own glow from ever being found.
             if (!uid && file && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
-            NSInteger kind = CLDFrameKindForUID(uid);
-            BOOL ok = kind == kRaysKind && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
+            NSString *fid = uid.length ? [CLDRegistry.shared frameIDForUID:uid] : nil;
+            BOOL ok = fid.length > 0 && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
             // 2.1.19 (owner: «рамка в профиле всё так же не стабильна, после перезагрузки профиля или почти каждого
             // действия она пропадает»): a layout pass that cannot tell whose picture this is (the picture still loading,
             // a placeholder) no longer takes the glow off. It goes only when the user is known and has none, or when
@@ -1509,7 +1642,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             UIImage *shown = [iv isKindOfClass:UIImageView.class] ? iv.image : nil;
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
-                CLDAngelSet(target, ok);
+                CLDAngelSetFrame(target, ok ? fid : nil);
                 objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
                 objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? [NSValue valueWithNonretainedObject:shown] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (ok && !had) objc_setAssociatedObject(target, kAngelAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1526,7 +1659,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                     objc_setAssociatedObject(target, kAngelPicKey, [NSValue valueWithNonretainedObject:shown], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     CLDAngelFollow(target);
                 } else if (!samePicture) {
-                    CLDAngelSet(target, NO);
+                    CLDAngelSetFrame(target, nil);
                     objc_setAssociatedObject(target, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     static int said;
                     if (said++ < 40) CLDLog(@"frame: glow off in %@ (another picture, user unknown)", NSStringFromClass(host.class));

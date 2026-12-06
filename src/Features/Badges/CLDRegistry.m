@@ -22,6 +22,8 @@ static NSString * const kSuite     = @"com.claudetok.ios.settings";   // matches
 static NSString * const kUIDMap    = @"meow.badges.byUID";            // isolated keys (no legacy SkyTok data)
 static NSString * const kOldMap    = @"badges.byUsername";
 static NSString * const kSharedMap = @"meow.badges.shared";
+static NSString * const kSharedFrames = @"meow.badges.sharedFrames";
+static NSString * const kLocalFrames  = @"meow.badges.localFrames";
 static NSString * const kSharedOwner = @"meow.badges.sharedOwner";
 static NSString * const kOwnerUID  = @"meow.badges.ownerUID";
 static NSString * const kToken     = @"meow.badges.ghToken";
@@ -116,8 +118,8 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
 }
 
 - (CLDBadgeDef *)badgeForID:(NSString *)bid { return bid ? _catalog[bid] : nil; }
-// 2.1.4 (owner: «убери бейдж тестера»): «tester» is no longer shown anywhere (old grants stay in the data, unseen).
-- (NSArray<NSString *> *)catalogIDs { return @[@"owner", @"developer", @"supporter", @"old", @"bughunter", @"manager", @"helper", @"idea", @"media", @"friend", @"sweet", @"zhyrny"]; }
+// 1.3.26: «tester», «manager» and «media» are removed from default catalog badges.
+- (NSArray<NSString *> *)catalogIDs { return @[@"owner", @"developer", @"supporter", @"old", @"bughunter", @"helper", @"idea", @"friend", @"sweet", @"zhyrny"]; }
 - (BOOL)isCustomID:(NSString *)bid { return [bid hasPrefix:@"c"] && !_catalog[bid]; }
 - (BOOL)isPrivileged:(NSString *)bid {
     return [bid isEqualToString:@"owner"] || [bid isEqualToString:@"developer"] || [bid isEqualToString:@"friend"] ||
@@ -266,7 +268,8 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     NSMutableArray *out = [NSMutableArray array];
     NSMutableArray *custom = [NSMutableArray array];
     for (NSString *bid in ids) {
-        BOOL known = (_catalog[bid] && ![bid isEqualToString:@"tester"]) || ([self isCustomID:bid] && [CLDDict(e[@"custom"])[bid] isKindOfClass:NSDictionary.class]);
+        BOOL hiddenDefault = [bid isEqualToString:@"tester"] || [bid isEqualToString:@"manager"] || [bid isEqualToString:@"media"];
+        BOOL known = (_catalog[bid] && !hiddenDefault) || ([self isCustomID:bid] && [CLDDict(e[@"custom"])[bid] isKindOfClass:NSDictionary.class]);
         if (!known) continue;
         if ([self isPrivileged:bid] && !legacy) {
             NSString *by = [CLDRegistry normalizeUID:CLDDict(grants[bid])[@"by"]];
@@ -314,26 +317,135 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     return out;
 }
 
-// 2.1.4 (owner: «рамки выдаются только через Telegram-бота и админ-панель»): the frame an account was given —
-// the entry's "frame" in badges.json ("rays" for now); nil = none. "frameAt" / "frameBy" say when / who.
-// 2.1.17 (owner: «убери возможность отдельно выдавать рамку «Ангельское свечение», она идёт в комплект бейджу
-// Саппортера»): the frame is the Supporter badge's — an account wears it exactly when it has that badge.
+// 1.3.26: built-in «rays» + admin-created custom frames synced via badges.json "_frames".
+- (NSDictionary *)mergedFrames {
+    NSMutableDictionary *m = [CLDDict([_db objectForKey:kSharedFrames]) mutableCopy];
+    [CLDDict([_db objectForKey:kLocalFrames]) enumerateKeysAndObjectsUsingBlock:^(id fid, id f, __unused BOOL *stop) {
+        if ([CLDDict(f)[kDeleted] boolValue]) [m removeObjectForKey:fid];
+        else if ([f isKindOfClass:NSDictionary.class]) m[fid] = f;
+    }];
+    return m;
+}
+- (void)storeLocalFrames:(NSDictionary *)m {
+    NSDictionary *shared = CLDDict([_db objectForKey:kSharedFrames]);
+    NSMutableDictionary *local = [NSMutableDictionary dictionary];
+    [m enumerateKeysAndObjectsUsingBlock:^(id fid, id f, __unused BOOL *stop) {
+        if (![f isEqual:shared[fid]]) local[fid] = f;
+    }];
+    for (id fid in shared) if (!m[fid]) local[fid] = @{ kDeleted: @YES };
+    [CLDSettings.shared setObject:local forKey:kLocalFrames];
+    _localGen++;
+    [self schedulePublish];
+}
+- (NSDictionary *)frameDefForID:(NSString *)fid {
+    if (![fid isKindOfClass:NSString.class] || !fid.length) return nil;
+    if ([fid isEqualToString:@"rays"]) {
+        return @{ @"id": @"rays", @"title": CLDL(@"Ангельское свечение"), @"style": @"rays",
+                  @"c1": @"#FFD65A", @"c2": @"#FFF3C4", @"spin": @YES, @"builtin": @YES };
+    }
+    NSDictionary *f = CLDDict(self.mergedFrames[fid]);
+    if (!f.count) return nil;
+    NSString *title = [f[@"title"] isKindOfClass:NSString.class] && [f[@"title"] length] ? f[@"title"] : fid;
+    NSString *style = [f[@"style"] isKindOfClass:NSString.class] && [f[@"style"] length] ? f[@"style"] : @"rays";
+    NSString *c1 = [f[@"c1"] isKindOfClass:NSString.class] && [f[@"c1"] length] ? f[@"c1"] : @"#7DD3FC";
+    NSString *c2 = [f[@"c2"] isKindOfClass:NSString.class] && [f[@"c2"] length] ? f[@"c2"] : @"#A78BFA";
+    return @{ @"id": fid, @"title": title, @"style": style, @"c1": c1, @"c2": c2,
+              @"spin": @([f[@"spin"] boolValue]), @"builtin": @NO,
+              @"at": [f[@"at"] respondsToSelector:@selector(doubleValue)] ? f[@"at"] : @0 };
+}
+- (NSArray<NSDictionary *> *)allFrames {
+    NSMutableArray *out = [NSMutableArray arrayWithObject:[self frameDefForID:@"rays"]];
+    NSDictionary *mf = self.mergedFrames;
+    NSArray *keys = [mf.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        double ta = [CLDDict(mf[a])[@"at"] doubleValue], tb = [CLDDict(mf[b])[@"at"] doubleValue];
+        if (ta != tb) return ta > tb ? NSOrderedAscending : NSOrderedDescending;
+        return [b compare:a];
+    }];
+    for (NSString *fid in keys) {
+        NSDictionary *d = [self frameDefForID:fid];
+        if (d) [out addObject:d];
+    }
+    return out;
+}
+- (NSString *)createCustomFrameTitled:(NSString *)title style:(NSString *)style c1:(NSString *)c1 c2:(NSString *)c2 spin:(BOOL)spin {
+    title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!title.length || ![self canCreateCustom]) return nil;
+    NSString *fid = [NSString stringWithFormat:@"f%lld", (long long)(NSDate.date.timeIntervalSince1970 * 1000)];
+    NSMutableDictionary *m = [self.mergedFrames mutableCopy];
+    m[fid] = @{
+        @"title": [title substringToIndex:MIN(title.length, (NSUInteger)32)],
+        @"style": style.length ? style : @"rays",
+        @"c1": c1.length ? c1 : @"#7DD3FC",
+        @"c2": c2.length ? c2 : @"#A78BFA",
+        @"spin": @(spin),
+        @"at": @((long long)NSDate.date.timeIntervalSince1970),
+        @"by": [self currentUsername] ?: @"",
+    };
+    [self storeLocalFrames:m];
+    CLDLog(@"registry: created custom frame %@ (%@)", fid, title);
+    return fid;
+}
+- (BOOL)updateCustomFrame:(NSString *)fid title:(NSString *)title style:(NSString *)style c1:(NSString *)c1 c2:(NSString *)c2 spin:(BOOL)spin {
+    title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!fid.length || [fid isEqualToString:@"rays"] || !title.length || ![self canCreateCustom]) return NO;
+    NSMutableDictionary *m = [self.mergedFrames mutableCopy];
+    if (!m[fid]) return NO;
+    NSMutableDictionary *f = [CLDDict(m[fid]) mutableCopy];
+    f[@"title"] = [title substringToIndex:MIN(title.length, (NSUInteger)32)];
+    f[@"style"] = style.length ? style : @"rays";
+    f[@"c1"] = c1.length ? c1 : @"#7DD3FC";
+    f[@"c2"] = c2.length ? c2 : @"#A78BFA";
+    f[@"spin"] = @(spin);
+    m[fid] = f;
+    [self storeLocalFrames:m];
+    return YES;
+}
+- (BOOL)deleteCustomFrame:(NSString *)fid {
+    if (!fid.length || [fid isEqualToString:@"rays"] || ![self canCreateCustom]) return NO;
+    NSMutableDictionary *m = [self.mergedFrames mutableCopy];
+    if (!m[fid]) return NO;
+    [m removeObjectForKey:fid];
+    [self storeLocalFrames:m];
+    // Strip deleted frame from any user who wore it
+    NSMutableDictionary *users = [self.mergedMap mutableCopy];
+    BOOL changed = NO;
+    for (NSString *uid in [users.allKeys copy]) {
+        NSDictionary *u = CLDDict(users[uid]);
+        if ([u[@"frame"] isKindOfClass:NSString.class] && [u[@"frame"] isEqualToString:fid]) {
+            NSMutableDictionary *mu = [u mutableCopy];
+            [mu removeObjectsForKeys:@[@"frame", @"frameAt", @"frameBy"]];
+            users[uid] = mu;
+            changed = YES;
+        }
+    }
+    if (changed) [self saveMap:users];
+    return YES;
+}
+
 - (NSString *)frameIDForUID:(NSString *)uid {
     if (!uid.length) return nil;
+    NSDictionary *e = [self entryForUID:uid handle:nil];
+    NSString *f = [e[@"frame"] isKindOfClass:NSString.class] ? e[@"frame"] : nil;
+    if (f.length && [self frameDefForID:f]) return f;
     return [[self badgesForUID:uid] containsObject:@"supporter"] ? @"rays" : nil;
 }
 - (BOOL)anyFrames {
     for (NSDictionary *m in @[self.sharedMap ?: @{}, self.localMap ?: @{}])
         for (id e in m.allValues) {
-            id b = [e isKindOfClass:NSDictionary.class] ? e[@"badges"] : nil;
+            if (![e isKindOfClass:NSDictionary.class]) continue;
+            if ([e[@"frame"] isKindOfClass:NSString.class] && [e[@"frame"] length]) return YES;
+            id b = e[@"badges"];
             if ([b isKindOfClass:NSArray.class] && [b containsObject:@"supporter"]) return YES;
         }
     return NO;
 }
 - (NSDictionary *)frameInfoForUID:(NSString *)uid {
     NSDictionary *e = [self entryForUID:uid handle:nil];
-    if (![self frameIDForUID:uid]) return nil;
-    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithObject:@"rays" forKey:@"frame"];
+    NSString *fid = [self frameIDForUID:uid];
+    if (!fid) return nil;
+    NSDictionary *def = [self frameDefForID:fid];
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:def ?: @{ @"id": fid }];
+    o[@"frame"] = fid;
     if ([e[@"frameAt"] respondsToSelector:@selector(doubleValue)]) o[@"at"] = e[@"frameAt"];
     if ([e[@"frameBy"] isKindOfClass:NSString.class]) o[@"by"] = e[@"frameBy"];
     return o;
@@ -594,6 +706,8 @@ static NSData *CLDBadgePNG(UIImage *img) {
     if (o && !m[o]) m[o] = @{ @"badges": @[@"owner"], @"name": CLDOwnerUsername,
                                @"grants": @{ @"owner": @{ @"by": o, @"byName": CLDOwnerUsername, @"at": @0 } } };
     if (o) m[@"_owner"] = o;
+    NSDictionary *frames = self.mergedFrames;
+    if (frames.count) m[@"_frames"] = frames;
     NSData *d = [NSJSONSerialization dataWithJSONObject:m options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
     return d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"{}";
 }
@@ -643,11 +757,13 @@ static NSData *CLDBadgePNG(UIImage *img) {
             if (uid && [v isKindOfClass:NSDictionary.class]) clean[uid] = v;
         }];
         NSString *owner = [CLDRegistry normalizeUID:((NSDictionary *)json)[@"_owner"]];
+        NSDictionary *rawFrames = [((NSDictionary *)json)[@"_frames"] isKindOfClass:NSDictionary.class] ? ((NSDictionary *)json)[@"_frames"] : @{};
         dispatch_async(dispatch_get_main_queue(), ^{
             if (owner) [self->_db setObject:owner forKey:kSharedOwner];
+            [CLDSettings.shared setObject:rawFrames forKey:kSharedFrames];
             [CLDSettings.shared setObject:clean forKey:kSharedMap];
             [self indexNamesFrom:clean];
-            CLDLog(@"registry: shared list %lu users", (unsigned long)clean.count);
+            CLDLog(@"registry: shared list %lu users, %lu custom frames", (unsigned long)clean.count, (unsigned long)rawFrames.count);
         });
     }];
     task.priority = NSURLSessionTaskPriorityLow;
@@ -801,6 +917,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     _publishStatus = CLDL(@"публикуется…");
     NSUInteger gen = _localGen;
     NSDictionary *sent = self.mergedMap;
+    NSDictionary *sentFrames = self.mergedFrames;
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:api cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
     r.HTTPMethod = @"PUT";
     r.HTTPBody = [[self exportJSON] dataUsingEncoding:NSUTF8StringEncoding];
@@ -821,7 +938,9 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
             // (unless edited again meanwhile — that goes out with the next publish).
             if (code == 200 && s->_localGen == gen) {
                 [CLDSettings.shared setObject:sent forKey:kSharedMap];
+                [CLDSettings.shared setObject:sentFrames forKey:kSharedFrames];
                 [s->_db removeObjectForKey:kUIDMap];
+                [s->_db removeObjectForKey:kLocalFrames];
                 @synchronized (s) { s->_lastFeed = nil; }
             }
             [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:nil];

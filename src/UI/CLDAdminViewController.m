@@ -13,6 +13,366 @@ void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL
 void CLDPickPhoto(UIViewController *host, void (^done)(UIImage *img));
 
 static NSString * const kRecFilter = @"_rec";
+static NSString * const kFrameFilter = @"_frame";
+extern UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size);
+
+static NSString *CLDFrameStyleName(NSString *style) {
+    if ([style isEqualToString:@"halo"]) return CLDL(@"Сияние");
+    if ([style isEqualToString:@"ring"]) return CLDL(@"Градиентное кольцо");
+    if ([style isEqualToString:@"neon"]) return CLDL(@"Неон");
+    if ([style isEqualToString:@"sparks"]) return CLDL(@"Искры и звёзды");
+    return CLDL(@"Лучи");
+}
+
+static NSArray<NSArray *> *CLDFrameColorPresets(void) {
+    return @[
+        @[CLDL(@"Золото"), @"#FFD65A"],
+        @[CLDL(@"Лёд"), @"#7DD3FC"],
+        @[CLDL(@"Аметист"), @"#A78BFA"],
+        @[CLDL(@"Роза"), @"#FF7EB3"],
+        @[CLDL(@"Рубин"), @"#FF4D6D"],
+        @[CLDL(@"Изумруд"), @"#34D399"],
+        @[CLDL(@"Закат"), @"#FB923C"],
+        @[CLDL(@"Белый свет"), @"#FFF5E4"],
+        @[CLDL(@"Синий неон"), @"#3B82F6"],
+        @[CLDL(@"Свой HEX…"), @""],
+    ];
+}
+
+// Interactive custom frame builder (live preview + name + 5 styles + 2 colors + rotation).
+@interface CLDFrameEditorVC : UITableViewController
+@property (nonatomic, copy) NSString *editFID;   // nil = create new
+@property (nonatomic, copy) void (^onSaved)(NSString *fid);
+@end
+
+@implementation CLDFrameEditorVC {
+    NSString *_title;
+    NSString *_style;
+    NSString *_c1;
+    NSString *_c2;
+    BOOL _spin;
+    UIImageView *_previewImg;
+}
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CLDTheme *t = CLDTheme.shared;
+    self.tableView.backgroundColor = t.bg;
+    self.tableView.separatorColor = t.hairline;
+    NSDictionary *ex = self.editFID ? [CLDRegistry.shared frameDefForID:self.editFID] : nil;
+    _title = ex[@"title"] ?: CLDL(@"Новая рамка");
+    _style = ex[@"style"] ?: @"rays";
+    _c1 = ex[@"c1"] ?: @"#7DD3FC";
+    _c2 = ex[@"c2"] ?: @"#A78BFA";
+    _spin = ex ? [ex[@"spin"] boolValue] : YES;
+    self.title = ex ? CLDL(@"Редактировать рамку") : CLDL(@"Создать рамку");
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:CLDL(@"Сохранить")
+                                                                              style:UIBarButtonItemStyleDone target:self action:@selector(saveFrame)];
+    // Live preview header
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 152)];
+    hdr.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UIView *av = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 68, 68)];
+    av.center = CGPointMake(hdr.bounds.size.width / 2, 76);
+    av.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    av.backgroundColor = t.surface2;
+    av.layer.cornerRadius = 34;
+    UIImageView *person = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"person.fill"]];
+    person.tintColor = t.textMuted;
+    person.contentMode = UIViewContentModeScaleAspectFit;
+    person.frame = CGRectInset(av.bounds, 18, 18);
+    [av addSubview:person];
+    _previewImg = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 128, 128)];
+    _previewImg.center = av.center;
+    _previewImg.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    _previewImg.contentMode = UIViewContentModeScaleAspectFit;
+    [hdr addSubview:_previewImg];
+    [hdr addSubview:av];
+    self.tableView.tableHeaderView = hdr;
+    [self refreshPreview];
+}
+- (void)refreshPreview {
+    _previewImg.image = CLDCustomFramePreview(_style, _c1, _c2, 136);
+    [_previewImg.layer removeAnimationForKey:@"cld.prevSpin"];
+    if (_spin) {
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        a.fromValue = @0; a.toValue = @(M_PI * 2); a.duration = 12; a.repeatCount = HUGE_VALF;
+        [_previewImg.layer addAnimation:a forKey:@"cld.prevSpin"];
+    }
+    [self.tableView reloadData];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return self.editFID ? 2 : 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? 5 : 1; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    CLDTheme *t = CLDTheme.shared;
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    c.backgroundColor = t.surface;
+    c.textLabel.textColor = t.textPrimary;
+    c.textLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
+    c.detailTextLabel.textColor = t.textMuted;
+    c.imageView.tintColor = t.accentBright;
+    if (ip.section == 1) {
+        c.textLabel.text = CLDL(@"Удалить рамку");
+        c.textLabel.textColor = UIColor.systemRedColor;
+        c.imageView.image = [UIImage systemImageNamed:@"trash"];
+        c.imageView.tintColor = UIColor.systemRedColor;
+        return c;
+    }
+    if (ip.row == 0) {
+        c.textLabel.text = CLDL(@"Название");
+        c.detailTextLabel.text = _title;
+        c.imageView.image = [UIImage systemImageNamed:@"textformat"];
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (ip.row == 1) {
+        c.textLabel.text = CLDL(@"Стиль");
+        c.detailTextLabel.text = CLDFrameStyleName(_style);
+        c.imageView.image = [UIImage systemImageNamed:@"sparkles"];
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (ip.row == 2 || ip.row == 3) {
+        NSString *hex = ip.row == 2 ? _c1 : _c2;
+        c.textLabel.text = ip.row == 2 ? CLDL(@"Основной цвет") : CLDL(@"Второй цвет");
+        c.detailTextLabel.text = hex;
+        unsigned int v = 0;
+        [[NSScanner scannerWithString:[hex stringByReplacingOccurrencesOfString:@"#" withString:@""]] scanHexInt:&v];
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 22, 22)];
+        dot.backgroundColor = [CLDTheme colorFromHex:v];
+        dot.layer.cornerRadius = 11;
+        dot.layer.borderWidth = 1;
+        dot.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+        c.accessoryView = dot;
+        c.imageView.image = [UIImage systemImageNamed:@"paintpalette.fill"];
+    } else {
+        c.textLabel.text = CLDL(@"Плавное вращение");
+        c.imageView.image = [UIImage systemImageNamed:@"arrow.triangle.2.circlepath"];
+        UISwitch *sw = [UISwitch new];
+        sw.onTintColor = t.accentBright;
+        sw.on = _spin;
+        [sw addTarget:self action:@selector(spinChanged:) forControlEvents:UIControlEventValueChanged];
+        c.accessoryView = sw;
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+    }
+    return c;
+}
+- (void)spinChanged:(UISwitch *)sw { _spin = sw.on; [self refreshPreview]; }
+- (void)pickColor:(BOOL)first {
+    __weak typeof(self) ws = self;
+    NSArray<NSArray *> *ps = CLDFrameColorPresets();
+    NSMutableArray *names = [NSMutableArray array];
+    NSMutableArray *swatches = [NSMutableArray array];
+    for (NSArray *p in ps) {
+        [names addObject:p[0]];
+        NSString *h = p[1];
+        if (h.length) {
+            unsigned int v = 0;
+            [[NSScanner scannerWithString:[h stringByReplacingOccurrencesOfString:@"#" withString:@""]] scanHexInt:&v];
+            [swatches addObject:[CLDTheme colorFromHex:v]];
+        } else {
+            [swatches addObject:CLDTheme.shared.accentBright];
+        }
+    }
+    [CLDSheet showOptionsFrom:self title:(first ? CLDL(@"Основной цвет") : CLDL(@"Второй цвет"))
+                      options:names swatches:swatches selected:-1 onPick:^(NSInteger i) {
+        if (!ws || i < 0 || i >= (NSInteger)ps.count) return;
+        NSString *h = ps[(NSUInteger)i][1];
+        if (h.length) {
+            if (first) ws->_c1 = h; else ws->_c2 = h;
+            [ws refreshPreview];
+        } else {
+            [CLDSheet showTextFieldFrom:ws title:CLDL(@"Цвет в формате HEX") placeholder:@"#7DD3FC" text:(first ? ws->_c1 : ws->_c2) onDone:^(NSString *tx) {
+                NSString *s = [[tx stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] uppercaseString];
+                if (![s hasPrefix:@"#"] && s.length == 6) s = [@"#" stringByAppendingString:s];
+                unsigned int v = 0;
+                if (s.length == 7 && [[NSScanner scannerWithString:[s substringFromIndex:1]] scanHexInt:&v]) {
+                    if (first) ws->_c1 = s; else ws->_c2 = s;
+                    [ws refreshPreview];
+                }
+            }];
+        }
+    }];
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    __weak typeof(self) ws = self;
+    if (ip.section == 1 && self.editFID) {
+        [CLDSheet showConfirmFrom:self title:CLDL(@"Удалить эту рамку?") message:CLDL(@"Рамка также снимется у всех, кому она выдана.")
+                     confirmTitle:CLDL(@"Удалить") cancelTitle:CLDL(@"Отмена") onConfirm:^{
+            [CLDRegistry.shared deleteCustomFrame:ws.editFID];
+            if (ws.onSaved) ws.onSaved(nil);
+            [ws.navigationController popViewControllerAnimated:YES];
+        }];
+        return;
+    }
+    if (ip.row == 0) {
+        [CLDSheet showTextFieldFrom:self title:CLDL(@"Название рамки") placeholder:CLDL(@"до 32 символов") text:_title onDone:^(NSString *tx) {
+            NSString *t = [tx stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (t.length && ws) { ws->_title = t; [ws refreshPreview]; }
+        }];
+    } else if (ip.row == 1) {
+        NSArray *keys = @[@"rays", @"halo", @"ring", @"neon", @"sparks"];
+        NSArray *opts = @[CLDL(@"Лучи"), CLDL(@"Сияние"), CLDL(@"Градиентное кольцо"), CLDL(@"Неон"), CLDL(@"Искры и звёзды")];
+        NSInteger cur = (NSInteger)[keys indexOfObject:_style];
+        [CLDSheet showOptionsFrom:self title:CLDL(@"Стиль рамки") options:opts swatches:nil selected:(cur == NSNotFound ? 0 : cur) onPick:^(NSInteger i) {
+            if (ws && i >= 0 && i < (NSInteger)keys.count) { ws->_style = keys[(NSUInteger)i]; [ws refreshPreview]; }
+        }];
+    } else if (ip.row == 2) {
+        [self pickColor:YES];
+    } else if (ip.row == 3) {
+        [self pickColor:NO];
+    }
+}
+- (void)saveFrame {
+    NSString *fid = nil;
+    if (self.editFID) {
+        [CLDRegistry.shared updateCustomFrame:self.editFID title:_title style:_style c1:_c1 c2:_c2 spin:_spin];
+        fid = self.editFID;
+    } else {
+        fid = [CLDRegistry.shared createCustomFrameTitled:_title style:_style c1:_c1 c2:_c2 spin:_spin];
+    }
+    [[UINotificationFeedbackGenerator new] notificationOccurred:fid ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+    if (self.onSaved) self.onSaved(fid);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+@end
+
+// Frames Studio list: manage all built-in + custom frames and grant them to users.
+@interface CLDFramesStudioVC : UITableViewController
+@property (nonatomic, copy) void (^changed)(void);
+@end
+
+@implementation CLDFramesStudioVC {
+    NSArray<NSDictionary *> *_frames;
+}
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CLDTheme *t = CLDTheme.shared;
+    self.tableView.backgroundColor = t.bg;
+    self.tableView.separatorColor = t.hairline;
+    self.title = CLDL(@"Студия рамок");
+    if (CLDRegistry.shared.canCreateCustom) {
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                                                               target:self action:@selector(createFrame)];
+    }
+    [self reload];
+}
+- (void)reload {
+    _frames = CLDRegistry.shared.allFrames;
+    [self.tableView reloadData];
+    if (self.changed) self.changed();
+}
+- (NSInteger)wearerCountFor:(NSString *)fid {
+    NSInteger n = 0;
+    for (NSString *u in CLDRegistry.shared.allUIDs) if ([[CLDRegistry.shared frameIDForUID:u] isEqualToString:fid]) n++;
+    return n;
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return CLDRegistry.shared.canCreateCustom ? 2 : 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    if (CLDRegistry.shared.canCreateCustom && s == 0) return 1;
+    return (NSInteger)_frames.count;
+}
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    if (CLDRegistry.shared.canCreateCustom && s == 0) return nil;
+    return CLDL(@"Доступные рамки");
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    CLDTheme *t = CLDTheme.shared;
+    if (CLDRegistry.shared.canCreateCustom && ip.section == 0) {
+        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        c.backgroundColor = t.surface;
+        c.textLabel.text = CLDL(@"Создать новую рамку");
+        c.textLabel.textColor = t.accentBright;
+        c.textLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
+        c.imageView.image = [UIImage systemImageNamed:@"plus.circle.fill"];
+        c.imageView.tintColor = t.accentBright;
+        return c;
+    }
+    NSDictionary *f = _frames[(NSUInteger)ip.row];
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"frame"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"frame"];
+    c.backgroundColor = t.surface;
+    c.textLabel.textColor = t.textPrimary;
+    c.textLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
+    c.detailTextLabel.textColor = t.textMuted;
+    c.detailTextLabel.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
+    c.textLabel.text = f[@"title"] ?: f[@"id"];
+    NSInteger cnt = [self wearerCountFor:f[@"id"]];
+    c.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@ · %ld %@",
+                              CLDFrameStyleName(f[@"style"]), [f[@"spin"] boolValue] ? CLDL(@"вращается") : CLDL(@"статична"),
+                              (long)cnt, CLDL(@"чел.")];
+    c.imageView.image = CLDCustomFramePreview(f[@"style"], f[@"c1"], f[@"c2"], 44);
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+- (void)createFrame {
+    CLDFrameEditorVC *ed = [CLDFrameEditorVC new];
+    __weak typeof(self) ws = self;
+    ed.onSaved = ^(__unused NSString *fid) { [ws reload]; };
+    [self.navigationController pushViewController:ed animated:YES];
+}
+- (void)grantFrame:(NSString *)fid title:(NSString *)title {
+    __weak typeof(self) ws = self;
+    NSMutableArray *acts = [NSMutableArray array];
+    NSMutableArray *syms = [NSMutableArray array];
+    NSDictionary *seen = CLDRegistry.shared.lastViewed;
+    if (seen[@"uid"]) {
+        NSString *who = seen[@"name"] ? [@"@" stringByAppendingString:seen[@"name"]] : seen[@"uid"];
+        [acts addObject:[CLDL(@"Последний открытый: ") stringByAppendingString:who]];
+        [syms addObject:@"person.crop.circle.badge.plus"];
+    }
+    [acts addObjectsFromArray:@[CLDL(@"По @юзернейму"), CLDL(@"По UID"), CLDL(@"Себе")]];
+    [syms addObjectsFromArray:@[@"at", @"number", @"person.crop.circle"]];
+    [CLDSheet showActionsFrom:self title:[CLDL(@"Выдать рамку: ") stringByAppendingString:title ?: fid] subtitle:nil
+                      actions:acts symbols:syms destructive:-1 onPick:^(NSInteger i) {
+        if (!ws) return;
+        NSInteger off = seen[@"uid"] ? 1 : 0;
+        void (^apply)(NSString *, NSString *) = ^(NSString *uid, NSString *name) {
+            if (!uid.length) return;
+            BOOL ok = [CLDRegistry.shared setFrame:fid forUID:uid name:name];
+            [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+            [ws reload];
+        };
+        if (off && i == 0) { apply(seen[@"uid"], seen[@"name"]); }
+        else if (i == off) {
+            [CLDSheet showTextFieldFrom:ws title:CLDL(@"@юзернейм") placeholder:CLDL(@"например @m3owmeres") text:nil onDone:^(NSString *tx) {
+                NSString *u = [CLDRegistry.shared uidForUsername:tx];
+                if (u) apply(u, [CLDRegistry.shared nameForUID:u] ?: [CLDRegistry normalizeUsername:tx]);
+            }];
+        } else if (i == off + 1) {
+            [CLDSheet showTextFieldFrom:ws title:CLDL(@"UID аккаунта TikTok") placeholder:@"6912345678901234567" text:nil onDone:^(NSString *tx) {
+                NSString *u = [CLDRegistry normalizeUID:tx];
+                if (u) apply(u, [CLDRegistry.shared nameForUID:u]);
+            }];
+        } else if (i == off + 2) {
+            apply(CLDRegistry.shared.currentUID, CLDRegistry.shared.currentUsername);
+        }
+    }];
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (CLDRegistry.shared.canCreateCustom && ip.section == 0) { [self createFrame]; return; }
+    NSDictionary *f = _frames[(NSUInteger)ip.row];
+    BOOL builtin = [f[@"builtin"] boolValue];
+    __weak typeof(self) ws = self;
+    NSMutableArray *acts = [NSMutableArray arrayWithObject:CLDL(@"Выдать человеку")];
+    NSMutableArray *syms = [NSMutableArray arrayWithObject:@"person.badge.plus"];
+    if (!builtin && CLDRegistry.shared.canCreateCustom) {
+        [acts addObjectsFromArray:@[CLDL(@"Редактировать"), CLDL(@"Удалить рамку")]];
+        [syms addObjectsFromArray:@[@"pencil", @"trash"]];
+    }
+    [CLDSheet showActionsFrom:self title:f[@"title"] subtitle:CLDFrameStyleName(f[@"style"])
+                      actions:acts symbols:syms destructive:(!builtin && CLDRegistry.shared.canCreateCustom ? 2 : -1) onPick:^(NSInteger i) {
+        if (!ws) return;
+        if (i == 0) [ws grantFrame:f[@"id"] title:f[@"title"]];
+        else if (i == 1 && !builtin) {
+            CLDFrameEditorVC *ed = [CLDFrameEditorVC new];
+            ed.editFID = f[@"id"];
+            ed.onSaved = ^(__unused NSString *fid) { [ws reload]; };
+            [ws.navigationController pushViewController:ed animated:YES];
+        } else if (i == 2 && !builtin) {
+            [CLDRegistry.shared deleteCustomFrame:f[@"id"]];
+            [ws reload];
+        }
+    }];
+}
+@end
 
 typedef NS_ENUM(NSInteger, CLDAdminSort) { CLDAdminSortRecent = 0, CLDAdminSortName, CLDAdminSortBadges };
 
@@ -92,10 +452,10 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     [self reload];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 5; }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
-    return @[CLDL(@"Аккаунт"), CLDL(@"Бейджи"), CLDL(@"Кастомные бейджи"), CLDL(@"Действия")][(NSUInteger)s];
+    return @[CLDL(@"Аккаунт"), CLDL(@"Бейджи"), CLDL(@"Кастомные бейджи"), CLDL(@"Рамка аватара"), CLDL(@"Действия")][(NSUInteger)s];
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
@@ -110,7 +470,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         case 0: return 3;
         case 1: return (NSInteger)_grantable.count;
         case 2: return owner ? (NSInteger)_customs.count + 1 : (NSInteger)_customs.count;
-        default: return owner ? 5 : 2;   // 2.1.17: row 4 «не рекомендовано» (the frame comes with the Supporter badge now)
+        case 3: return owner ? 2 : 1;
+        default: return owner ? 5 : 2;
     }
 }
 
@@ -183,6 +544,29 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         }
         return c;
     }
+    if (ip.section == 3) {
+        UITableViewCell *c = [self cell:tv style:UITableViewCellStyleSubtitle];
+        if (ip.row == 0) {
+            NSDictionary *info = [CLDRegistry.shared frameInfoForUID:self.uid];
+            if (info) {
+                c.textLabel.text = info[@"title"] ?: info[@"frame"];
+                NSString *by = [info[@"by"] isKindOfClass:NSString.class] && [info[@"by"] length] ? info[@"by"] : nil;
+                c.detailTextLabel.text = by ? [NSString stringWithFormat:@"%@ · %@%@", CLDFrameStyleName(info[@"style"]), CLDL(@"выдал @"), by]
+                                            : CLDFrameStyleName(info[@"style"]);
+                c.imageView.image = CLDCustomFramePreview(info[@"style"], info[@"c1"], info[@"c2"], 36);
+            } else {
+                c.textLabel.text = CLDL(@"Нет рамки");
+                c.detailTextLabel.text = CLDRegistry.shared.canCreateCustom ? CLDL(@"Нажми, чтобы выдать рамку") : nil;
+                c.imageView.image = [UIImage systemImageNamed:@"circle.dashed"];
+            }
+            c.accessoryType = CLDRegistry.shared.canCreateCustom ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+        } else {
+            c.textLabel.text = CLDL(@"Создать новую рамку и выдать");
+            c.textLabel.textColor = t.accentBright;
+            c.imageView.image = [UIImage systemImageNamed:@"wand.and.stars"];
+        }
+        return c;
+    }
     UITableViewCell *c = [self cell:tv style:UITableViewCellStyleDefault];
     if (ip.row == 4) {
         BOOL bad = CLDSocialRecIsBad(CLDSocialRec(self.uid));
@@ -251,6 +635,37 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         return;
     }
     if (ip.section == 3) {
+        if (!CLDRegistry.shared.canCreateCustom) return;
+        if (ip.row == 0) {
+            NSArray<NSDictionary *> *frames = CLDRegistry.shared.allFrames;
+            NSString *curFID = [CLDRegistry.shared frameIDForUID:self.uid];
+            NSMutableArray *opts = [NSMutableArray arrayWithObject:CLDL(@"Без рамки")];
+            NSInteger sel = curFID ? -1 : 0;
+            for (NSUInteger i = 0; i < frames.count; i++) {
+                NSDictionary *f = frames[i];
+                [opts addObject:[NSString stringWithFormat:@"%@ (%@)", f[@"title"] ?: f[@"id"], CLDFrameStyleName(f[@"style"])]];
+                if ([curFID isEqualToString:f[@"id"]]) sel = (NSInteger)i + 1;
+            }
+            [CLDSheet showOptionsFrom:self title:CLDL(@"Выдать рамку") options:opts swatches:nil selected:sel onPick:^(NSInteger i) {
+                if (!ws || i < 0) return;
+                NSString *fid = i == 0 ? nil : frames[(NSUInteger)(i - 1)][@"id"];
+                BOOL ok = [CLDRegistry.shared setFrame:fid forUID:ws.uid name:ws.name];
+                [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+                [ws notify];
+            }];
+        } else {
+            CLDFrameEditorVC *ed = [CLDFrameEditorVC new];
+            ed.onSaved = ^(NSString *fid) {
+                if (fid.length && ws) {
+                    [CLDRegistry.shared setFrame:fid forUID:ws.uid name:ws.name];
+                    [ws notify];
+                }
+            };
+            [self.navigationController pushViewController:ed animated:YES];
+        }
+        return;
+    }
+    if (ip.section == 4) {
         if (ip.row == 4) { [self toggleRecBad:YES]; return; }
         if (ip.row == 0) [self toggleRec];
         else if (ip.row == 1) { UIPasteboard.generalPasteboard.string = self.uid; [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess]; }
@@ -458,7 +873,12 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     for (NSString *u in CLDSocialRecUIDs()) if (![all containsObject:u]) [all addObject:u];   // recommended, no badge
     _all = all;
     NSMutableDictionary *counts = [NSMutableDictionary dictionary];
-    for (NSString *u in _all) for (NSString *b in [r badgesForUID:u]) counts[b] = @([counts[b] integerValue] + 1);
+    NSInteger framed = 0;
+    for (NSString *u in _all) {
+        for (NSString *b in [r badgesForUID:u]) counts[b] = @([counts[b] integerValue] + 1);
+        if ([r frameIDForUID:u].length) framed++;
+    }
+    counts[kFrameFilter] = @(framed);
     counts[kRecFilter] = @(CLDSocialRecUIDs().count);
     _counts = counts;
     [self applyFilter];
@@ -473,11 +893,14 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         NSArray<NSString *> *ids = [r badgesForUID:u];
         if (_filter) {
             if ([_filter isEqualToString:kRecFilter]) { if (!CLDSocialRec(u)) continue; }
+            else if ([_filter isEqualToString:kFrameFilter]) { if (![r frameIDForUID:u].length) continue; }
             else if (![ids containsObject:_filter]) continue;
         }
         if (q.length) {
             NSMutableString *hay = [NSMutableString stringWithFormat:@"%@ %@ %@", u, [r nameForUID:u] ?: @"", [r nickForUID:u] ?: @""];
             for (CLDBadgeDef *d in [r badgeDefsForUID:u]) [hay appendFormat:@" %@ %@", d.title ?: @"", d.bid];
+            NSDictionary *fi = [r frameInfoForUID:u];
+            if (fi) [hay appendFormat:@" %@ рамка", fi[@"title"] ?: fi[@"frame"]];
             if (CLDSocialRec(u)) [hay appendString:CLDL(@" рекомендуемый")];
             if ([hay.lowercaseString rangeOfString:q].location == NSNotFound) continue;
         }
@@ -516,6 +939,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         if (!n && ![_filter isEqualToString:bid]) continue;
         [items addObject:@[bid, [NSString stringWithFormat:@"%@ %ld", [CLDRegistry.shared badgeForID:bid].title ?: bid, (long)n]]];
     }
+    if ([_counts[kFrameFilter] integerValue] || [_filter isEqualToString:kFrameFilter])
+        [items addObject:@[kFrameFilter, [NSString stringWithFormat:CLDL(@"С рамкой %ld"), (long)[_counts[kFrameFilter] integerValue]]]];
     if ([_counts[kRecFilter] integerValue] || [_filter isEqualToString:kRecFilter])
         [items addObject:@[kRecFilter, [NSString stringWithFormat:CLDL(@"Рекомендованные %ld"), (long)[_counts[kRecFilter] integerValue]]]];
     CGFloat x = 16;
@@ -576,6 +1001,10 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     }
     [rows addObject:@[@"user", CLDL(@"Найти по @юзернейму"), @"at"]];
     [rows addObject:@[@"uid", CLDL(@"Найти или добавить по UID"), @"number"]];
+    if (CLDRegistry.shared.canCreateCustom) {
+        NSUInteger fc = CLDRegistry.shared.allFrames.count;
+        [rows addObject:@[@"frames", [NSString stringWithFormat:CLDL(@"Студия рамок (%lu)"), (unsigned long)fc], @"sparkles"]];
+    }
     NSString *me = CLDRegistry.shared.currentUID;
     if (me.length) [rows addObject:@[@"me", CLDL(@"Мой аккаунт"), @"person.crop.circle"]];
     return rows;
@@ -668,6 +1097,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     NSString *by = [r granterSummaryForUID:u];
     NSDate *at = [r lastGrantForUID:u];
     if (by) [parts addObject:at ? [NSString stringWithFormat:@"%@ · %@", by, CLDAgo(at)] : by];
+    NSDictionary *fi = [r frameInfoForUID:u];
+    if (fi) [parts addObject:[NSString stringWithFormat:@"✦ %@", fi[@"title"] ?: fi[@"frame"]]];
     if (CLDSocialRec(u)) [parts addObject:CLDL(@"рекомендуемый")];
     if (!parts.count) [parts addObject:u];
     c.detailTextLabel.text = [parts componentsJoinedByString:@" · "];
@@ -704,6 +1135,12 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     if (ip.section == 0) {
         NSString *what = [self quickRows][(NSUInteger)ip.row][0];
         if ([what isEqualToString:@"seen"]) { NSDictionary *s = CLDRegistry.shared.lastViewed; [self openUID:s[@"uid"] name:s[@"name"]]; }
+        else if ([what isEqualToString:@"frames"]) {
+            CLDFramesStudioVC *st = [CLDFramesStudioVC new];
+            __weak typeof(self) ws = self;
+            st.changed = ^{ [ws reload]; };
+            [self.navigationController pushViewController:st animated:YES];
+        }
         else if ([what isEqualToString:@"me"]) [self openUID:CLDRegistry.shared.currentUID name:CLDRegistry.shared.currentUsername];
         else if ([what isEqualToString:@"user"]) [self askUsername];
         else [self askUID];
@@ -787,27 +1224,55 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 - (void)bulk:(BOOL)grant {
     NSArray<NSString *> *uids = [self selectedUIDs];
     if (!uids.count) {
-        [CLDSheet showActionsFrom:self title:CLDL(@"Никто не выбран") subtitle:CLDL(@"Отметь людей в списке, потом выбери бейдж.") actions:@[CLDL(@"Понятно")]
+        [CLDSheet showActionsFrom:self title:CLDL(@"Никто не выбран") subtitle:CLDL(@"Отметь людей в списке, потом выбери бейдж или рамку.") actions:@[CLDL(@"Понятно")]
                           symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
         return;
     }
-    NSMutableArray<NSString *> *ids = [NSMutableArray array], *names = [NSMutableArray array];
-    for (NSString *bid in CLDRegistry.shared.catalogIDs) {
-        if (![CLDRegistry.shared canGrant:bid]) continue;
-        [ids addObject:bid];
-        [names addObject:[CLDRegistry.shared badgeForID:bid].title ?: bid];
-    }
     __weak typeof(self) ws = self;
-    NSString *title = [NSString stringWithFormat:grant ? CLDL(@"Выдать бейдж (%lu чел.)") : CLDL(@"Забрать бейдж (%lu чел.)"), (unsigned long)uids.count];
-    [CLDSheet showOptionsFrom:self title:title options:names swatches:nil selected:-1 onPick:^(NSInteger i) {
-        if (i < 0 || i >= (NSInteger)ids.count) return;
-        for (NSString *u in uids)
-            [CLDRegistry.shared setBadge:ids[(NSUInteger)i] granted:grant forUID:u name:[CLDRegistry.shared nameForUID:u] nick:nil];
-        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
-        CLDAdminViewController *s = ws;
-        if (!s) return;
-        [s toggleSelect];
-        [s reload];
+    void (^pickBadge)(void) = ^{
+        NSMutableArray<NSString *> *ids = [NSMutableArray array], *names = [NSMutableArray array];
+        for (NSString *bid in CLDRegistry.shared.catalogIDs) {
+            if (![CLDRegistry.shared canGrant:bid]) continue;
+            [ids addObject:bid];
+            [names addObject:[CLDRegistry.shared badgeForID:bid].title ?: bid];
+        }
+        NSString *title = [NSString stringWithFormat:grant ? CLDL(@"Выдать бейдж (%lu чел.)") : CLDL(@"Забрать бейдж (%lu чел.)"), (unsigned long)uids.count];
+        [CLDSheet showOptionsFrom:ws title:title options:names swatches:nil selected:-1 onPick:^(NSInteger i) {
+            if (i < 0 || i >= (NSInteger)ids.count) return;
+            for (NSString *u in uids)
+                [CLDRegistry.shared setBadge:ids[(NSUInteger)i] granted:grant forUID:u name:[CLDRegistry.shared nameForUID:u] nick:nil];
+            [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+            CLDAdminViewController *s = ws;
+            if (!s) return;
+            [s toggleSelect];
+            [s reload];
+        }];
+    };
+    if (!CLDRegistry.shared.canCreateCustom) { pickBadge(); return; }
+    [CLDSheet showActionsFrom:self title:[NSString stringWithFormat:grant ? CLDL(@"Выдать (%lu чел.)") : CLDL(@"Забрать (%lu чел.)"), (unsigned long)uids.count]
+                      subtitle:nil actions:@[CLDL(@"Бейдж"), grant ? CLDL(@"Рамку аватара") : CLDL(@"Снять рамку аватара")]
+                      symbols:@[@"star.circle.fill", @"sparkles"] destructive:-1 onPick:^(NSInteger kind) {
+        if (!ws) return;
+        if (kind == 0) { pickBadge(); return; }
+        if (!grant) {
+            for (NSString *u in uids) [CLDRegistry.shared setFrame:nil forUID:u name:[CLDRegistry.shared nameForUID:u]];
+            [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+            [ws toggleSelect];
+            [ws reload];
+            return;
+        }
+        NSArray<NSDictionary *> *frames = CLDRegistry.shared.allFrames;
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSDictionary *f in frames) [names addObject:[NSString stringWithFormat:@"%@ (%@)", f[@"title"] ?: f[@"id"], CLDFrameStyleName(f[@"style"])]];
+        [CLDSheet showOptionsFrom:ws title:[NSString stringWithFormat:CLDL(@"Выдать рамку (%lu чел.)"), (unsigned long)uids.count]
+                          options:names swatches:nil selected:-1 onPick:^(NSInteger i) {
+            if (!ws || i < 0 || i >= (NSInteger)frames.count) return;
+            NSString *fid = frames[(NSUInteger)i][@"id"];
+            for (NSString *u in uids) [CLDRegistry.shared setFrame:fid forUID:u name:[CLDRegistry.shared nameForUID:u]];
+            [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+            [ws toggleSelect];
+            [ws reload];
+        }];
     }];
 }
 - (void)bulkGrant { [self bulk:YES]; }

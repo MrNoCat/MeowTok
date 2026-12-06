@@ -86,11 +86,16 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 // Granted to a uid (validated, migrated), catalog order then custom ones.
 - (NSArray<CLDBadgeDef *> *)badgeDefsForUID:(NSString *)uid;
 - (NSArray<NSString *> *)badgesForUID:(NSString *)uid;
-// 2.1.4: frames given through the bot / admin panel (badges.json entry "frame", e.g. "rays").
+// 2.1.4 + 1.3.26: built-in & custom avatar frames (synced via badges.json "_frames" + entry "frame").
 - (NSString *)frameIDForUID:(NSString *)uid;
-- (NSDictionary *)frameInfoForUID:(NSString *)uid;   // {frame, at?, by?}
+- (NSDictionary *)frameInfoForUID:(NSString *)uid;   // {frame, title, style, c1, c2, spin, at?, by?}
 - (BOOL)anyFrames;
 - (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name;   // nil = take it away
+- (NSArray<NSDictionary *> *)allFrames;              // built-in "rays" + custom frames
+- (NSDictionary *)frameDefForID:(NSString *)fid;     // {id, title, style, c1, c2, spin, builtin}
+- (NSString *)createCustomFrameTitled:(NSString *)title style:(NSString *)style c1:(NSString *)c1 c2:(NSString *)c2 spin:(BOOL)spin;
+- (BOOL)updateCustomFrame:(NSString *)fid title:(NSString *)title style:(NSString *)style c1:(NSString *)c1 c2:(NSString *)c2 spin:(BOOL)spin;
+- (BOOL)deleteCustomFrame:(NSString *)fid;
 - (NSString *)nameForUID:(NSString *)uid;       // last known @handle, for display
 - (NSString *)nickForUID:(NSString *)uid;
 - (NSString *)uidForUsername:(NSString *)handle;
