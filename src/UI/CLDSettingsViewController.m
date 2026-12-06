@@ -3055,7 +3055,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         };
     }
 
-    // Мои значки — live preview + quick 1-tap nick customization for EVERY user (with or without badges!).
+    // Мои значки — live preview + clean grouped customization for EVERY user (with or without badges!).
     NSString *me = [CLDRegistry.shared currentUID];
     NSArray<CLDBadgeDef *> *myDefs = me ? [CLDRegistry.shared badgeDefsForUID:me] : @[];
     NSDictionary *myFrame = me ? [CLDRegistry.shared frameInfoForUID:me] : nil;
@@ -3063,18 +3063,39 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     if (onBadgesPage && me.length) {
         [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Предпросмотр")]];
         [self.stack addArrangedSubview:[self buildMyBadgesPreviewCard]];
-        [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Быстрый цвет ника")]];
-        [self.stack addArrangedSubview:[self buildQuickNickColorStrip]];
     }
     if (myDefs.count || (onBadgesPage && me.length)) {
-        NSMutableArray *rows = [NSMutableArray array];
-        if (nickRow) { [rows addObject:nickRow]; nickRow = nil; }
+        NSMutableArray *nickRows = [NSMutableArray array];
+        if (nickRow) { [nickRows addObject:nickRow]; nickRow = nil; }
+        if (myDefs.count) {
+            BOOL gradOn = CLDRegistry.shared.nickGradientOn;
+            CLDRowView *gradToggle = [[CLDRowView alloc] initWithSymbol:@"wand.and.stars" title:CLDL(@"Градиент ника")
+                                                               subtitle:CLDL(@"перелив цвета ника от бейджа") trailing:CLDTrailingToggle];
+            gradToggle.on = gradOn;
+            gradToggle.onToggle = ^(BOOL on) { [CLDRegistry.shared setNickGradientOn:on]; [ws rebuild]; };
+            [nickRows addObject:gradToggle];
+            if (gradOn) {
+                [nickRows addObject:[self valueRow:@"paintbrush" title:CLDL(@"Стиль градиента") value:[self myGradientName] tap:^{ [ws pickMyGradient]; }]];
+            }
+            BOOL hasOwner = NO;
+            for (CLDBadgeDef *d in myDefs) if ([d.bid isEqualToString:@"owner"] && !d.external) hasOwner = YES;
+            if (hasOwner) {
+                [nickRows addObject:[self linkRow:@"crown" title:CLDL(@"Свои цвета градиента") subtitle:CLDL(@"два своих цвета, видят все")
+                                              tap:^{ [ws editOwnerGradient]; }]];
+            }
+        }
+        if (nickRows.count) {
+            if (onBadgesPage) [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Ник и цвет")]];
+            [self addSection:CLDL(@"Мои бейджи") rows:nickRows];
+        }
+
+        NSMutableArray *badgeRows = [NSMutableArray array];
         if (myFrame) {
             NSString *fTitle = myFrame[@"title"] ?: myFrame[@"frame"];
             NSString *fBy = [myFrame[@"by"] isKindOfClass:NSString.class] && [myFrame[@"by"] length]
                 ? [NSString stringWithFormat:CLDL(@"выдал @%@ · видят все"), myFrame[@"by"]]
                 : CLDL(@"видна на аватарке всем пользователям");
-            [rows addObject:[self valueRow:@"sparkles" title:CLDL(@"Рамка аватара") value:fTitle tap:^{
+            [badgeRows addObject:[self valueRow:@"sparkles" title:CLDL(@"Рамка") value:fTitle tap:^{
                 [CLDSheet showActionsFrom:ws title:fTitle subtitle:fBy actions:@[CLDL(@"Понятно")]
                                   symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
             }]];
@@ -3082,34 +3103,24 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         if (myDefs.count) {
             NSUInteger shown = 0;
             for (CLDBadgeDef *d in myDefs) if (![CLDRegistry.shared isBadgeHidden:d.bid]) shown++;
-            CLDRowView *gradToggle = [[CLDRowView alloc] initWithSymbol:@"wand.and.stars" title:CLDL(@"Градиент ника")
-                                                               subtitle:CLDL(@"цвет ника от бейджа") trailing:CLDTrailingToggle];
-            gradToggle.on = CLDRegistry.shared.nickGradientOn;
-            gradToggle.onToggle = ^(BOOL on) { [CLDRegistry.shared setNickGradientOn:on]; [ws rebuild]; };
             BOOL hasCustom = NO;
             for (CLDBadgeDef *d in myDefs) if (d.custom && !d.external) hasCustom = YES;
-            BOOL hasOwner = NO;
-            for (CLDBadgeDef *d in myDefs) if ([d.bid isEqualToString:@"owner"] && !d.external) hasOwner = YES;
-            [rows addObjectsFromArray:@[
+            [badgeRows addObjectsFromArray:@[
                 [self valueRow:@"star.circle" title:CLDL(@"Значки")
                          value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
                            tap:^{ [ws pickMyBadges]; }],
-                gradToggle,
-                [self valueRow:@"paintbrush" title:CLDL(@"Градиент") value:[self myGradientName] tap:^{ [ws pickMyGradient]; }],
-                [self linkRow:@"arrow.up.arrow.down" title:CLDL(@"Порядок бейджей") subtitle:CLDL(@"перетащи значки в нужном порядке — видят все")
+                [self linkRow:@"arrow.up.arrow.down" title:CLDL(@"Порядок значков") subtitle:CLDL(@"перетащи значки в нужном порядке — видят все")
                           tap:^{ [ws pickMyOrder]; }],
             ]];
             if (hasCustom) {
-                [rows addObject:[self linkRow:@"seal" title:CLDL(@"Мой кастомный бейдж") subtitle:CLDL(@"название, описание и картинка — видят все")
-                                          tap:^{ [ws editMyCustom]; }]];
-            }
-            if (hasOwner) {
-                [rows addObject:[self linkRow:@"crown" title:CLDL(@"Градиент бейджа создателя") subtitle:CLDL(@"два своих цвета, видят все")
-                                          tap:^{ [ws editOwnerGradient]; }]];
+                [badgeRows addObject:[self linkRow:@"seal" title:CLDL(@"Свой бейдж") subtitle:CLDL(@"название, описание и картинка — видят все")
+                                               tap:^{ [ws editMyCustom]; }]];
             }
         }
-        if (onBadgesPage) [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Настройка")]];
-        [self addSection:CLDL(@"Мои бейджи") rows:rows];
+        if (badgeRows.count) {
+            if (onBadgesPage) [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Рамка и значки")]];
+            [self addSection:CLDL(@"Мои бейджи") rows:badgeRows];
+        }
     }
     if (!myDefs.count && !self.page)
         [self addSection:CLDL(@"Мои бейджи") rows:@[[self linkRow:@"star.circle" title:CLDL(@"Цвет ника и значки")
@@ -4984,6 +4995,9 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     fmt.opaque = NO;
     fmt.scale = UIScreen.mainScreen.scale;
     UIImage *gradText = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        // Draw opaque white text glyphs first, then apply SourceIn so the gradient paints ONLY inside the letters.
+        [text drawInRect:CGRectMake(0, 1, sz.width, sz.height) withAttributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor }];
+        CGContextSetBlendMode(ctx.CGContext, kCGBlendModeSourceIn);
         UIColor *c1 = [CLDTheme colorFromHex:st.nickHex], *c2 = [CLDTheme colorFromHex:st.nickHex2];
         CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
         NSArray *cols = @[ (id)c1.CGColor, (id)c2.CGColor ];
@@ -4991,8 +5005,6 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
         CGContextDrawLinearGradient(ctx.CGContext, g, CGPointMake(0, sz.height * 0.5), CGPointMake(sz.width, sz.height * 0.5), 0);
         CGGradientRelease(g);
         CGColorSpaceRelease(sp);
-        CGContextSetBlendMode(ctx.CGContext, kCGBlendModeDestinationIn);
-        [text drawInRect:CGRectMake(0, 1, sz.width, sz.height) withAttributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor }];
     }];
     UIImageView *iv = [[UIImageView alloc] initWithImage:gradText];
     iv.contentMode = UIViewContentModeLeft;
@@ -5141,8 +5153,16 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     cText.textColor = [t.textPrimary colorWithAlphaComponent:0.86];
     cText.numberOfLines = 2;
 
+    // --- Integrated 1-tap quick nick color strip right inside the preview card ---
+    UIView *div2 = [UIView new];
+    div2.translatesAutoresizingMaskIntoConstraints = NO;
+    div2.backgroundColor = [t.hairline colorWithAlphaComponent:0.55];
+
+    UIView *strip = [self buildQuickNickColorStrip];
+    strip.translatesAutoresizingMaskIntoConstraints = NO;
+
     UIView *cv = card.contentView;
-    for (UIView *v in @[avBox, nameLine, sub, div, cAv, cLine, cText]) [cv addSubview:v];
+    for (UIView *v in @[avBox, nameLine, sub, div, cAv, cLine, cText, div2, strip]) [cv addSubview:v];
     [NSLayoutConstraint activateConstraints:@[
         [avBox.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
         [avBox.topAnchor constraintEqualToAnchor:cv.topAnchor constant:18],
@@ -5172,7 +5192,16 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
         [cText.leadingAnchor constraintEqualToAnchor:cLine.leadingAnchor],
         [cText.topAnchor constraintEqualToAnchor:cLine.bottomAnchor constant:2],
         [cText.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
-        [cText.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-14],
+
+        [div2.topAnchor constraintEqualToAnchor:cText.bottomAnchor constant:12],
+        [div2.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
+        [div2.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
+        [div2.heightAnchor constraintEqualToConstant:0.5],
+
+        [strip.topAnchor constraintEqualToAnchor:div2.bottomAnchor constant:6],
+        [strip.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor],
+        [strip.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor],
+        [strip.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-6],
     ]];
     return card;
 }
@@ -5182,18 +5211,18 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     NSString *cur = CLDSocialMe([CLDRegistry.shared currentUID])[@"color"];
     if (![cur isKindOfClass:NSString.class]) cur = @"";
 
-    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:18];
-    card.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *wrap = [UIView new];
+    wrap.translatesAutoresizingMaskIntoConstraints = NO;
     UIScrollView *sv = [UIScrollView new];
     sv.translatesAutoresizingMaskIntoConstraints = NO;
     sv.showsHorizontalScrollIndicator = NO;
-    [card.contentView addSubview:sv];
+    [wrap addSubview:sv];
     [NSLayoutConstraint activateConstraints:@[
-        [sv.topAnchor constraintEqualToAnchor:card.contentView.topAnchor constant:10],
-        [sv.bottomAnchor constraintEqualToAnchor:card.contentView.bottomAnchor constant:-10],
-        [sv.leadingAnchor constraintEqualToAnchor:card.contentView.leadingAnchor],
-        [sv.trailingAnchor constraintEqualToAnchor:card.contentView.trailingAnchor],
-        [sv.heightAnchor constraintEqualToConstant:36],
+        [sv.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:6],
+        [sv.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-6],
+        [sv.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor],
+        [sv.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor],
+        [sv.heightAnchor constraintEqualToConstant:34],
     ]];
 
     UIStackView *row = [UIStackView new];
@@ -5250,7 +5279,7 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
         [more.heightAnchor constraintEqualToConstant:30],
     ]];
     [row addArrangedSubview:more];
-    return card;
+    return wrap;
 }
 
 - (void)quickNickColorTapped:(UIButton *)b {
@@ -5262,6 +5291,9 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     NSArray<NSString *> *hexes = [self paletteHex];
     if (b.tag < 0 || b.tag >= (NSInteger)hexes.count) return;
     NSString *h = hexes[(NSUInteger)b.tag];
+    if (h.length && [CLDRegistry.shared nickGradientOn]) {
+        [CLDRegistry.shared setNickGradientOn:NO];
+    }
     __weak typeof(self) ws = self;
     CLDSocialPublishMe(@{@"color": h.length ? h : NSNull.null, @"grad": @([CLDRegistry.shared nickGradientOn])},
                        ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
