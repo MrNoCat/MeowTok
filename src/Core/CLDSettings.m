@@ -50,6 +50,7 @@ static volatile int gPerf = -1;   // -1: not read since the last change
 - (instancetype)init {
     if ((self = [super init])) {
         _db = [[NSUserDefaults alloc] initWithSuiteName:kSuite] ?: NSUserDefaults.standardUserDefaults;
+        [_db registerDefaults:@{ @"deleted.badge": @YES }];
         gCache = [NSMutableDictionary dictionary];
         [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
                                                     usingBlock:^(__unused NSNotification *n) { gPerf = -1; CLDCacheClear(); }];
@@ -223,10 +224,10 @@ static BOOL CLDIsSettingKey(NSString *k) {
     dispatch_once(&once, ^{
         prefixes = @[@"cld.", @"app.", @"pip.", @"offline.", @"emoji.", @"links.", @"feature.", @"feed.", @"inbox.", @"stickers.", @"avatar.", @"font.", @"accent.", @"comments.", @"typing.", @"region.", @"videoMeta.", @"notices.", @"privacy.", @"flags.", @"sponsor.", @"chat.", @"video.", @"speed.", @"story.", @"vibe.",
                      @"oled.", @"motionBlur.", @"streak.", @"fun.", @"appIcon.", @"covers.", @"konata.", @"theme.", @"tabbar.", @"menu.",
-                     @"design.", @"newYear.", @"autoScroll.", @"like.", @"seekWave.", @"download.", @"profile.", @"perf.", @"topTabs.", @"hide.", @"fx.", @"update.", @"repost.", @"debug."];
+                     @"design.", @"newYear.", @"autoScroll.", @"like.", @"seekWave.", @"download.", @"profile.", @"perf.", @"topTabs.", @"hide.", @"fx.", @"update.", @"repost.", @"debug.", @"deleted."];
         // konata.sound / konata.image name files that live only on this device.
         skip = @[@"streak.journal", @"streak.lastCheck", @"streak.state", @"streak.sent", @"streak.consent", @"streak.known",
-                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"konata.sound", @"konata.image"];
+                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"konata.sound", @"konata.image", @"deleted.kept"];
     });
     if (![k isKindOfClass:NSString.class]) return NO;
     for (NSString *s in skip) if ([k hasPrefix:s]) return NO;

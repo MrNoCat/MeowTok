@@ -237,6 +237,48 @@ static UIView *CLDPlank(CGFloat angle) {
 
 
 // 2.1.1: the streak time as an iOS wheel (UIDatePicker, wheels) in a half-height sheet, «Любое время» above it.
+@interface CLDDeletedPreviewBubble : UIView
+@property (nonatomic, assign) NSInteger delStyle;
+@property (nonatomic, strong) UIColor *delTint;
+@property (nonatomic, strong) CAShapeLayer *borderLayer;
+@end
+
+@implementation CLDDeletedPreviewBubble
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.delStyle <= 0 || self.bounds.size.width < 10) {
+        [self.borderLayer removeFromSuperlayer];
+        self.borderLayer = nil;
+        return;
+    }
+    if (!self.borderLayer) {
+        self.borderLayer = [CAShapeLayer layer];
+        self.borderLayer.zPosition = 20;
+        [self.layer addSublayer:self.borderLayer];
+    }
+    UIColor *tint = self.delTint ?: [UIColor colorWithRed:1.0 green:0.30 blue:0.43 alpha:1];
+    CGRect br = CGRectInset(self.bounds, 0.75, 0.75);
+    self.borderLayer.frame = self.bounds;
+    self.borderLayer.path = [UIBezierPath bezierPathWithRoundedRect:br cornerRadius:self.layer.cornerRadius].CGPath;
+    self.borderLayer.strokeColor = [tint colorWithAlphaComponent:(self.delStyle == 3 ? 0.95 : 0.82)].CGColor;
+    self.borderLayer.lineWidth = (self.delStyle == 1) ? 1.5 : 1.4;
+    self.borderLayer.lineDashPattern = (self.delStyle == 1) ? @[@5, @3.5] : nil;
+    if (self.delStyle == 2) {
+        self.borderLayer.fillColor = [tint colorWithAlphaComponent:0.14].CGColor;
+        self.borderLayer.shadowOpacity = 0.0;
+    } else if (self.delStyle == 3) {
+        self.borderLayer.fillColor = [tint colorWithAlphaComponent:0.10].CGColor;
+        self.borderLayer.shadowColor = tint.CGColor;
+        self.borderLayer.shadowRadius = 6.0;
+        self.borderLayer.shadowOpacity = 0.55;
+        self.borderLayer.shadowOffset = CGSizeZero;
+    } else {
+        self.borderLayer.fillColor = UIColor.clearColor.CGColor;
+        self.borderLayer.shadowOpacity = 0.0;
+    }
+}
+@end
+
 @interface CLDTimeWheel : UIViewController
 @property (nonatomic, copy) void (^done)(void);
 @property (nonatomic, strong) UIDatePicker *picker;
@@ -1194,7 +1236,7 @@ static AVAudioPlayer *gMeow;
         @"comments.repost": CLDL(@"TikTok включает репост комментариев не всем. Мод отвечает экспериментам TikTok «включено», и в меню долгого нажатия на комментарий появляется «Репост». Если окно репостов начнёт вылетать — выключи. Применяется после перезапуска."),
         @"feature.profileBanner": CLDL(@"Включает функцию TikTok «фон профиля»: «Изменить профиль» → фон. Баннер видят все. После перезапуска."),
         @"feature.ghost": CLDL(@"Собеседник не видит, что ты прочитал сообщение, смотрел историю, заходил в профиль, печатаешь или в сети."),
-        @"feature.keepDeleted": CLDL(@"Сообщения, которые собеседник удалил у всех, остаются у тебя в чате полупрозрачными."),
+        @"feature.keepDeleted": CLDL(@"Сообщения, которые собеседник удалил у всех, остаются у тебя в чате — можно настроить их прозрачность, рамку, цвет и метку."),
         @"feature.regionSpoof": CLDL(@"Выбранная страна применяется к запросам TikTok, данным оператора, локали и часовому поясу после перезапуска. Показ контента зависит от сервера. При выключенной подмене обработчики региона не устанавливаются."),
         @"feature.streak": CLDL(@"Когда огонёк ждёт твоего сообщения, мод сам отправляет текст огонька людям из списка «Кому продлевать» (по умолчанию включены все, выключить можно каждого). Отправка идёт, только пока TikTok открыт: в фоне iOS не даёт ему работать."),
         @"fun.zeroG": CLDL(@"Встряхни телефон — все элементы интерфейса разлетятся и будут плавать, следуя наклону телефона. Встряхни ещё раз — всё плавно вернётся на место."),
@@ -1683,6 +1725,197 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         [trackFill.widthAnchor constraintEqualToAnchor:trackBg.widthAnchor multiplier:0.62],
     ]];
     return [self previewRow:box height:80];
+}
+
+// --- Удалённые сообщения: хелперы и живой предпросмотр ---
+- (float)deletedAlpha {
+    id v = [CLDSettings.shared objectForKey:@"deleted.alpha"];
+    float a = [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : 0.55f;
+    if (a < 0.25f) a = 0.25f;
+    if (a > 1.0f) a = 1.0f;
+    return a;
+}
+- (NSArray<NSString *> *)deletedStyleNames {
+    return @[CLDL(@"Полупрозрачный"), CLDL(@"Пунктирная рамка"), CLDL(@"Рамка и оттенок"), CLDL(@"Неоновое свечение")];
+}
+- (NSArray<NSString *> *)deletedColorNames {
+    return @[CLDL(@"Красный"), CLDL(@"Оранжевый"), CLDL(@"Фиолетовый"), CLDL(@"Голубой"), CLDL(@"Серый"), CLDL(@"Акцент темы")];
+}
+- (NSArray<UIColor *> *)deletedColorSwatches {
+    UIColor *acc = CLDTheme.shared.accentBright ?: [UIColor colorWithRed:1.0 green:0.30 blue:0.43 alpha:1];
+    return @[
+        [UIColor colorWithRed:1.00 green:0.30 blue:0.43 alpha:1],
+        [UIColor colorWithRed:1.00 green:0.62 blue:0.11 alpha:1],
+        [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1],
+        [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1],
+        [UIColor colorWithRed:0.58 green:0.64 blue:0.72 alpha:1],
+        acc,
+    ];
+}
+- (UIColor *)deletedColorAt:(NSInteger)idx {
+    NSArray<UIColor *> *sw = [self deletedColorSwatches];
+    return sw[(idx >= 0 && idx < (NSInteger)sw.count) ? (NSUInteger)idx : 0];
+}
+- (NSString *)deletedLabelText {
+    NSString *s = [CLDSettings.shared stringForKey:@"deleted.labelText"];
+    return s.length ? s : CLDL(@"Удалено");
+}
+- (void)pickDeletedLabelText {
+    __weak typeof(self) ws = self;
+    NSArray<NSString *> *presets = @[
+        CLDL(@"Удалено"),
+        CLDL(@"Отменено"),
+        CLDL(@"Удалено отправителем"),
+        @"🗑",
+        CLDL(@"Свой текст…"),
+    ];
+    NSString *cur = [self deletedLabelText];
+    NSInteger sel = (NSInteger)[presets indexOfObject:cur];
+    if (sel == NSNotFound) sel = (NSInteger)presets.count - 1;
+    [CLDSheet showOptionsFrom:self title:CLDL(@"Текст метки") options:presets swatches:nil selected:sel onPick:^(NSInteger i) {
+        if (i < (NSInteger)presets.count - 1) {
+            [CLDSettings.shared setObject:(i == 0 ? @"" : presets[(NSUInteger)i]) forKey:@"deleted.labelText"];
+            [ws rebuild];
+            return;
+        }
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:CLDL(@"Текст метки")
+                                                                   message:CLDL(@"Отображается на плашке удалённого сообщения.")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.text = [ws deletedLabelText];
+            tf.placeholder = CLDL(@"Удалено");
+            tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+        }];
+        [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+        [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act) {
+            NSString *val = [a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (val.length > 24) val = [val substringToIndex:24];
+            [CLDSettings.shared setObject:(val ?: @"") forKey:@"deleted.labelText"];
+            [ws rebuild];
+        }]];
+        [ws presentViewController:a animated:YES completion:nil];
+    }];
+}
+
+- (CLDRowView *)deletedPreviewRow {
+    CLDTheme *t = CLDTheme.shared;
+    BOOL keepOn = [CLDSettings.shared storedBoolForKey:@"feature.keepDeleted"];
+    float alpha = [self deletedAlpha];
+    NSInteger style = [CLDSettings.shared integerForKey:@"deleted.style"];
+    if (style < 0 || style > 3) style = 0;
+    NSInteger colorIdx = [CLDSettings.shared integerForKey:@"deleted.color"];
+    UIColor *tint = [self deletedColorAt:colorIdx];
+    id badgeObj = [CLDSettings.shared objectForKey:@"deleted.badge"];
+    BOOL showBadge = !badgeObj || [badgeObj boolValue];
+    NSString *badgeText = [self deletedLabelText];
+
+    UIView *box = [UIView new];
+    box.clipsToBounds = YES;
+    box.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.10 alpha:0.94];
+    box.layer.cornerRadius = 16;
+    box.layer.cornerCurve = kCACornerCurveContinuous;
+    box.layer.borderWidth = 1.0;
+    box.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.24].CGColor;
+
+    // Tiny sender avatar
+    UIView *av = [UIView new];
+    av.translatesAutoresizingMaskIntoConstraints = NO;
+    av.backgroundColor = [t.accentBright colorWithAlphaComponent:0.25];
+    av.layer.cornerRadius = 15;
+    UILabel *avL = [UILabel new];
+    avL.translatesAutoresizingMaskIntoConstraints = NO;
+    avL.text = @"M";
+    avL.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    avL.textColor = UIColor.whiteColor;
+    [av addSubview:avL];
+    [box addSubview:av];
+
+    // Preview message bubble
+    CLDDeletedPreviewBubble *bubble = [CLDDeletedPreviewBubble new];
+    bubble.translatesAutoresizingMaskIntoConstraints = NO;
+    bubble.backgroundColor = [UIColor colorWithWhite:0.19 alpha:1.0];
+    bubble.layer.cornerRadius = 16;
+    bubble.layer.cornerCurve = kCACornerCurveContinuous;
+    bubble.delStyle = keepOn ? style : 0;
+    bubble.delTint = tint;
+    bubble.alpha = keepOn ? alpha : 0.35;
+
+    UILabel *msg = [UILabel new];
+    msg.translatesAutoresizingMaskIntoConstraints = NO;
+    msg.text = keepOn ? CLDL(@"Привет, случайно отправил 😅") : CLDL(@"Собеседник отменил отправку");
+    msg.font = [UIFont systemFontOfSize:13.5 weight:keepOn ? UIFontWeightRegular : UIFontWeightMedium];
+    msg.textColor = keepOn ? UIColor.whiteColor : [UIColor colorWithWhite:0.65 alpha:1.0];
+    msg.numberOfLines = 1;
+    [bubble addSubview:msg];
+    [box addSubview:bubble];
+
+    // Optional «Удалено» pill badge
+    UIView *pill = nil;
+    if (keepOn && showBadge) {
+        pill = [UIView new];
+        pill.translatesAutoresizingMaskIntoConstraints = NO;
+        pill.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:0.94];
+        pill.layer.cornerRadius = 8.5;
+        pill.layer.cornerCurve = kCACornerCurveContinuous;
+        pill.layer.borderWidth = 0.8;
+        pill.layer.borderColor = [tint colorWithAlphaComponent:0.65].CGColor;
+        UIImageSymbolConfiguration *icCfg = [UIImageSymbolConfiguration configurationWithPointSize:8.5 weight:UIImageSymbolWeightBold];
+        UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"trash.slash.fill" withConfiguration:icCfg]];
+        ic.translatesAutoresizingMaskIntoConstraints = NO;
+        ic.tintColor = tint;
+        ic.contentMode = UIViewContentModeScaleAspectFit;
+        UILabel *pl = [UILabel new];
+        pl.translatesAutoresizingMaskIntoConstraints = NO;
+        pl.text = badgeText;
+        pl.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+        pl.textColor = tint;
+        [pill addSubview:ic];
+        [pill addSubview:pl];
+        [box addSubview:pill];
+        [NSLayoutConstraint activateConstraints:@[
+            [pill.heightAnchor constraintEqualToConstant:17],
+            [ic.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:5.5],
+            [ic.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
+            [ic.widthAnchor constraintEqualToConstant:10],
+            [ic.heightAnchor constraintEqualToConstant:10],
+            [pl.leadingAnchor constraintEqualToAnchor:ic.trailingAnchor constant:3.5],
+            [pl.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-6],
+            [pl.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
+            [pill.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:4],
+            [pill.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:-8],
+        ]];
+    }
+
+    UILabel *cap = [UILabel new];
+    cap.translatesAutoresizingMaskIntoConstraints = NO;
+    cap.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    cap.textColor = [UIColor colorWithWhite:0.66 alpha:1.0];
+    cap.text = keepOn
+        ? [NSString stringWithFormat:CLDL(@"Прозрачность %ld%% · %@"), (long)lroundf(alpha * 100.f), [self nameIn:[self deletedStyleNames] at:style]]
+        : CLDL(@"Сохранение выключено — удалённые сообщения скрываются");
+    [box addSubview:cap];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [av.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [av.topAnchor constraintEqualToAnchor:box.topAnchor constant:24],
+        [av.widthAnchor constraintEqualToConstant:30],
+        [av.heightAnchor constraintEqualToConstant:30],
+        [avL.centerXAnchor constraintEqualToAnchor:av.centerXAnchor],
+        [avL.centerYAnchor constraintEqualToAnchor:av.centerYAnchor],
+
+        [bubble.leadingAnchor constraintEqualToAnchor:av.trailingAnchor constant:10],
+        [bubble.centerYAnchor constraintEqualToAnchor:av.centerYAnchor],
+        [bubble.trailingAnchor constraintLessThanOrEqualToAnchor:box.trailingAnchor constant:-18],
+        [msg.topAnchor constraintEqualToAnchor:bubble.topAnchor constant:9],
+        [msg.bottomAnchor constraintEqualToAnchor:bubble.bottomAnchor constant:-9],
+        [msg.leadingAnchor constraintEqualToAnchor:bubble.leadingAnchor constant:13],
+        [msg.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-13],
+
+        [cap.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [cap.trailingAnchor constraintLessThanOrEqualToAnchor:box.trailingAnchor constant:-14],
+        [cap.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-10],
+    ]];
+    return [self previewRow:box height:98];
 }
 
 // Live YouTube-style SponsorBlock preview card: pure Auto Layout — never overflows on any iPhone width!
@@ -2629,7 +2862,9 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         pill.layer.shadowOffset = CGSizeMake(0, 6);
         dot.backgroundColor = on ? t.accentPillFg : [t.textMuted colorWithAlphaComponent:0.5];
         l.textColor = on ? t.accentPillFg : t.textPrimary;
-        l.text = on ? CLDL(@"Включено") : CLDL(@"Выключено");
+        l.text = [key isEqualToString:@"feature.keepDeleted"]
+            ? CLDL(@"Сохранять удалённые")
+            : (on ? CLDL(@"Включено") : CLDL(@"Выключено"));
         sw.onTintColor = t.accentPillFg;
         sw.thumbTintColor = on ? t.accentBright : nil;
     };
@@ -2662,6 +2897,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [CLDSettings.shared setBool:on forKey:key];
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         [UIView animateWithDuration:0.3 animations:^{ paint(on); }];
+        if ([key isEqualToString:@"feature.keepDeleted"]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [ws rebuild];
+            });
+        }
     };
     [sw addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { flip(wsw.on); }] forControlEvents:UIControlEventValueChanged];
     [pill addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { UISwitch *x = wsw; [x setOn:!x.on animated:YES]; flip(x.on); }]
@@ -3240,7 +3480,69 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self valueRow:@"lock.fill" title:CLDL(@"Пароль на TikTok") value:lockSet ? CLDL(@"включён") : CLDL(@"нет") tap:^{ [ws editAppLock]; }],
         // 2.1.45 (owner): a chat's password is set from its long-press menu in «Входящие», no longer here
         [self toggleRow:@"hand.raised.fill" title:CLDL(@"Защита данных") subtitle:CLDL(@"TikTok не видит контакты, геопозицию и список приложений") key:@"privacy.protect"],
-        [self toggleRow:@"trash.slash" title:CLDL(@"Отменённые сообщения") subtitle:CLDL(@"отменённые собеседником остаются в чате, полупрозрачные") key:@"feature.keepDeleted"],
+        [self fn:[self toggleRow:@"trash.slash" title:CLDL(@"Удалённые сообщения")
+                        subtitle:[NSString stringWithFormat:CLDL(@"прозрачность %ld%% · %@"),
+                                  (long)lroundf([self deletedAlpha] * 100.f),
+                                  [self nameIn:[self deletedStyleNames] at:[CLDSettings.shared integerForKey:@"deleted.style"]]]
+                             key:@"feature.keepDeleted"]
+             key:@"feature.keepDeleted" options:@[
+            [self groupRow:CLDL(@"Предпросмотр")],
+            [self deletedPreviewRow],
+            [self groupRow:CLDL(@"Внешний вид")],
+            [self valueRow:@"circle.lefthalf.filled" title:CLDL(@"Прозрачность")
+                     value:[NSString stringWithFormat:@"%ld%%", (long)lroundf([self deletedAlpha] * 100.f)] tap:^{
+                [CLDSheet showSliderFrom:ws title:CLDL(@"Прозрачность удалённых") min:25 max:100 step:5
+                                   value:roundf([ws deletedAlpha] * 100.f)
+                                  format:^NSString *(float v) { return [NSString stringWithFormat:@"%.0f%%", v]; }
+                                onChange:^(float v) {
+                    [CLDSettings.shared setObject:@(v / 100.f) forKey:@"deleted.alpha"];
+                    [ws rebuild];
+                }];
+            }],
+            [self valueRow:@"paintbrush.pointed" title:CLDL(@"Стиль")
+                     value:[self nameIn:[self deletedStyleNames] at:[CLDSettings.shared integerForKey:@"deleted.style"]] tap:^{
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Стиль удалённых сообщений") options:[ws deletedStyleNames] swatches:nil
+                                 selected:[CLDSettings.shared integerForKey:@"deleted.style"] onPick:^(NSInteger i) {
+                    [CLDSettings.shared setInteger:i forKey:@"deleted.style"];
+                    [ws rebuild];
+                }];
+            }],
+            [self valueRow:@"paintpalette" title:CLDL(@"Цвет выделения")
+                     value:[self nameIn:[self deletedColorNames] at:[CLDSettings.shared integerForKey:@"deleted.color"]] tap:^{
+                [CLDSheet showOptionsFrom:ws title:CLDL(@"Цвет выделения") options:[ws deletedColorNames]
+                                 swatches:[ws deletedColorSwatches]
+                                 selected:[CLDSettings.shared integerForKey:@"deleted.color"] onPick:^(NSInteger i) {
+                    [CLDSettings.shared setInteger:i forKey:@"deleted.color"];
+                    [ws rebuild];
+                }];
+            }],
+            [self groupRow:CLDL(@"Метка")],
+            ({
+                CLDRowView *br = [self toggleRow:@"tag.fill" title:CLDL(@"Метка «Удалено»")
+                                        subtitle:CLDL(@"небольшая плашка у угла удалённого сообщения") key:@"deleted.badge"];
+                void (^origToggle)(BOOL) = br.onToggle;
+                br.onToggle = ^(BOOL on) {
+                    if (origToggle) origToggle(on);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        [ws rebuild];
+                    });
+                };
+                br;
+            }),
+            [self valueRow:@"text.bubble" title:CLDL(@"Текст метки") value:[self deletedLabelText] tap:^{
+                [ws pickDeletedLabelText];
+            }],
+            [self groupRow:CLDL(@"Сброс")],
+            [self linkRow:@"arrow.counterclockwise" title:CLDL(@"Сбросить вид по умолчанию")
+                 subtitle:CLDL(@"55% прозрачность · классический вид · красный") tap:^{
+                [CLDSettings.shared setObject:@(0.55f) forKey:@"deleted.alpha"];
+                [CLDSettings.shared setInteger:0 forKey:@"deleted.style"];
+                [CLDSettings.shared setInteger:0 forKey:@"deleted.color"];
+                [CLDSettings.shared setBool:YES forKey:@"deleted.badge"];
+                [CLDSettings.shared setObject:@"" forKey:@"deleted.labelText"];
+                [ws rebuild];
+            }],
+        ]],
     ]];
     if (tgToggle) [self addSection:CLDL(@"Приватность") rows:@[ [self groupRow:CLDL(@"Telegram")], tgToggle ]];
 

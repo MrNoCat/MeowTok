@@ -31,6 +31,8 @@
 #import "CLDAvatarHook.h"
 #import "CLDLogger.h"
 #import "CLDRegistry.h"
+#import "CLDTheme.h"
+#import "CLDLoc.h"
 
 // «Прочитать всё» (CLDReadAll) is an explicit request to read on the server: the ghost mode
 // stands aside for a few seconds while it runs.
@@ -196,6 +198,9 @@ static void CLDGhostNote(NSString *what) {
 static NSString * const kKeptKey = @"deleted.kept";   // [serverMessageID] kept after the sender took them back
 static const void *kKeptMsgKey = &kKeptMsgKey;
 static const void *kDimmedKey = &kDimmedKey;
+static const void *kDelBubbleKey = &kDelBubbleKey;
+static const void *kDelLayerKey = &kDelLayerKey;
+static const void *kDelBadgeKey = &kDelBadgeKey;
 
 static id CLDKV(id o, NSString *k) {
     if (!o) return nil;
@@ -365,17 +370,171 @@ static NSString *CLDRawUID(id selfObj, SEL sel, NSUInteger argIndex, void *raw) 
 %end
 %end
 
-// Kept messages are drawn see-through; a reused cell showing another message gets its
-// opacity back.
+// Kept messages are drawn with the user's chosen opacity, visual style, color, and optional
+// «Удалено» pill badge; a reused cell showing another message is cleanly restored.
+static CGFloat CLDDeletedAlpha(void) {
+    id v = [CLDSettings.shared objectForKey:@"deleted.alpha"];
+    CGFloat a = [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : 0.55f;
+    if (a < 0.25f) a = 0.25f;
+    if (a > 1.0f) a = 1.0f;
+    return a;
+}
+static NSInteger CLDDeletedStyle(void) {
+    NSInteger s = [CLDSettings.shared integerForKey:@"deleted.style"];
+    return (s >= 0 && s <= 3) ? s : 0;
+}
+static BOOL CLDDeletedBadgeEnabled(void) {
+    id v = [CLDSettings.shared objectForKey:@"deleted.badge"];
+    return !v || [v boolValue];
+}
+static NSString *CLDDeletedLabelText(void) {
+    NSString *s = [CLDSettings.shared stringForKey:@"deleted.labelText"];
+    return s.length ? s : CLDL(@"Удалено");
+}
+static UIColor *CLDDeletedTintColor(void) {
+    NSInteger idx = [CLDSettings.shared integerForKey:@"deleted.color"];
+    switch (idx) {
+        case 1: return [UIColor colorWithRed:1.00 green:0.62 blue:0.11 alpha:1]; // #FF9F1C
+        case 2: return [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1]; // #A78BFA
+        case 3: return [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1]; // #38BDF8
+        case 4: return [UIColor colorWithRed:0.58 green:0.64 blue:0.72 alpha:1]; // #94A3B8
+        case 5: return CLDTheme.shared.accentBright ?: [UIColor colorWithRed:1.00 green:0.30 blue:0.43 alpha:1];
+        default: return [UIColor colorWithRed:1.00 green:0.30 blue:0.43 alpha:1]; // #FF4D6D
+    }
+}
+static UIView *CLDDeletedMainBubble(UIView *cell) {
+    id b = CLDSafeKV(cell, @"mainBubbleView");
+    return [b isKindOfClass:UIView.class] ? (UIView *)b : nil;
+}
+
+static void CLDClearKeptDecor(UIView *cell) {
+    UIView *oldBubble = objc_getAssociatedObject(cell, kDelBubbleKey);
+    if ([oldBubble isKindOfClass:UIView.class]) oldBubble.alpha = 1.0;
+    objc_setAssociatedObject(cell, kDelBubbleKey, nil, OBJC_ASSOCIATION_ASSIGN);
+
+    CAShapeLayer *oldLayer = objc_getAssociatedObject(cell, kDelLayerKey);
+    if ([oldLayer isKindOfClass:CALayer.class]) [oldLayer removeFromSuperlayer];
+    objc_setAssociatedObject(cell, kDelLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    UIView *oldBadge = objc_getAssociatedObject(cell, kDelBadgeKey);
+    if ([oldBadge isKindOfClass:UIView.class]) [oldBadge removeFromSuperview];
+    objc_setAssociatedObject(cell, kDelBadgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    cell.alpha = 1.0;
+    objc_setAssociatedObject(cell, kDimmedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static void CLDDimKept(UIView *cell) {
     BOOL kept = CLDKeepDeleted() && CLDIsKept(CLDKV(cell, @"message"));
     BOOL dimmed = objc_getAssociatedObject(cell, kDimmedKey) != nil;
-    if (kept) {
-        if (cell.alpha > 0.56) cell.alpha = 0.55;
-        if (!dimmed) objc_setAssociatedObject(cell, kDimmedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (dimmed) {
-        cell.alpha = 1;
-        objc_setAssociatedObject(cell, kDimmedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!kept) {
+        if (dimmed) CLDClearKeptDecor(cell);
+        return;
+    }
+
+    CGFloat targetAlpha = CLDDeletedAlpha();
+    NSInteger style = CLDDeletedStyle();
+    UIColor *tint = CLDDeletedTintColor();
+    BOOL showBadge = CLDDeletedBadgeEnabled();
+
+    UIView *bubble = CLDDeletedMainBubble(cell);
+    UIView *prevBubble = objc_getAssociatedObject(cell, kDelBubbleKey);
+    if (prevBubble && prevBubble != bubble && [prevBubble isKindOfClass:UIView.class]) {
+        prevBubble.alpha = 1.0;
+    }
+    if (bubble) {
+        cell.alpha = 1.0;
+        if (fabs(bubble.alpha - targetAlpha) > 0.01) bubble.alpha = targetAlpha;
+        objc_setAssociatedObject(cell, kDelBubbleKey, bubble, OBJC_ASSOCIATION_ASSIGN);
+    } else {
+        if (fabs(cell.alpha - targetAlpha) > 0.01) cell.alpha = targetAlpha;
+    }
+    if (!dimmed) objc_setAssociatedObject(cell, kDimmedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    // Style border / tint overlay on the bubble layer
+    CAShapeLayer *borderLayer = objc_getAssociatedObject(cell, kDelLayerKey);
+    if (bubble && style > 0 && bubble.bounds.size.width > 12 && bubble.bounds.size.height > 12) {
+        if (!borderLayer) {
+            borderLayer = [CAShapeLayer layer];
+            borderLayer.zPosition = 20;
+            objc_setAssociatedObject(cell, kDelLayerKey, borderLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (borderLayer.superlayer != bubble.layer) {
+            [borderLayer removeFromSuperlayer];
+            [bubble.layer addSublayer:borderLayer];
+        }
+        CGFloat cr = bubble.layer.cornerRadius > 2 ? bubble.layer.cornerRadius : 16.0;
+        CGRect br = CGRectInset(bubble.bounds, 0.75, 0.75);
+        borderLayer.frame = bubble.bounds;
+        borderLayer.path = [UIBezierPath bezierPathWithRoundedRect:br cornerRadius:cr].CGPath;
+        borderLayer.strokeColor = [tint colorWithAlphaComponent:(style == 3 ? 0.95 : 0.80)].CGColor;
+        borderLayer.lineWidth = (style == 1) ? 1.5 : 1.4;
+        borderLayer.lineDashPattern = (style == 1) ? @[@5, @3.5] : nil;
+        if (style == 2) {
+            borderLayer.fillColor = [tint colorWithAlphaComponent:0.14].CGColor;
+            borderLayer.shadowOpacity = 0.0;
+        } else if (style == 3) {
+            borderLayer.fillColor = [tint colorWithAlphaComponent:0.10].CGColor;
+            borderLayer.shadowColor = tint.CGColor;
+            borderLayer.shadowRadius = 6.0;
+            borderLayer.shadowOpacity = 0.55;
+            borderLayer.shadowOffset = CGSizeZero;
+        } else {
+            borderLayer.fillColor = UIColor.clearColor.CGColor;
+            borderLayer.shadowOpacity = 0.0;
+        }
+    } else if (borderLayer) {
+        [borderLayer removeFromSuperlayer];
+        objc_setAssociatedObject(cell, kDelLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    // Compact «Удалено» pill badge anchored at the bubble's top-right edge
+    UIView *badge = objc_getAssociatedObject(cell, kDelBadgeKey);
+    if (showBadge && bubble && bubble.bounds.size.width > 20 && bubble.bounds.size.height > 16) {
+        NSString *labelStr = CLDDeletedLabelText();
+        if (!badge) {
+            badge = [UIView new];
+            badge.userInteractionEnabled = NO;
+            badge.layer.cornerRadius = 8.5;
+            badge.layer.cornerCurve = kCACornerCurveContinuous;
+            badge.layer.borderWidth = 0.8;
+            UIImageSymbolConfiguration *icCfg = [UIImageSymbolConfiguration configurationWithPointSize:8.5 weight:UIImageSymbolWeightBold];
+            UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"trash.slash.fill" withConfiguration:icCfg]];
+            ic.tag = 101;
+            ic.contentMode = UIViewContentModeScaleAspectFit;
+            UILabel *lbl = [UILabel new];
+            lbl.tag = 102;
+            lbl.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+            [badge addSubview:ic];
+            [badge addSubview:lbl];
+            [cell addSubview:badge];
+            objc_setAssociatedObject(cell, kDelBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (badge.superview != cell) [cell addSubview:badge];
+        badge.backgroundColor = [[UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:0.90] colorWithAlphaComponent:0.90];
+        badge.layer.borderColor = [tint colorWithAlphaComponent:0.65].CGColor;
+        UIImageView *ic = (UIImageView *)[badge viewWithTag:101];
+        UILabel *lbl = (UILabel *)[badge viewWithTag:102];
+        ic.tintColor = tint;
+        lbl.textColor = tint;
+        if (![lbl.text isEqualToString:labelStr]) lbl.text = labelStr;
+        CGSize textSz = [lbl sizeThatFits:CGSizeMake(140, 14)];
+        CGFloat bw = ceil(6 + 10 + 3.5 + MIN(textSz.width, 130) + 6);
+        CGFloat bh = 17.0;
+        ic.frame = CGRectMake(5.5, (bh - 10.0) * 0.5, 10.0, 10.0);
+        lbl.frame = CGRectMake(19.0, 0, bw - 24.5, bh);
+
+        CGRect bf = [bubble convertRect:bubble.bounds toView:cell];
+        CGFloat bx = CGRectGetMaxX(bf) - bw + 4.0;
+        CGFloat by = CGRectGetMinY(bf) - 7.0;
+        if (bx + bw > cell.bounds.size.width - 6.0) bx = cell.bounds.size.width - bw - 6.0;
+        if (bx < 6.0) bx = 6.0;
+        if (by < 2.0) by = 2.0;
+        badge.frame = CGRectMake(bx, by, bw, bh);
+        [cell bringSubviewToFront:badge];
+    } else if (badge) {
+        [badge removeFromSuperview];
+        objc_setAssociatedObject(cell, kDelBadgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
