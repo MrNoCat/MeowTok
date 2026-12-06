@@ -1336,6 +1336,284 @@ static UIImage *CLDCustomFrameImage(NSString *style, NSString *c1Hex, NSString *
                 CGContextFillPath(cx);
                 CGContextRestoreGState(cx);
             }
+        } else if ([st isEqualToString:@"cat"]) {
+            // Signature MeowTok Cat frame: glowing ring + cute sculpted cat ears + delicate whiskers!
+            CGFloat haze[] = { r1, g1, b1, 0.52, r2, g2, b2, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.94, CGPointMake(c, c), R * 1.48, 0);
+            CGGradientRelease(hg);
+
+            // Two sculpted cat ears perched at top-left & top-right
+            for (int side = -1; side <= 1; side += 2) {
+                CGContextSaveGState(cx);
+                CGContextTranslateCTM(cx, c, c);
+                CGContextRotateCTM(cx, side * 0.56);
+                // Outer ear
+                UIBezierPath *ear = [UIBezierPath bezierPath];
+                [ear moveToPoint:CGPointMake(-R * 0.34, -R * 0.94)];
+                [ear addQuadCurveToPoint:CGPointMake(0, -R * 1.66) controlPoint:CGPointMake(-R * 0.24, -R * 1.48)];
+                [ear addQuadCurveToPoint:CGPointMake(R * 0.34, -R * 0.94) controlPoint:CGPointMake(R * 0.24, -R * 1.48)];
+                [ear closePath];
+                CGContextSetShadowWithColor(cx, CGSizeZero, 4, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.85].CGColor);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.96].CGColor);
+                CGContextAddPath(cx, ear.CGPath);
+                CGContextFillPath(cx);
+                // Soft inner ear triangle (c2)
+                UIBezierPath *inner = [UIBezierPath bezierPath];
+                [inner moveToPoint:CGPointMake(-R * 0.19, -R * 1.02)];
+                [inner addQuadCurveToPoint:CGPointMake(0, -R * 1.46) controlPoint:CGPointMake(-R * 0.12, -R * 1.34)];
+                [inner addQuadCurveToPoint:CGPointMake(R * 0.19, -R * 1.02) controlPoint:CGPointMake(R * 0.12, -R * 1.34)];
+                [inner closePath];
+                CGContextSetShadowWithColor(cx, CGSizeZero, 0, NULL);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.92].CGColor);
+                CGContextAddPath(cx, inner.CGPath);
+                CGContextFillPath(cx);
+                CGContextRestoreGState(cx);
+            }
+
+            // Smooth glowing cat ring
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.95].CGColor);
+            CGContextSetLineWidth(cx, R * 0.12);
+            CGContextAddArc(cx, c, c, R * 1.06, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.75].CGColor);
+            CGContextSetLineWidth(cx, R * 0.045);
+            CGContextAddArc(cx, c, c, R * 1.06, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+
+            // Cute whiskers extending delicately on left & right sides
+            CGContextSetLineCap(cx, kCGLineCapRound);
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.92].CGColor);
+            CGContextSetLineWidth(cx, R * 0.045);
+            for (int side = -1; side <= 1; side += 2) {
+                CGFloat wy[3] = { -0.10, 0.08, 0.26 };
+                CGFloat wa[3] = { -0.18, 0.02, 0.22 };
+                for (int k = 0; k < 3; k++) {
+                    CGFloat x0 = c + side * R * 1.05;
+                    CGFloat y0 = c + R * wy[k];
+                    CGFloat x1 = c + side * R * 1.54;
+                    CGFloat y1 = y0 + R * wa[k];
+                    CGContextMoveToPoint(cx, x0, y0);
+                    CGContextAddQuadCurveToPoint(cx, (x0 + x1) * 0.5, y0 - R * 0.03, x1, y1);
+                }
+            }
+            CGContextStrokePath(cx);
+        } else if ([st isEqualToString:@"devil"]) {
+            // Devil horns + fiery glowing ring + rising embers
+            CGFloat haze[] = { r1, g1, b1, 0.60, r2, g2, b2, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.94, CGPointMake(c, c), R * 1.56, 0);
+            CGGradientRelease(hg);
+
+            for (int side = -1; side <= 1; side += 2) {
+                CGContextSaveGState(cx);
+                CGContextTranslateCTM(cx, c, c);
+                CGContextScaleCTM(cx, side, 1);
+                UIBezierPath *horn = [UIBezierPath bezierPath];
+                [horn moveToPoint:CGPointMake(R * 0.30, -R * 0.98)];
+                [horn addCurveToPoint:CGPointMake(R * 0.78, -R * 1.68)
+                        controlPoint1:CGPointMake(R * 0.38, -R * 1.38)
+                        controlPoint2:CGPointMake(R * 0.74, -R * 1.46)];
+                [horn addCurveToPoint:CGPointMake(R * 0.68, -R * 0.76)
+                        controlPoint1:CGPointMake(R * 0.88, -R * 1.34)
+                        controlPoint2:CGPointMake(R * 0.82, -R * 1.00)];
+                [horn closePath];
+                CGContextSetShadowWithColor(cx, CGSizeZero, 5, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.9].CGColor);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.98].CGColor);
+                CGContextAddPath(cx, horn.CGPath);
+                CGContextFillPath(cx);
+                // Glossy ridge highlight on horn
+                CGContextSetShadowWithColor(cx, CGSizeZero, 0, NULL);
+                CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.85].CGColor);
+                CGContextSetLineWidth(cx, R * 0.04);
+                CGContextSetLineCap(cx, kCGLineCapRound);
+                CGContextMoveToPoint(cx, R * 0.44, -R * 1.06);
+                CGContextAddQuadCurveToPoint(cx, R * 0.62, -R * 1.38, R * 0.74, -R * 1.58);
+                CGContextStrokePath(cx);
+                CGContextRestoreGState(cx);
+            }
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.96].CGColor);
+            CGContextSetLineWidth(cx, R * 0.13);
+            CGContextAddArc(cx, c, c, R * 1.07, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+            for (int i = 0; i < 14; i++) {
+                CGFloat a = rnd() * 2 * M_PI, d = R * (1.24 + rnd() * 0.48), rr = S * (0.005 + rnd() * 0.008);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.65 + rnd() * 0.35].CGColor);
+                CGContextFillEllipseInRect(cx, CGRectMake(c + cos(a) * d - rr, c + sin(a) * d - rr, rr * 2, rr * 2));
+            }
+        } else if ([st isEqualToString:@"crown"]) {
+            // Royal 3-peak crown perched cleanly on top + glowing gem tips + regal ring
+            CGFloat haze[] = { r1, g1, b1, 0.56, r2, g2, b2, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.94, CGPointMake(c, c), R * 1.52, 0);
+            CGGradientRelease(hg);
+
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.95].CGColor);
+            CGContextSetLineWidth(cx, R * 0.12);
+            CGContextAddArc(cx, c, c, R * 1.06, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+
+            CGFloat cy0 = c - R * 1.02;
+            UIBezierPath *cr = [UIBezierPath bezierPath];
+            [cr moveToPoint:CGPointMake(c - R * 0.48, cy0)];
+            [cr addLineToPoint:CGPointMake(c - R * 0.58, cy0 - R * 0.48)];
+            [cr addLineToPoint:CGPointMake(c - R * 0.22, cy0 - R * 0.24)];
+            [cr addLineToPoint:CGPointMake(c, cy0 - R * 0.62)];
+            [cr addLineToPoint:CGPointMake(c + R * 0.22, cy0 - R * 0.24)];
+            [cr addLineToPoint:CGPointMake(c + R * 0.58, cy0 - R * 0.48)];
+            [cr addLineToPoint:CGPointMake(c + R * 0.48, cy0)];
+            [cr closePath];
+            CGContextSaveGState(cx);
+            CGContextSetShadowWithColor(cx, CGSizeZero, 5, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.9].CGColor);
+            CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.98].CGColor);
+            CGContextAddPath(cx, cr.CGPath);
+            CGContextFillPath(cx);
+            CGContextRestoreGState(cx);
+            // Glowing crown tip pearls & center gem (c2)
+            CGPoint tips[3] = { CGPointMake(c - R * 0.58, cy0 - R * 0.50), CGPointMake(c, cy0 - R * 0.64), CGPointMake(c + R * 0.58, cy0 - R * 0.50) };
+            CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:1.0].CGColor);
+            for (int k = 0; k < 3; k++) {
+                CGFloat pr = (k == 1 ? R * 0.085 : R * 0.065);
+                CGContextFillEllipseInRect(cx, CGRectMake(tips[k].x - pr, tips[k].y - pr, pr * 2, pr * 2));
+            }
+            CGContextFillEllipseInRect(cx, CGRectMake(c - R * 0.075, cy0 - R * 0.22, R * 0.15, R * 0.15));
+        } else if ([st isEqualToString:@"angel"]) {
+            // Feathered angel wings on left & right + floating halo arc on top
+            CGFloat haze[] = { r2, g2, b2, 0.58, r1, g1, b1, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.94, CGPointMake(c, c), R * 1.56, 0);
+            CGGradientRelease(hg);
+
+            // Feathered wings (3 layered feathers per side)
+            for (int side = -1; side <= 1; side += 2) {
+                CGContextSaveGState(cx);
+                CGContextTranslateCTM(cx, c, c);
+                CGContextScaleCTM(cx, side, 1);
+                CGContextSetShadowWithColor(cx, CGSizeZero, 4, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.75].CGColor);
+                for (int f = 0; f < 3; f++) {
+                    CGFloat yOff = -R * 0.28 + f * R * 0.28;
+                    CGFloat reach = R * (1.76 - f * 0.16);
+                    UIBezierPath *wing = [UIBezierPath bezierPath];
+                    [wing moveToPoint:CGPointMake(R * 0.96, yOff)];
+                    [wing addQuadCurveToPoint:CGPointMake(reach, yOff - R * (0.34 - f * 0.08))
+                                 controlPoint:CGPointMake(R * 1.42, yOff - R * 0.36)];
+                    [wing addQuadCurveToPoint:CGPointMake(R * 0.96, yOff + R * 0.26)
+                                 controlPoint:CGPointMake(R * 1.38, yOff + R * 0.18)];
+                    [wing closePath];
+                    CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:(f == 0 ? r2 : r1) green:(f == 0 ? g2 : g1) blue:(f == 0 ? b2 : b1) alpha:0.94 - f * 0.08].CGColor);
+                    CGContextAddPath(cx, wing.CGPath);
+                    CGContextFillPath(cx);
+                }
+                CGContextRestoreGState(cx);
+            }
+            // Floating halo ellipse above avatar
+            CGContextSaveGState(cx);
+            CGContextSetShadowWithColor(cx, CGSizeZero, 6, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.95].CGColor);
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.98].CGColor);
+            CGContextSetLineWidth(cx, R * 0.09);
+            CGContextStrokeEllipseInRect(cx, CGRectMake(c - R * 0.56, c - R * 1.46, R * 1.12, R * 0.28));
+            CGContextRestoreGState(cx);
+
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.90].CGColor);
+            CGContextSetLineWidth(cx, R * 0.09);
+            CGContextAddArc(cx, c, c, R * 1.05, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+        } else if ([st isEqualToString:@"hearts"]) {
+            // Romantic glowing ring + 10 plump glossy hearts orbiting around the avatar
+            CGFloat haze[] = { r1, g1, b1, 0.54, r2, g2, b2, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.94, CGPointMake(c, c), R * 1.56, 0);
+            CGGradientRelease(hg);
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r1 green:g1 blue:b1 alpha:0.90].CGColor);
+            CGContextSetLineWidth(cx, R * 0.09);
+            CGContextAddArc(cx, c, c, R * 1.06, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+
+            for (int i = 0; i < 10; i++) {
+                CGFloat a = (CGFloat)i / 10.0 * 2 * M_PI;
+                CGFloat d = R * (i % 2 == 0 ? 1.32 : 1.46);
+                CGFloat hx = c + cos(a) * d, hy = c + sin(a) * d;
+                CGFloat hs = R * (i % 2 == 0 ? 0.16 : 0.12);
+                CGContextSaveGState(cx);
+                CGContextTranslateCTM(cx, hx, hy);
+                CGContextRotateCTM(cx, a + M_PI_2);
+                UIBezierPath *hp = [UIBezierPath bezierPath];
+                [hp moveToPoint:CGPointMake(0, hs * 0.72)];
+                [hp addCurveToPoint:CGPointMake(-hs, -hs * 0.18) controlPoint1:CGPointMake(-hs * 0.9, hs * 0.35) controlPoint2:CGPointMake(-hs, hs * 0.05)];
+                [hp addArcWithCenter:CGPointMake(-hs * 0.5, -hs * 0.18) radius:hs * 0.5 startAngle:M_PI endAngle:0 clockwise:YES];
+                [hp addArcWithCenter:CGPointMake(hs * 0.5, -hs * 0.18) radius:hs * 0.5 startAngle:M_PI endAngle:0 clockwise:YES];
+                [hp addCurveToPoint:CGPointMake(0, hs * 0.72) controlPoint1:CGPointMake(hs, hs * 0.05) controlPoint2:CGPointMake(hs * 0.9, hs * 0.35)];
+                [hp closePath];
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:(i % 2 ? r1 : r2) green:(i % 2 ? g1 : g2) blue:(i % 2 ? b1 : b2) alpha:0.96].CGColor);
+                CGContextAddPath(cx, hp.CGPath);
+                CGContextFillPath(cx);
+                CGContextRestoreGState(cx);
+            }
+        } else if ([st isEqualToString:@"frost"]) {
+            // Icy crystalline ring + 8 detailed 6-pointed snowflakes around the avatar
+            CGFloat haze[] = { r1, g1, b1, 0.58, r2, g2, b2, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.94, CGPointMake(c, c), R * 1.62, 0);
+            CGGradientRelease(hg);
+            CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.92].CGColor);
+            CGContextSetLineWidth(cx, R * 0.09);
+            CGContextAddArc(cx, c, c, R * 1.07, 0, 2 * M_PI, 0);
+            CGContextStrokePath(cx);
+            CGContextSetLineCap(cx, kCGLineCapRound);
+            for (int i = 0; i < 8; i++) {
+                CGFloat a = (CGFloat)i / 8.0 * 2 * M_PI;
+                CGFloat d = R * (i % 2 == 0 ? 1.38 : 1.24);
+                CGFloat fx = c + cos(a) * d, fy = c + sin(a) * d;
+                CGFloat fr = R * (i % 2 == 0 ? 0.22 : 0.15);
+                CGContextSetStrokeColorWithColor(cx, [UIColor colorWithRed:(i % 2 ? r1 : r2) green:(i % 2 ? g1 : g2) blue:(i % 2 ? b1 : b2) alpha:0.96].CGColor);
+                CGContextSetLineWidth(cx, MAX(1.2, fr * 0.14));
+                for (int arm = 0; arm < 6; arm++) {
+                    CGFloat aa = arm * (M_PI / 3.0);
+                    CGContextMoveToPoint(cx, fx, fy);
+                    CGContextAddLineToPoint(cx, fx + cos(aa) * fr, fy + sin(aa) * fr);
+                    CGFloat bx = fx + cos(aa) * (fr * 0.58), by = fy + sin(aa) * (fr * 0.58);
+                    for (int s = -1; s <= 1; s += 2) {
+                        CGFloat ba = aa + s * 0.72;
+                        CGContextMoveToPoint(cx, bx, by);
+                        CGContextAddLineToPoint(cx, bx + cos(ba) * (fr * 0.34), by + sin(ba) * (fr * 0.34));
+                    }
+                }
+                CGContextStrokePath(cx);
+            }
+        } else if ([st isEqualToString:@"fire"]) {
+            // Blazing layered flame tongues around the avatar + glowing embers
+            CGFloat haze[] = { r1, g1, b1, 0.68, r1, g1, b1, 0.0 };
+            CGGradientRef hg = CGGradientCreateWithColorComponents(sp, haze, gl, 2);
+            CGContextDrawRadialGradient(cx, hg, CGPointMake(c, c), R * 0.92, CGPointMake(c, c), R * 1.66, 0);
+            CGGradientRelease(hg);
+            const int flames = 24;
+            for (int i = 0; i < flames; i++) {
+                CGFloat a = (CGFloat)i / flames * 2 * M_PI;
+                CGFloat reach = R * (1.36 + (i % 3) * 0.16 + rnd() * 0.12);
+                CGFloat w = 0.14 + rnd() * 0.05;
+                CGPoint p0 = CGPointMake(c + cos(a - w) * R * 0.96, c + sin(a - w) * R * 0.96);
+                CGPoint p1 = CGPointMake(c + cos(a + w) * R * 0.96, c + sin(a + w) * R * 0.96);
+                CGPoint tip = CGPointMake(c + cos(a + 0.08) * reach, c + sin(a + 0.08) * reach);
+                CGPoint cp1 = CGPointMake(c + cos(a - w * 0.4) * (reach * 0.86), c + sin(a - w * 0.4) * (reach * 0.86));
+                CGPoint cp2 = CGPointMake(c + cos(a + w * 0.7) * (reach * 0.86), c + sin(a + w * 0.7) * (reach * 0.86));
+                UIBezierPath *fl = [UIBezierPath bezierPath];
+                [fl moveToPoint:p0];
+                [fl addQuadCurveToPoint:tip controlPoint:cp1];
+                [fl addQuadCurveToPoint:p1 controlPoint:cp2];
+                [fl closePath];
+                CGContextSaveGState(cx);
+                [fl addClip];
+                CGFloat fcol[] = { r2, g2, b2, 0.96, r1, g1, b1, 0.08 };
+                CGGradientRef fg = CGGradientCreateWithColorComponents(sp, fcol, gl, 2);
+                CGContextDrawLinearGradient(cx, fg, CGPointMake(c + cos(a) * R, c + sin(a) * R), tip, 0);
+                CGGradientRelease(fg);
+                CGContextRestoreGState(cx);
+            }
+            for (int i = 0; i < 16; i++) {
+                CGFloat a = rnd() * 2 * M_PI, d = R * (1.35 + rnd() * 0.46), rr = S * (0.004 + rnd() * 0.006);
+                CGContextSetFillColorWithColor(cx, [UIColor colorWithRed:r2 green:g2 blue:b2 alpha:0.75 + rnd() * 0.25].CGColor);
+                CGContextFillEllipseInRect(cx, CGRectMake(c + cos(a) * d - rr, c + sin(a) * d - rr, rr * 2, rr * 2));
+            }
         } else {
             // Default: "rays" — radiant haze, 36 uneven tapered light rays & sparks
             CGFloat haze[] = { r1, g1, b1, 0.70, r1, g1, b1, 0.0 };

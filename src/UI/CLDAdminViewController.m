@@ -17,9 +17,16 @@ static NSString * const kFrameFilter = @"_frame";
 extern UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size);
 
 static NSString *CLDFrameStyleName(NSString *style) {
-    if ([style isEqualToString:@"halo"]) return CLDL(@"Сияние");
-    if ([style isEqualToString:@"ring"]) return CLDL(@"Градиентное кольцо");
-    if ([style isEqualToString:@"neon"]) return CLDL(@"Неон");
+    if ([style isEqualToString:@"cat"])    return CLDL(@"Кошка (ушки и усы)");
+    if ([style isEqualToString:@"devil"])  return CLDL(@"Демон (рожки)");
+    if ([style isEqualToString:@"crown"])  return CLDL(@"Корона");
+    if ([style isEqualToString:@"angel"])  return CLDL(@"Крылья ангела");
+    if ([style isEqualToString:@"hearts"]) return CLDL(@"Сердечки");
+    if ([style isEqualToString:@"frost"])  return CLDL(@"Мороз и снежинки");
+    if ([style isEqualToString:@"fire"])   return CLDL(@"Пламя");
+    if ([style isEqualToString:@"halo"])   return CLDL(@"Сияние");
+    if ([style isEqualToString:@"ring"])   return CLDL(@"Градиентное кольцо");
+    if ([style isEqualToString:@"neon"])   return CLDL(@"Неон");
     if ([style isEqualToString:@"sparks"]) return CLDL(@"Искры и звёзды");
     return CLDL(@"Лучи");
 }
@@ -211,12 +218,20 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
             if (t.length && ss) { ss->_title = t; [ss refreshPreview]; }
         }];
     } else if (ip.row == 1) {
-        NSArray *keys = @[@"rays", @"halo", @"ring", @"neon", @"sparks"];
-        NSArray *opts = @[CLDL(@"Лучи"), CLDL(@"Сияние"), CLDL(@"Градиентное кольцо"), CLDL(@"Неон"), CLDL(@"Искры и звёзды")];
+        NSArray *keys = @[@"cat", @"devil", @"crown", @"angel", @"hearts", @"frost", @"fire", @"rays", @"halo", @"ring", @"neon", @"sparks"];
+        NSMutableArray *opts = [NSMutableArray array];
+        for (NSString *k in keys) [opts addObject:CLDFrameStyleName(k)];
         NSInteger cur = (NSInteger)[keys indexOfObject:_style];
         [CLDSheet showOptionsFrom:self title:CLDL(@"Стиль рамки") options:opts swatches:nil selected:(cur == NSNotFound ? 0 : cur) onPick:^(NSInteger i) {
             CLDFrameEditorVC *ss = ws;
-            if (ss && i >= 0 && i < (NSInteger)keys.count) { ss->_style = keys[(NSUInteger)i]; [ss refreshPreview]; }
+            if (ss && i >= 0 && i < (NSInteger)keys.count) {
+                NSString *st = keys[(NSUInteger)i];
+                ss->_style = st;
+                // Directional frames (cat/devil/crown/angel) default to upright (non-spinning), radial ones spin!
+                BOOL upright = ([st isEqualToString:@"cat"] || [st isEqualToString:@"devil"] || [st isEqualToString:@"crown"] || [st isEqualToString:@"angel"]);
+                ss->_spin = !upright;
+                [ss refreshPreview];
+            }
         }];
     } else if (ip.row == 2) {
         [self pickColor:YES];
