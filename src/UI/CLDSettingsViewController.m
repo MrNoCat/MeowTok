@@ -1757,8 +1757,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     return sw[(idx >= 0 && idx < (NSInteger)sw.count) ? (NSUInteger)idx : 0];
 }
 - (NSString *)deletedLabelText {
-    NSString *s = [CLDSettings.shared stringForKey:@"deleted.labelText"];
-    return s.length ? s : CLDL(@"Удалено");
+    id v = [CLDSettings.shared objectForKey:@"deleted.labelText"];
+    return ([v isKindOfClass:NSString.class] && [(NSString *)v length]) ? (NSString *)v : CLDL(@"Удалено");
 }
 - (void)pickDeletedLabelText {
     __weak typeof(self) ws = self;

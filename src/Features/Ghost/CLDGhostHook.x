@@ -388,8 +388,8 @@ static BOOL CLDDeletedBadgeEnabled(void) {
     return !v || [v boolValue];
 }
 static NSString *CLDDeletedLabelText(void) {
-    NSString *s = [CLDSettings.shared stringForKey:@"deleted.labelText"];
-    return s.length ? s : CLDL(@"Удалено");
+    id v = [CLDSettings.shared objectForKey:@"deleted.labelText"];
+    return ([v isKindOfClass:NSString.class] && [(NSString *)v length]) ? (NSString *)v : CLDL(@"Удалено");
 }
 static UIColor *CLDDeletedTintColor(void) {
     NSInteger idx = [CLDSettings.shared integerForKey:@"deleted.color"];
