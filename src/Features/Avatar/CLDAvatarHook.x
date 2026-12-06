@@ -1216,6 +1216,9 @@ void CLDAvatarLearnUser(id user, NSString *uid) {
 // exactly with them, and a story ring stays on top of it. A bright rim hugs the avatar's own shape; the rim, the rays
 // and the sparks turn with the shape when it spins (one clock for all, CLDShapes).
 static const void *kAngelKey = &kAngelKey;      // on the picture: its glow (CALayer)
+static const void *kAngelFileKey = &kAngelFileKey;
+static const void *kAngelPicKey = &kAngelPicKey;
+static const void *kAngelAtKey = &kAngelAtKey;
 static const CGFloat kAngelSpan = 1.9;          // the glow's side, in avatar diameters
 static NSHashTable<UIView *> *gAngelPics;       // pictures wearing the glow (weak)
 static CADisplayLink *gAngelLink;
@@ -1734,10 +1737,21 @@ static void CLDAngelWake(void) {
 
 static void CLDAngelOff(UIView *pic) {
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
-    if (!g) return;
-    [g removeFromSuperlayer];
-    objc_setAssociatedObject(pic, kAngelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [gAngelPics removeObject:pic];
+    if (g) {
+        [g removeFromSuperlayer];
+        objc_setAssociatedObject(pic, kAngelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [gAngelPics removeObject:pic];
+    }
+    objc_setAssociatedObject(pic, kAngelFileKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(pic, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(pic, kAngelAtKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void CLDClearAngelTree(UIView *v, int depth) {
+    if (!v) return;
+    CLDAngelOff(v);
+    if (depth <= 0) return;
+    for (UIView *sub in v.subviews) CLDClearAngelTree(sub, depth - 1);
 }
 
 // Puts the glow under the picture's block, on its centre, sized to it; a story ring drawn beside the picture (a
@@ -1910,9 +1924,6 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             // AFTER the pass that knew the user (a placeholder first, then the photo), and that new picture took the glow
             // off for good: later passes there do not know the user. A picture that comes within 2.5 s of the glow is
             // the same avatar loading, and the glow moves to it; a file that names another user still takes it off.
-            static const void *kAngelFileKey = &kAngelFileKey;
-            static const void *kAngelPicKey = &kAngelPicKey;
-            static const void *kAngelAtKey = &kAngelAtKey;
             UIImage *shown = [iv isKindOfClass:UIImageView.class] ? iv.image : nil;
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
@@ -1927,14 +1938,15 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             } else if (objc_getAssociatedObject(target, kAngelKey)) {
                 NSString *had = objc_getAssociatedObject(target, kAngelFileKey);
                 NSValue *pic = objc_getAssociatedObject(target, kAngelPicKey);
-                BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && pic.nonretainedObjectValue == shown);
-                BOOL loading = !file && shown && CACurrentMediaTime() - [objc_getAssociatedObject(target, kAngelAtKey) doubleValue] < 2.5;
+                BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && pic && pic.nonretainedObjectValue == shown);
+                // Only treat as "same avatar finishing initial load" if there was NO previous image (pic == nil).
+                // A reused collection/table cell that already had another user's UIImage must drop the old frame immediately.
+                BOOL loading = !pic && !file && shown && CACurrentMediaTime() - [objc_getAssociatedObject(target, kAngelAtKey) doubleValue] < 2.5;
                 if (!samePicture && loading) {
                     objc_setAssociatedObject(target, kAngelPicKey, [NSValue valueWithNonretainedObject:shown], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     CLDAngelFollow(target);
                 } else if (!samePicture) {
                     CLDAngelSetFrame(target, nil);
-                    objc_setAssociatedObject(target, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     static int said;
                     if (said++ < 40) CLDLog(@"frame: glow off in %@ (another picture, user unknown)", NSStringFromClass(host.class));
                 } else CLDAngelFollow(target);
@@ -2380,12 +2392,74 @@ static BOOL CLDShareSheetAvatar(UIImageView *iv) {
 // Inbox / chats (TikTokIMImplSwift) build avatars through TTKAvatar, an NSObject that owns
 // the picture view; its image and node setup can land without another layout pass of
 // the picture, so the shape is applied when it renders and when its image arrives.
+static NSString *CLDUIDFromObject(id obj) {
+    if (!obj) return nil;
+    for (NSString *k in @[@"uid", @"userID", @"ttkAvatarUserID", @"authorID"]) {
+        NSString *u = CLDUIDString(CLDKV(obj, k));
+        if (u.length) return u;
+    }
+    for (NSString *sub in @[@"props", @"user", @"model", @"item", @"viewModel", @"context", @"config", @"author", @"skylightItem"]) {
+        id child = CLDKV(obj, sub);
+        if (!child) continue;
+        for (NSString *k in @[@"uid", @"userID", @"ttkAvatarUserID"]) {
+            NSString *u = CLDUIDString(CLDKV(child, k));
+            if (u.length) return u;
+        }
+        id user = CLDKV(child, @"user") ?: CLDKV(child, @"author");
+        if (user) {
+            NSString *u = CLDUIDString(CLDKV(user, @"uid")) ?: CLDUIDString(CLDKV(user, @"userID"));
+            if (u.length) return u;
+        }
+    }
+    return nil;
+}
+
+static BOOL CLDSkylightLooksLikeSelfTile(UIView *cell) {
+    if (!cell) return NO;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell];
+    for (NSUInteger i = 0; i < q.count && i < 40; i++) {
+        UIView *v = q[i];
+        if ([v isKindOfClass:UILabel.class]) {
+            NSString *t = [((UILabel *)v).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+            if ([t isEqualToString:@"создать"] || [t isEqualToString:@"create"] || [t isEqualToString:@"створити"] ||
+                [t isEqualToString:@"твоя история"] || [t isEqualToString:@"your story"]) {
+                return YES;
+            }
+        }
+        for (UIView *sub in v.subviews) [q addObject:sub];
+    }
+    return NO;
+}
+
+static NSString *CLDUIDForTTKAvatar(id avatar, UIView *iv) {
+    NSString *u = CLDUIDFromObject(avatar);
+    if (u.length) return u;
+    // Walk up to the enclosing Skylight / Inbox cell if available
+    for (UIView *v = iv.superview; v; v = v.superview) {
+        NSString *cls = NSStringFromClass(v.class);
+        if ([cls containsString:@"Skylight"] || [cls containsString:@"StoryCell"] || [v isKindOfClass:UICollectionViewCell.class]) {
+            u = CLDUIDFromObject(v);
+            if (u.length) return u;
+            if ([cls containsString:@"Skylight"] && CLDSkylightLooksLikeSelfTile(v)) {
+                return CLDRegistry.shared.currentUID;
+            }
+            break;
+        }
+    }
+    return nil;
+}
+
 static void CLDShapeTTKAvatar(id avatar) {
     UIView *iv = CLDKV(avatar, @"avatarImageView");
     if (![iv isKindOfClass:UIView.class]) return;
-    CLDShapeAvatar(iv, nil, nil);
+    NSString *uid = CLDUIDForTTKAvatar(avatar, iv);
+    CLDShapeAvatar(iv, nil, uid);
     __weak UIView *w = iv;
-    dispatch_async(dispatch_get_main_queue(), ^{ UIView *s = w; if (s) CLDShapeAvatar(s, nil, nil); });
+    __weak id wa = avatar;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *s = w; id a = wa;
+        if (s) CLDShapeAvatar(s, nil, a ? CLDUIDForTTKAvatar(a, s) : nil);
+    });
 }
 
 %hook TTKAvatar
@@ -2415,6 +2489,22 @@ static void CLDReshapeSkylight(id cell) {
 }
 
 %hook TTKInboxSkylightStoryCell
+- (void)prepareForReuse {
+    @try { CLDClearAngelTree((UIView *)self, 6); } @catch (__unused NSException *e) {}
+    %orig;
+}
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        id avatar = CLDKV(self, @"avatar");
+        if (avatar) {
+            UIView *iv = CLDKV(avatar, @"avatarImageView");
+            if ([iv isKindOfClass:UIView.class]) {
+                CLDShapeAvatar(iv, nil, CLDUIDForTTKAvatar(avatar, iv));
+            }
+        }
+    } @catch (__unused NSException *e) {}
+}
 - (void)setTtk_isTransiting:(BOOL)on {
     %orig;
     @try { CLDReshapeSkylight(self); } @catch (__unused NSException *e) {}
