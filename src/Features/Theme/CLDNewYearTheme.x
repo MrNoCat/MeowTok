@@ -596,6 +596,158 @@ UIImage *CLDNewYearDesignTilePreview(CGSize size) {
 static const void *kSnowCapLayerKey = &kSnowCapLayerKey;
 static const void *kSnowCapSigKey   = &kSnowCapSigKey;
 
+// Cached @3x single-texture 3D snowdrift cap + crystal icicles (1 CALayer per card, 0 offscreen masks!)
+static UIImage *CLDNewYearSnowCapImage(CGFloat W, CGFloat capH, CGFloat r, BOOL wantIcicles, NSInteger palIdx) {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 48; });
+
+    CGFloat rw = round(W), rh = round(capH * 2.0) / 2.0, rr = round(r);
+    NSString *key = [NSString stringWithFormat:@"sc_%.0f_%.1f_%.0f_%d_%ld", rw, rh, rr, wantIcicles, (long)palIdx];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
+
+    CGFloat extraH = wantIcicles ? 11.0 : 5.0;
+    CGFloat imgH = ceil(rh + extraH);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.opaque = NO;
+    fmt.scale = UIScreen.mainScreen.scale;
+
+    CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+    UIColor *frostCol = [CLDTheme colorFromHex:pal.frost];
+    CGFloat fr = 0.94, fg = 0.98, fb = 1.0, fa = 1.0;
+    [frostCol getRed:&fr green:&fg blue:&fb alpha:&fa];
+
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(rw, imgH) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef cg = ctx.CGContext;
+        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+
+        // Clip cleanly to the card's top rounded corners
+        UIBezierPath *topClip = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, rw, imgH + rr)
+                                                      byRoundingCorners:UIRectCornerTopLeft | UIRectCornerTopRight
+                                                            cornerRadii:CGSizeMake(rr, rr)];
+        [topClip addClip];
+
+        // Build smooth, plump pillowy snowdrift using cubic Bezier curves (no harsh zig-zags!)
+        NSInteger lumps = MAX(4, MIN(8, (NSInteger)round(rw / 52.0)));
+        CGFloat segW = rw / (CGFloat)lumps;
+        // Precompute smooth organic wave heights at lobe peaks & valleys
+        CGFloat valleys[10];
+        CGFloat peaks[10];
+        for (NSInteger i = 0; i <= lumps; i++) {
+            if (i == 0 || i == lumps) valleys[i] = rh * 0.88;
+            else valleys[i] = rh * ((i % 2 == 0) ? 0.56 : 0.44);
+        }
+        for (NSInteger i = 0; i < lumps; i++) {
+            BOOL corner = (i == 0 || i == lumps - 1);
+            peaks[i] = rh * (corner ? 1.06 : ((i % 3 == 0) ? 0.98 : (i % 2 == 0 ? 0.86 : 0.78)));
+        }
+
+        UIBezierPath *drift = [UIBezierPath bezierPath];
+        [drift moveToPoint:CGPointMake(0, 0)];
+        [drift addLineToPoint:CGPointMake(rw, 0)];
+        [drift addLineToPoint:CGPointMake(rw, valleys[lumps])];
+        for (NSInteger i = lumps - 1; i >= 0; i--) {
+            CGFloat x1 = (i + 1) * segW;
+            CGFloat x0 = i * segW;
+            CGFloat pk = peaks[i];
+            CGPoint cp1 = CGPointMake(x1 - segW * 0.28, pk + 1.4);
+            CGPoint cp2 = CGPointMake(x0 + segW * 0.28, pk + 1.4);
+            [drift addCurveToPoint:CGPointMake(x0, valleys[i]) controlPoint1:cp1 controlPoint2:cp2];
+        }
+        [drift closePath];
+
+        // 1. Soft cool-blue drop shadow beneath the snowdrift
+        CGContextSaveGState(cg);
+        CGContextTranslateCTM(cg, 0, 2.1);
+        CGContextAddPath(cg, drift.CGPath);
+        CGContextSetFillColorWithColor(cg, [UIColor colorWithRed:0.35 green:0.65 blue:0.95 alpha:0.22].CGColor);
+        CGContextFillPath(cg);
+        CGContextRestoreGState(cg);
+
+        // 2. Translucent crystalline icicles hanging under the plumpest drift lobes
+        if (wantIcicles) {
+            NSInteger icCount = MIN(6, MAX(3, (NSInteger)round(rw / 68.0)));
+            for (NSInteger k = 0; k < icCount; k++) {
+                CGFloat u = (k + 0.65) / (CGFloat)(icCount + 0.3);
+                CGFloat ix = rw * u;
+                NSInteger li = MIN(lumps - 1, MAX(0, (NSInteger)(u * lumps)));
+                CGFloat iy = peaks[li] * 0.78;
+                CGFloat iw = (k % 2 == 0) ? 3.4 : 2.5;
+                CGFloat ih = (k % 3 == 0) ? 7.8 : ((k % 2 == 0) ? 5.8 : 4.2);
+
+                UIBezierPath *ic = [UIBezierPath bezierPath];
+                [ic moveToPoint:CGPointMake(ix - iw * 0.5, iy)];
+                [ic addLineToPoint:CGPointMake(ix + iw * 0.5, iy)];
+                [ic addQuadCurveToPoint:CGPointMake(ix, iy + ih) controlPoint:CGPointMake(ix + iw * 0.20, iy + ih * 0.60)];
+                [ic addQuadCurveToPoint:CGPointMake(ix - iw * 0.5, iy) controlPoint:CGPointMake(ix - iw * 0.20, iy + ih * 0.60)];
+                [ic closePath];
+
+                CGContextSaveGState(cg);
+                [ic addClip];
+                CGFloat icCols[] = {
+                    0.92, 0.98, 1.0, 0.72,
+                    0.70, 0.89, 1.0, 0.44,
+                    0.82, 0.95, 1.0, 0.16
+                };
+                CGFloat icLocs[] = { 0.0, 0.55, 1.0 };
+                CGGradientRef ig = CGGradientCreateWithColorComponents(sp, icCols, icLocs, 3);
+                CGContextDrawLinearGradient(cg, ig, CGPointMake(ix, iy), CGPointMake(ix, iy + ih), 0);
+                CGGradientRelease(ig);
+                // Crisp internal specular light streak inside each icicle
+                CGContextSetStrokeColorWithColor(cg, [UIColor colorWithWhite:1.0 alpha:0.65].CGColor);
+                CGContextSetLineWidth(cg, 0.6);
+                CGContextMoveToPoint(cg, ix - iw * 0.14, iy + 0.8);
+                CGContextAddLineToPoint(cg, ix - iw * 0.04, iy + ih * 0.72);
+                CGContextStrokePath(cg);
+                CGContextRestoreGState(cg);
+            }
+        }
+
+        // 3. 3D Volumetric snowdrift gradient fill
+        CGContextSaveGState(cg);
+        [drift addClip];
+        CGFloat snowCols[] = {
+            1.0,  1.0,  1.0,  0.98,
+            fr,   fg,   fb,   0.95,
+            0.76, 0.89, 0.99, 0.90
+        };
+        CGFloat snowLocs[] = { 0.0, 0.56, 1.0 };
+        CGGradientRef sg = CGGradientCreateWithColorComponents(sp, snowCols, snowLocs, 3);
+        CGContextDrawLinearGradient(cg, sg, CGPointMake(0, 0), CGPointMake(0, rh + 2.0), 0);
+        CGGradientRelease(sg);
+
+        // Soft curved bottom rim shading for pillowy volume
+        CGContextSetStrokeColorWithColor(cg, [UIColor colorWithRed:0.66 green:0.84 blue:0.98 alpha:0.55].CGColor);
+        CGContextSetLineWidth(cg, 1.0);
+        CGContextAddPath(cg, drift.CGPath);
+        CGContextStrokePath(cg);
+        CGContextRestoreGState(cg);
+
+        // 4. Crisp frosty glints & micro snow-powder sparkles across the snow mounds
+        CGContextSetFillColorWithColor(cg, [UIColor colorWithWhite:1.0 alpha:0.96].CGColor);
+        for (NSInteger k = 0; k < lumps; k++) {
+            CGFloat gx = (k + 0.48) * segW;
+            CGFloat gy = peaks[k] * 0.38;
+            CGFloat gr = (k % 2 == 0) ? 1.85 : 1.25;
+            CGContextBeginPath(cg);
+            CGContextMoveToPoint(cg, gx, gy - gr);
+            CGContextAddLineToPoint(cg, gx + gr * 0.45, gy);
+            CGContextAddLineToPoint(cg, gx, gy + gr);
+            CGContextAddLineToPoint(cg, gx - gr * 0.45, gy);
+            CGContextClosePath(cg);
+            CGContextFillPath(cg);
+            // Tiny companion powder dot
+            CGFloat dx = gx + segW * 0.22, dy = peaks[k] * 0.56;
+            CGContextFillEllipseInRect(cg, CGRectMake(dx - 0.65, dy - 0.65, 1.3, 1.3));
+        }
+
+        CGColorSpaceRelease(sp);
+    }];
+    if (img) [cache setObject:img forKey:key];
+    return img;
+}
+
 void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, BOOL enabled) {
     if (!view) return;
     CALayer *host = objc_getAssociatedObject(view, kSnowCapLayerKey);
@@ -611,179 +763,294 @@ void CLDNewYearApplySnowCap(UIView *view, CGFloat cornerRadius, CGFloat depth, B
     if (W < 36 || H < 18) return;
 
     NSInteger palIdx = CLDNewYearPaletteIndex();
-    NSString *sig = [NSString stringWithFormat:@"%.1f|%.1f|%.1f|%.1f|%ld", W, H, cornerRadius, depth, (long)palIdx];
+    CGFloat capH = MIN(MAX(depth, 5.0), MIN(10.5, H * 0.21));
+    CGFloat r = MIN(cornerRadius, MIN(W, H) * 0.5);
+    BOOL wantIcicles = (W >= 140.0 && H >= 44.0);
+
+    NSString *sig = [NSString stringWithFormat:@"%.0f|%.1f|%.0f|%d|%ld", round(W), round(capH * 2.0) / 2.0, round(r), wantIcicles, (long)palIdx];
     NSString *prevSig = objc_getAssociatedObject(view, kSnowCapSigKey);
     if (host && host.superlayer == view.layer && [prevSig isEqualToString:sig]) {
-        return;   // O(1) fast path: skip redundant CGPath recomputation during layout passes
+        return;   // O(1) fast path
     }
 
-    CAShapeLayer *shadowL = nil;
-    CAShapeLayer *icicleL = nil;
-    CAGradientLayer *snowGradL = nil;
-    CAShapeLayer *snowMaskL = nil;
-    CAShapeLayer *glintL = nil;
     if (!host) {
         host = [CALayer layer];
-        host.masksToBounds = YES;
         host.zPosition = 90;
-
-        shadowL = [CAShapeLayer layer];
-        shadowL.name = @"ny.shadow";
-        [host addSublayer:shadowL];
-
-        icicleL = [CAShapeLayer layer];
-        icicleL.name = @"ny.icicle";
-        [host addSublayer:icicleL];
-
-        snowGradL = [CAGradientLayer layer];
-        snowGradL.name = @"ny.snowGrad";
-        snowGradL.startPoint = CGPointMake(0.5, 0.0);
-        snowGradL.endPoint = CGPointMake(0.5, 1.0);
-        snowMaskL = [CAShapeLayer layer];
-        snowGradL.mask = snowMaskL;
-        [host addSublayer:snowGradL];
-
-        glintL = [CAShapeLayer layer];
-        glintL.name = @"ny.glint";
-        [host addSublayer:glintL];
-
+        host.contentsGravity = kCAGravityTopLeft;
         [view.layer addSublayer:host];
         objc_setAssociatedObject(view, kSnowCapLayerKey, host, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else {
-        for (CALayer *s in host.sublayers) {
-            if ([s.name isEqualToString:@"ny.shadow"]) shadowL = (CAShapeLayer *)s;
-            else if ([s.name isEqualToString:@"ny.icicle"]) icicleL = (CAShapeLayer *)s;
-            else if ([s.name isEqualToString:@"ny.snowGrad"]) {
-                snowGradL = (CAGradientLayer *)s;
-                snowMaskL = (CAShapeLayer *)snowGradL.mask;
-            }
-            else if ([s.name isEqualToString:@"ny.glint"]) glintL = (CAShapeLayer *)s;
-        }
-        if (host.superlayer != view.layer) [view.layer addSublayer:host];
+    } else if (host.superlayer != view.layer) {
+        [view.layer addSublayer:host];
     }
     objc_setAssociatedObject(view, kSnowCapSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
-    CGFloat capH = MIN(MAX(depth, 4.5), MIN(11.0, H * 0.22));
-    CGFloat r = MIN(cornerRadius, MIN(W, H) * 0.5);
-    BOOL wantIcicles = (W >= 140.0 && H >= 44.0);
-    CGFloat icicleExtra = wantIcicles ? 9.5 : 5.0;
-
+    UIImage *capImg = CLDNewYearSnowCapImage(W, capH, r, wantIcicles, palIdx);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    host.frame = CGRectMake(0, 0, W, capH + icicleExtra);
-    host.cornerRadius = r;
-    host.cornerCurve = kCACornerCurveContinuous;
-    host.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-
-    // Organic sculpted snowdrift wave along the top rim of the card
-    UIBezierPath *drift = [UIBezierPath bezierPath];
-    [drift moveToPoint:CGPointMake(0, 0)];
-    [drift addLineToPoint:CGPointMake(W, 0)];
-    [drift addLineToPoint:CGPointMake(W, capH * 0.58)];
-
-    NSInteger lumps = MAX(3, MIN(7, (NSInteger)round(W / 64.0)));
-    CGFloat segW = W / (CGFloat)lumps;
-    for (NSInteger i = lumps; i >= 1; i--) {
-        CGFloat x1 = i * segW;
-        CGFloat x0 = (i - 1) * segW;
-        CGFloat mid = (x0 + x1) * 0.5;
-        CGFloat edgeBoost = (i == 1 || i == lumps) ? 1.04 : ((i % 2 == 0) ? 0.92 : 0.64);
-        CGFloat yPeak = capH * edgeBoost;
-        CGFloat yDip = capH * ((i - 1) == 0 ? 0.54 : ((i % 2 == 0) ? 0.32 : 0.44));
-        [drift addQuadCurveToPoint:CGPointMake(x0, yDip) controlPoint:CGPointMake(mid, yPeak + 2.0)];
-    }
-    [drift closePath];
-
-    CGAffineTransform shiftDown = CGAffineTransformMakeTranslation(0, 1.8);
-    CGPathRef shadowPath = CGPathCreateCopyByTransformingPath(drift.CGPath, &shiftDown);
-    shadowL.path = shadowPath;
-    CGPathRelease(shadowPath);
-    shadowL.fillColor = [UIColor colorWithRed:0.48 green:0.78 blue:0.98 alpha:0.22].CGColor;
-
-    // Delicate crystal icicles hanging gently under snowdrift lobes on wider cards
-    if (wantIcicles) {
-        UIBezierPath *icicles = [UIBezierPath bezierPath];
-        NSInteger icCount = MIN(5, MAX(3, (NSInteger)round(W / 86.0)));
-        for (NSInteger k = 0; k < icCount; k++) {
-            CGFloat u = (k + 0.7) / (CGFloat)(icCount + 0.4);
-            CGFloat ix = W * u;
-            CGFloat iw = (k % 2 == 0) ? 3.2 : 2.4;
-            CGFloat ih = (k % 2 == 0) ? 6.4 : 4.4;
-            CGFloat iy = capH * 0.58;
-            [icicles moveToPoint:CGPointMake(ix - iw * 0.5, iy)];
-            [icicles addLineToPoint:CGPointMake(ix + iw * 0.5, iy)];
-            [icicles addQuadCurveToPoint:CGPointMake(ix, iy + ih) controlPoint:CGPointMake(ix + iw * 0.22, iy + ih * 0.62)];
-            [icicles addQuadCurveToPoint:CGPointMake(ix - iw * 0.5, iy) controlPoint:CGPointMake(ix - iw * 0.22, iy + ih * 0.62)];
-            [icicles closePath];
-        }
-        icicleL.path = icicles.CGPath;
-        icicleL.fillColor = [UIColor colorWithRed:0.76 green:0.92 blue:1.0 alpha:0.42].CGColor;
-        icicleL.hidden = NO;
-    } else {
-        icicleL.path = NULL;
-        icicleL.hidden = YES;
-    }
-
-    CLDNewYearPalette pal = CLDNewYearCurrentPalette();
-    UIColor *frostCol = [CLDTheme colorFromHex:pal.frost];
-    snowGradL.frame = CGRectMake(0, 0, W, capH + 4.0);
-    snowGradL.colors = @[
-        (id)[UIColor colorWithWhite:1.0 alpha:0.97].CGColor,
-        (id)[frostCol colorWithAlphaComponent:0.91].CGColor,
-        (id)[UIColor colorWithRed:0.80 green:0.91 blue:0.99 alpha:0.86].CGColor,
-    ];
-    snowGradL.locations = @[@0.0, @0.62, @1.0];
-    snowMaskL.path = drift.CGPath;
-
-    // Crisp 4-point diamond frost glints glistening across the snowdrift
-    UIBezierPath *glints = [UIBezierPath bezierPath];
-    for (int k = 0; k < 5; k++) {
-        CGFloat gx = W * (0.12 + k * 0.19);
-        CGFloat gy = capH * ((k % 2 == 0) ? 0.30 : 0.44);
-        CGFloat gr = (k % 2 == 0) ? 1.65 : 1.15;
-        [glints moveToPoint:CGPointMake(gx, gy - gr)];
-        [glints addLineToPoint:CGPointMake(gx + gr * 0.52, gy)];
-        [glints addLineToPoint:CGPointMake(gx, gy + gr)];
-        [glints addLineToPoint:CGPointMake(gx - gr * 0.52, gy)];
-        [glints closePath];
-    }
-    glintL.path = glints.CGPath;
-    glintL.fillColor = [UIColor colorWithWhite:1.0 alpha:0.95].CGColor;
+    host.frame = CGRectMake(0, 0, capImg.size.width, capImg.size.height);
+    host.contents = (__bridge id)capImg.CGImage;
+    host.contentsScale = capImg.scale;
     [CATransaction commit];
 }
 
-static UIImage *CLDNewYearGlowImage(CGFloat size, UIColor *color) {
-    static NSCache<NSString *, UIImage *> *cache;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 32; });
-    CGFloat r = 1, g = 0.84, b = 0.44, a = 1;
-    [color getRed:&r green:&g blue:&b alpha:&a];
-    NSString *key = [NSString stringWithFormat:@"gl_%.0f_%.2f_%.2f_%.2f", size, r, g, b];
-    UIImage *hit = [cache objectForKey:key];
-    if (hit) return hit;
+#pragma mark - Detailed 3-Layer GPU Fairy Garland (2 animations total, 0 offscreen shadows!)
 
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.opaque = NO;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGContextRef cg = ctx.CGContext;
-        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
-        CGFloat comps[] = {
-            r, g, b, 0.72,
-            r, g, b, 0.26,
-            r, g, b, 0.0
-        };
-        CGFloat locs[] = { 0.0, 0.42, 1.0 };
-        CGGradientRef grad = CGGradientCreateWithColorComponents(sp, comps, locs, 3);
-        CGPoint c = CGPointMake(size * 0.5, size * 0.5);
-        CGContextDrawRadialGradient(cg, grad, c, 0, c, size * 0.5, 0);
-        CGGradientRelease(grad);
-        CGColorSpaceRelease(sp);
-    }];
-    if (img) [cache setObject:img forKey:key];
-    return img;
+// Sample smooth continuous double-arch cubic Bezier catenary (zero middle V-kink!) + tangent angle
+static void CLDGarlandSample(CGFloat u, CGFloat W, CGFloat topY, CGFloat sagY, CGFloat midY, CGPoint *outPt, CGFloat *outAngle) {
+    CGPoint p0, p1, p2, p3;
+    CGFloat t;
+    if (u < 0.5) {
+        t = u * 2.0;
+        p0 = CGPointMake(-4, topY);
+        p1 = CGPointMake(W * 0.14, topY + sagY * 1.15);
+        p2 = CGPointMake(W * 0.36, midY + sagY * 0.35);
+        p3 = CGPointMake(W * 0.50, midY);
+    } else {
+        t = (u - 0.5) * 2.0;
+        p0 = CGPointMake(W * 0.50, midY);
+        p1 = CGPointMake(W * 0.64, midY + sagY * 0.35);
+        p2 = CGPointMake(W * 0.86, topY + sagY * 1.15);
+        p3 = CGPointMake(W + 4, topY);
+    }
+    CGFloat mt = 1.0 - t;
+    CGFloat x = mt*mt*mt*p0.x + 3*mt*mt*t*p1.x + 3*mt*t*t*p2.x + t*t*t*p3.x;
+    CGFloat y = mt*mt*mt*p0.y + 3*mt*mt*t*p1.y + 3*mt*t*t*p2.y + t*t*t*p3.y;
+    CGFloat dx = 3*mt*mt*(p1.x - p0.x) + 6*mt*t*(p2.x - p1.x) + 3*t*t*(p3.x - p2.x);
+    CGFloat dy = 3*mt*mt*(p1.y - p0.y) + 6*mt*t*(p2.y - p1.y) + 3*t*t*(p3.y - p2.y);
+    if (outPt) *outPt = CGPointMake(x, y);
+    if (outAngle) *outAngle = atan2(dy, dx);
 }
 
-#pragma mark - Glowing Swaying Festive Garland (100% GPU)
+static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInteger count, BOOL compact, NSInteger palIdx) {
+    static NSCache<NSString *, NSArray<UIImage *> *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 12; });
+    CGFloat rw = round(W), rh = round(H);
+    NSString *key = [NSString stringWithFormat:@"gb_%.0f_%.0f_%ld_%d_%ld", rw, rh, (long)count, compact, (long)palIdx];
+    NSArray<UIImage *> *hit = [cache objectForKey:key];
+    if (hit) return hit;
+
+    CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+    BOOL frostMode = (palIdx == 1);
+    uint32_t bulbHex[5];
+    if (frostMode) {
+        uint32_t c[5] = { 0x7DD3FC, 0xF8FAFC, 0x6EE7B7, 0x93C5FD, 0xBAE6FD };
+        memcpy(bulbHex, c, sizeof c);
+    } else if (palIdx == 2) {
+        uint32_t c[5] = { 0xFF4D6D, 0xFFD670, 0xFFF1E6, 0xFB7185, 0xF59E0B };
+        memcpy(bulbHex, c, sizeof c);
+    } else {
+        uint32_t c[5] = { 0xFF4B5C, 0xFFD670, 0x34D399, 0x60A5FA, 0xFF9F43 };
+        memcpy(bulbHex, c, sizeof c);
+    }
+
+    CGFloat topY = compact ? 2.5 : 3.0;
+    CGFloat sagY = compact ? MIN(rh * 0.42, 11.5) : MIN(rh * 0.44, 17.5);
+    CGFloat midY = compact ? (topY + sagY * 0.30) : (topY + sagY * 0.14);
+    CGFloat bw = compact ? 5.6 : 7.0;
+    CGFloat bh = compact ? 8.8 : 11.4;
+
+    UIGraphicsImageRendererFormat *fmt3 = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt3.opaque = NO;
+    fmt3.scale = UIScreen.mainScreen.scale;
+
+    // Image 0: Static high-detail wire + pine boughs + berries + brass sockets + teardrop glass bulbs + star charms
+    UIImage *baseImg = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(rw, rh) format:fmt3] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef cg = ctx.CGContext;
+        CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+
+        // Smooth continuous cubic-Bezier double-arch wire
+        UIBezierPath *wire = [UIBezierPath bezierPath];
+        [wire moveToPoint:CGPointMake(-4, topY)];
+        [wire addCurveToPoint:CGPointMake(rw * 0.50, midY)
+                controlPoint1:CGPointMake(rw * 0.14, topY + sagY * 1.15)
+                controlPoint2:CGPointMake(rw * 0.36, midY + sagY * 0.35)];
+        [wire addCurveToPoint:CGPointMake(rw + 4, topY)
+                controlPoint1:CGPointMake(rw * 0.64, midY + sagY * 0.35)
+                controlPoint2:CGPointMake(rw * 0.86, topY + sagY * 1.15)];
+
+        // Subtle dark cord shadow for crisp readability over bright videos
+        CGContextSaveGState(cg);
+        CGContextTranslateCTM(cg, 0, 1.2);
+        CGContextAddPath(cg, wire.CGPath);
+        CGContextSetStrokeColorWithColor(cg, [UIColor colorWithWhite:0 alpha:0.32].CGColor);
+        CGContextSetLineWidth(cg, compact ? 2.0 : 2.6);
+        CGContextStrokePath(cg);
+        CGContextRestoreGState(cg);
+
+        // Layered pine-needle sprigs & tiny festive berries tucked along the wire
+        NSInteger sprigs = compact ? 18 : 30;
+        UIColor *pine1 = frostMode ? [UIColor colorWithRed:0.54 green:0.82 blue:0.98 alpha:0.52] : [UIColor colorWithRed:0.11 green:0.36 blue:0.22 alpha:0.80];
+        UIColor *pine2 = frostMode ? [UIColor colorWithRed:0.80 green:0.94 blue:1.00 alpha:0.56] : [UIColor colorWithRed:0.19 green:0.52 blue:0.32 alpha:0.75];
+        UIColor *berryCol = [CLDTheme colorFromHex:(frostMode ? 0xBAE6FD : 0xE63946) alpha:0.88];
+        CGContextSetLineCap(cg, kCGLineCapRound);
+        for (NSInteger s = 0; s < sprigs; s++) {
+            CGFloat u = (s + 0.5) / (CGFloat)sprigs;
+            CGPoint pt; CGFloat ang;
+            CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
+            if (!compact && fabs(pt.x - rw * 0.5) < 56.0) continue;
+            CGFloat len = compact ? 3.8 : 5.2;
+            CGContextSetStrokeColorWithColor(cg, (s % 2 == 0 ? pine1 : pine2).CGColor);
+            CGContextSetLineWidth(cg, compact ? 0.95 : 1.2);
+            for (int side = -1; side <= 1; side += 2) {
+                CGFloat na = ang + side * 0.72 + M_PI_2 * 0.55;
+                CGContextMoveToPoint(cg, pt.x, pt.y);
+                CGContextAddLineToPoint(cg, pt.x + cos(na) * len, pt.y + sin(na) * len);
+                CGFloat na2 = ang + side * 1.05 + M_PI_2 * 0.35;
+                CGContextMoveToPoint(cg, pt.x, pt.y);
+                CGContextAddLineToPoint(cg, pt.x + cos(na2) * (len * 0.75), pt.y + sin(na2) * (len * 0.75));
+            }
+            CGContextStrokePath(cg);
+            if (!compact && s % 4 == 2) {
+                CGContextSetFillColorWithColor(cg, berryCol.CGColor);
+                CGContextFillEllipseInRect(cg, CGRectMake(pt.x - 1.3, pt.y + 1.8, 2.6, 2.6));
+            }
+        }
+
+        // Main cord + shimmering golden tinsel thread
+        CGContextAddPath(cg, wire.CGPath);
+        CGContextSetStrokeColorWithColor(cg, (frostMode ? [UIColor colorWithRed:0.58 green:0.82 blue:0.98 alpha:0.82]
+                                                        : [UIColor colorWithRed:0.12 green:0.30 blue:0.20 alpha:0.92]).CGColor);
+        CGContextSetLineWidth(cg, compact ? 1.4 : 1.8);
+        CGContextStrokePath(cg);
+
+        CGContextSaveGState(cg);
+        CGFloat dash[] = { 3.5, 4.5 };
+        CGContextSetLineDash(cg, 0, dash, 2);
+        CGContextAddPath(cg, wire.CGPath);
+        CGContextSetStrokeColorWithColor(cg, [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.58].CGColor);
+        CGContextSetLineWidth(cg, 0.8);
+        CGContextStrokePath(cg);
+        CGContextRestoreGState(cg);
+
+        // Detailed tilted teardrop glass bulbs + brass sockets + golden star charms
+        for (NSInteger i = 0; i < count; i++) {
+            CGFloat u = (i + 0.5) / (CGFloat)count;
+            CGPoint pt; CGFloat ang;
+            CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
+            if (!compact && fabs(pt.x - rw * 0.5) < 60.0) continue;
+
+            UIColor *col = [CLDTheme colorFromHex:bulbHex[i % 5]];
+            CGFloat cr = 1, cgC = 0.8, cb = 0.4, ca = 1;
+            [col getRed:&cr green:&cgC blue:&cb alpha:&ca];
+
+            // Gentle tilt following wire slope (capped for natural gravity hang)
+            CGFloat tilt = MAX(-0.34, MIN(0.34, ang * 0.55));
+            CGContextSaveGState(cg);
+            CGContextTranslateCTM(cg, pt.x, pt.y);
+            CGContextRotateCTM(cg, tilt);
+
+            // Tapered brass/gold socket cap with top collar ring
+            CGFloat sw = bw * 0.62, sh = compact ? 2.6 : 3.4;
+            UIBezierPath *sock = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(-sw * 0.5, -0.4, sw, sh) cornerRadius:1.0];
+            [[CLDTheme colorFromHex:0xC5A059] setFill];
+            [sock fill];
+            [[UIColor colorWithRed:1.0 green:0.94 blue:0.74 alpha:0.65] setStroke];
+            sock.lineWidth = 0.55;
+            [sock stroke];
+
+            // Sculpted teardrop fairy bulb shape
+            CGFloat by0 = sh - 0.5;
+            UIBezierPath *drop = [UIBezierPath bezierPath];
+            [drop moveToPoint:CGPointMake(-bw * 0.26, by0)];
+            [drop addCurveToPoint:CGPointMake(0, by0 + bh)
+                    controlPoint1:CGPointMake(-bw * 0.64, by0 + bh * 0.52)
+                    controlPoint2:CGPointMake(-bw * 0.34, by0 + bh * 0.98)];
+            [drop addCurveToPoint:CGPointMake(bw * 0.26, by0)
+                    controlPoint1:CGPointMake(bw * 0.34, by0 + bh * 0.98)
+                    controlPoint2:CGPointMake(bw * 0.64, by0 + bh * 0.52)];
+            [drop closePath];
+
+            CGContextSaveGState(cg);
+            [drop addClip];
+            // Luminous filament core → saturated glass → rich tinted rim
+            CGFloat bCols[] = {
+                MIN(1.0, cr + 0.48), MIN(1.0, cgC + 0.48), MIN(1.0, cb + 0.48), 0.98,
+                cr, cgC, cb, 0.96,
+                cr * 0.68, cgC * 0.68, cb * 0.68, 0.94
+            };
+            CGFloat bLocs[] = { 0.0, 0.52, 1.0 };
+            CGGradientRef bg = CGGradientCreateWithColorComponents(sp, bCols, bLocs, 3);
+            CGPoint core = CGPointMake(0, by0 + bh * 0.48);
+            CGContextDrawRadialGradient(cg, bg, core, 0, core, bh * 0.62, kCGGradientDrawsAfterEndLocation);
+            CGGradientRelease(bg);
+            CGContextRestoreGState(cg);
+
+            // Crisp curved specular glass highlight
+            UIBezierPath *spec = [UIBezierPath bezierPath];
+            [spec moveToPoint:CGPointMake(-bw * 0.20, by0 + bh * 0.24)];
+            [spec addQuadCurveToPoint:CGPointMake(-bw * 0.14, by0 + bh * 0.62)
+                         controlPoint:CGPointMake(-bw * 0.34, by0 + bh * 0.44)];
+            spec.lineWidth = MAX(0.85, bw * 0.16);
+            spec.lineCapStyle = kCGLineCapRound;
+            [[UIColor colorWithWhite:1.0 alpha:0.84] setStroke];
+            [spec stroke];
+            CGContextRestoreGState(cg);
+
+            // Delicate hanging golden star charm every 3rd bulb (full-screen mode)
+            if (!compact && (i % 3 == 1)) {
+                UIImage *charm = CLDNewYearStarImage(10.5, [CLDTheme colorFromHex:pal.accent]);
+                [charm drawInRect:CGRectMake(pt.x - 5.25, pt.y + bh + 4.5, 10.5, 10.5) blendMode:kCGBlendModeNormal alpha:0.88];
+            }
+        }
+        CGColorSpaceRelease(sp);
+    }];
+
+    // Images 1 & 2: Pre-rendered soft radial blooms + 4-point star flares for alternating even/odd bulbs (@2x)
+    UIGraphicsImageRendererFormat *fmt2 = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt2.opaque = NO;
+    fmt2.scale = MIN(2.0, UIScreen.mainScreen.scale);
+
+    UIImage *(^makeGlowPass)(NSInteger parity) = ^UIImage *(NSInteger parity) {
+        return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(rw, rh) format:fmt2] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef cg = ctx.CGContext;
+            CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+            for (NSInteger i = 0; i < count; i++) {
+                if ((i % 2) != parity) continue;
+                CGFloat u = (i + 0.5) / (CGFloat)count;
+                CGPoint pt; CGFloat ang;
+                CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
+                if (!compact && fabs(pt.x - rw * 0.5) < 60.0) continue;
+
+                UIColor *col = [CLDTheme colorFromHex:bulbHex[i % 5]];
+                CGFloat cr = 1, cgC = 0.8, cb = 0.4, ca = 1;
+                [col getRed:&cr green:&cgC blue:&cb alpha:&ca];
+
+                CGPoint bc = CGPointMake(pt.x, pt.y + (compact ? 6.2 : 8.2));
+                CGFloat rad = compact ? 13.0 : 18.5;
+                CGFloat comps[] = {
+                    MIN(1.0, cr + 0.35), MIN(1.0, cgC + 0.35), MIN(1.0, cb + 0.35), 0.72,
+                    cr, cgC, cb, 0.30,
+                    cr, cgC, cb, 0.0
+                };
+                CGFloat locs[] = { 0.0, 0.42, 1.0 };
+                CGGradientRef g = CGGradientCreateWithColorComponents(sp, comps, locs, 3);
+                CGContextDrawRadialGradient(cg, g, bc, 0, bc, rad, 0);
+                CGGradientRelease(g);
+
+                // Crisp tiny 4-point star flare right over the glowing filament
+                CGFloat fr = compact ? 3.8 : 5.2;
+                CGContextSetFillColorWithColor(cg, [UIColor colorWithWhite:1.0 alpha:0.86].CGColor);
+                CGContextBeginPath(cg);
+                CGContextMoveToPoint(cg, bc.x, bc.y - fr);
+                CGContextAddLineToPoint(cg, bc.x + fr * 0.18, bc.y - fr * 0.18);
+                CGContextAddLineToPoint(cg, bc.x + fr, bc.y);
+                CGContextAddLineToPoint(cg, bc.x + fr * 0.18, bc.y + fr * 0.18);
+                CGContextAddLineToPoint(cg, bc.x, bc.y + fr);
+                CGContextAddLineToPoint(cg, bc.x - fr * 0.18, bc.y + fr * 0.18);
+                CGContextAddLineToPoint(cg, bc.x - fr, bc.y);
+                CGContextAddLineToPoint(cg, bc.x - fr * 0.18, bc.y - fr * 0.18);
+                CGContextClosePath(cg);
+                CGContextFillPath(cg);
+            }
+            CGColorSpaceRelease(sp);
+        }];
+    };
+
+    NSArray<UIImage *> *pack = @[ baseImg, makeGlowPass(0), makeGlowPass(1) ];
+    [cache setObject:pack forKey:key];
+    return pack;
+}
 
 @interface CLDNewYearGarlandView : UIView
 @property (nonatomic, assign) NSInteger bulbCount;
@@ -794,6 +1061,9 @@ static UIImage *CLDNewYearGlowImage(CGFloat size, UIColor *color) {
 @implementation CLDNewYearGarlandView {
     CGSize _builtSize;
     NSInteger _builtPalette;
+    CALayer *_baseL;
+    CALayer *_glowEvenL;
+    CALayer *_glowOddL;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame bulbCount:(NSInteger)bulbCount compact:(BOOL)compact {
@@ -821,189 +1091,42 @@ static UIImage *CLDNewYearGlowImage(CGFloat size, UIColor *color) {
     _builtSize = self.bounds.size;
     _builtPalette = CLDNewYearPaletteIndex();
 
-    for (CALayer *s in [self.layer.sublayers copy]) [s removeFromSuperlayer];
-
-    CLDNewYearPalette pal = CLDNewYearCurrentPalette();
-    BOOL frostMode = (CLDNewYearPaletteIndex() == 1);
-
-    // Graceful double-catenary garland cord dipping softly left & right of center
-    CGFloat topY = _compact ? 2.0 : 3.0;
-    CGFloat sagY = _compact ? MIN(H * 0.44, 12.0) : MIN(H * 0.46, 18.0);
-    CGFloat midY = _compact ? (topY + sagY * 0.45) : (topY + sagY * 0.25);
-
-    UIBezierPath *wire = [UIBezierPath bezierPath];
-    [wire moveToPoint:CGPointMake(-4, topY)];
-    [wire addQuadCurveToPoint:CGPointMake(W * 0.5, midY) controlPoint:CGPointMake(W * 0.24, topY + sagY)];
-    [wire addQuadCurveToPoint:CGPointMake(W + 4, topY) controlPoint:CGPointMake(W * 0.76, topY + sagY)];
-
-    CAShapeLayer *cord = [CAShapeLayer layer];
-    cord.path = wire.CGPath;
-    cord.fillColor = UIColor.clearColor.CGColor;
-    cord.strokeColor = [UIColor colorWithRed:0.14 green:0.32 blue:0.22 alpha:0.88].CGColor;
-    if (frostMode) cord.strokeColor = [UIColor colorWithRed:0.55 green:0.78 blue:0.95 alpha:0.72].CGColor;
-    cord.lineWidth = _compact ? 1.3 : 1.7;
-    cord.lineCap = kCALineCapRound;
-    [self.layer addSublayer:cord];
-
-    // Subtle shimmering gold tinsel wire intertwined with the cord
-    CAShapeLayer *tinsel = [CAShapeLayer layer];
-    tinsel.path = wire.CGPath;
-    tinsel.fillColor = UIColor.clearColor.CGColor;
-    tinsel.strokeColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.46].CGColor;
-    tinsel.lineWidth = 0.75;
-    tinsel.lineDashPattern = @[@4, @5];
-    [self.layer addSublayer:tinsel];
-
-    // Delicate pine-needle sprigs tucked along the garland cord
-    UIBezierPath *needles = [UIBezierPath bezierPath];
-    NSInteger sprigCount = _compact ? 14 : 24;
-    for (NSInteger s = 0; s < sprigCount; s++) {
-        CGFloat u = (s + 0.5) / (CGFloat)sprigCount;
-        CGFloat sx = 0, sy = 0;
-        if (u < 0.5) {
-            CGFloat t = u * 2.0;
-            sx = (1 - t) * (1 - t) * (-4) + 2 * (1 - t) * t * (W * 0.24) + t * t * (W * 0.5);
-            sy = (1 - t) * (1 - t) * topY + 2 * (1 - t) * t * (topY + sagY) + t * t * midY;
-        } else {
-            CGFloat t = (u - 0.5) * 2.0;
-            sx = (1 - t) * (1 - t) * (W * 0.5) + 2 * (1 - t) * t * (W * 0.76) + t * t * (W + 4);
-            sy = (1 - t) * (1 - t) * midY + 2 * (1 - t) * t * (topY + sagY) + t * t * topY;
-        }
-        if (!_compact && fabs(sx - W * 0.5) < 58.0) continue;
-        CGFloat nLen = _compact ? 3.2 : 4.2;
-        [needles moveToPoint:CGPointMake(sx, sy)];
-        [needles addLineToPoint:CGPointMake(sx - nLen * 0.7, sy + nLen * 0.85)];
-        [needles moveToPoint:CGPointMake(sx, sy)];
-        [needles addLineToPoint:CGPointMake(sx + nLen * 0.7, sy + nLen * 0.85)];
-    }
-    CAShapeLayer *sprigL = [CAShapeLayer layer];
-    sprigL.path = needles.CGPath;
-    sprigL.fillColor = UIColor.clearColor.CGColor;
-    sprigL.strokeColor = frostMode
-        ? [UIColor colorWithRed:0.62 green:0.86 blue:0.99 alpha:0.45].CGColor
-        : [UIColor colorWithRed:0.16 green:0.48 blue:0.30 alpha:0.65].CGColor;
-    sprigL.lineWidth = _compact ? 0.9 : 1.15;
-    sprigL.lineCap = kCALineCapRound;
-    [self.layer addSublayer:sprigL];
-
-    // Festive bulb colors tuned to the active winter palette
-    uint32_t bulbHex[5];
-    if (frostMode) {
-        uint32_t c[5] = { 0x7DD3FC, 0xF8FAFC, 0x6EE7B7, 0x93C5FD, 0xE0F2FE };
-        memcpy(bulbHex, c, sizeof c);
-    } else if (CLDNewYearPaletteIndex() == 2) {
-        uint32_t c[5] = { 0xFF4D6D, 0xFFD670, 0xFFF1E6, 0xFB7185, 0xF59E0B };
-        memcpy(bulbHex, c, sizeof c);
-    } else {
-        uint32_t c[5] = { 0xFF4B5C, 0xFFD670, 0x34D399, 0x60A5FA, 0xFF9F43 };
-        memcpy(bulbHex, c, sizeof c);
+    if (!_glowEvenL) {
+        _glowEvenL = [CALayer layer];
+        _glowOddL  = [CALayer layer];
+        _baseL     = [CALayer layer];
+        [self.layer addSublayer:_glowEvenL];
+        [self.layer addSublayer:_glowOddL];
+        [self.layer addSublayer:_baseL];
     }
 
-    CGFloat bw = _compact ? 5.2 : 6.6;
-    CGFloat bh = _compact ? 8.2 : 10.6;
-    NSInteger count = _bulbCount;
+    NSArray<UIImage *> *pack = CLDNewYearGarlandBitmaps(W, H, _bulbCount, _compact, _builtPalette);
+    UIImage *baseImg = pack[0], *evenImg = pack[1], *oddImg = pack[2];
 
-    for (NSInteger i = 0; i < count; i++) {
-        CGFloat u = (i + 0.5) / (CGFloat)count;
-        // Sample exact point on the two-arch quadratic curve
-        CGFloat px = 0, py = 0;
-        if (u < 0.5) {
-            CGFloat t = u * 2.0;
-            px = (1 - t) * (1 - t) * (-4) + 2 * (1 - t) * t * (W * 0.24) + t * t * (W * 0.5);
-            py = (1 - t) * (1 - t) * topY + 2 * (1 - t) * t * (topY + sagY) + t * t * midY;
-        } else {
-            CGFloat t = (u - 0.5) * 2.0;
-            px = (1 - t) * (1 - t) * (W * 0.5) + 2 * (1 - t) * t * (W * 0.76) + t * t * (W + 4);
-            py = (1 - t) * (1 - t) * midY + 2 * (1 - t) * t * (topY + sagY) + t * t * topY;
-        }
-        // In full-screen mode skip bulbs directly under the Dynamic Island / notch center
-        if (!_compact && fabs(px - W * 0.5) < 62.0) continue;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGRect b = CGRectMake(0, 0, baseImg.size.width, baseImg.size.height);
+    _baseL.frame = b;     _baseL.contents = (__bridge id)baseImg.CGImage;     _baseL.contentsScale = baseImg.scale;
+    _glowEvenL.frame = b; _glowEvenL.contents = (__bridge id)evenImg.CGImage; _glowEvenL.contentsScale = evenImg.scale;
+    _glowOddL.frame = b;  _glowOddL.contents = (__bridge id)oddImg.CGImage;   _glowOddL.contentsScale = oddImg.scale;
+    [CATransaction commit];
 
-        UIColor *col = [CLDTheme colorFromHex:bulbHex[i % 5]];
-
-        // Metallic golden socket cap with tiny rim highlight
-        CALayer *socket = [CALayer layer];
-        socket.frame = CGRectMake(px - bw * 0.34, py - 0.5, bw * 0.68, _compact ? 2.4 : 3.2);
-        socket.cornerRadius = 1.0;
-        socket.backgroundColor = [CLDTheme colorFromHex:0xC8A96B].CGColor;
-        socket.borderWidth = 0.5;
-        socket.borderColor = [UIColor colorWithRed:1.0 green:0.93 blue:0.72 alpha:0.55].CGColor;
-        [self.layer addSublayer:socket];
-
-        // True soft radial-gradient glowing halo behind bulb (no hard circle edges!)
-        CALayer *halo = [CALayer layer];
-        CGFloat hs = bh * 3.0;
-        halo.frame = CGRectMake(px - hs * 0.5, py + bh * 0.55 - hs * 0.5, hs, hs);
-        UIImage *glowImg = CLDNewYearGlowImage(ceil(hs), col);
-        halo.contents = (__bridge id)glowImg.CGImage;
-        halo.opacity = 0.85;
-        [self.layer addSublayer:halo];
-
-        // Teardrop glass bulb
-        CALayer *bulb = [CALayer layer];
-        bulb.frame = CGRectMake(px - bw * 0.5, py + (_compact ? 1.6 : 2.3), bw, bh);
-        bulb.cornerRadius = bw * 0.5;
-        bulb.backgroundColor = col.CGColor;
-        bulb.shadowColor = col.CGColor;
-        bulb.shadowOpacity = 0.65;
-        bulb.shadowRadius = _compact ? 3.5 : 5.5;
-        bulb.shadowOffset = CGSizeZero;
-        bulb.shadowPath = [UIBezierPath bezierPathWithRoundedRect:bulb.bounds cornerRadius:bw * 0.5].CGPath;
-        [self.layer addSublayer:bulb];
-
-        // Crisp specular highlight inside glass bulb
-        CALayer *spec = [CALayer layer];
-        spec.frame = CGRectMake(bw * 0.22, bh * 0.18, bw * 0.26, bh * 0.34);
-        spec.cornerRadius = bw * 0.13;
-        spec.backgroundColor = [UIColor colorWithWhite:1 alpha:0.82].CGColor;
-        [bulb addSublayer:spec];
-
-        // Gentle asynchronous twinkle on GPU (capped to 24-30fps to save battery on 120Hz ProMotion)
-        CABasicAnimation *twinkle = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        twinkle.fromValue = @(0.28);
-        twinkle.toValue = @(0.88);
-        twinkle.duration = 1.25 + (i % 4) * 0.32;
-        twinkle.autoreverses = YES;
-        twinkle.repeatCount = HUGE_VALF;
-        twinkle.beginTime = CACurrentMediaTime() - (i * 0.43);
-        twinkle.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        twinkle.removedOnCompletion = NO;
-        if (@available(iOS 15.0, *)) twinkle.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
-        [halo addAnimation:twinkle forKey:@"ny.glow"];
-
-        CABasicAnimation *bulbPulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        bulbPulse.fromValue = @(0.74);
-        bulbPulse.toValue = @(1.0);
-        bulbPulse.duration = twinkle.duration;
-        bulbPulse.autoreverses = YES;
-        bulbPulse.repeatCount = HUGE_VALF;
-        bulbPulse.beginTime = twinkle.beginTime;
-        bulbPulse.timingFunction = twinkle.timingFunction;
-        bulbPulse.removedOnCompletion = NO;
-        if (@available(iOS 15.0, *)) bulbPulse.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
-        [bulb addAnimation:bulbPulse forKey:@"ny.bulb"];
-
-        // Delicate hanging golden star charm every 3rd position for extra festive depth
-        if (!_compact && (i % 3 == 1)) {
-            UIImage *charmImg = CLDNewYearStarImage(12, [CLDTheme colorFromHex:pal.accent]);
-            CALayer *charm = [CALayer layer];
-            charm.contents = (__bridge id)charmImg.CGImage;
-            charm.frame = CGRectMake(px - 5.5, py + bh + 4.5, 11, 11);
-            charm.opacity = 0.85;
-            [self.layer addSublayer:charm];
-
-            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            spin.fromValue = @(0.78);
-            spin.toValue = @(1.12);
-            spin.duration = 1.8 + (i % 3) * 0.35;
-            spin.autoreverses = YES;
-            spin.repeatCount = HUGE_VALF;
-            spin.beginTime = CACurrentMediaTime() - (i * 0.5);
-            spin.timingFunction = twinkle.timingFunction;
-            spin.removedOnCompletion = NO;
-            if (@available(iOS 15.0, *)) spin.preferredFrameRateRange = CAFrameRateRangeMake(15, 30, 24);
-            [charm addAnimation:spin forKey:@"ny.charm"];
-        }
+    // Just 2 GPU animations total (alternating warm twinkle, capped at 24fps for ProMotion battery life!)
+    [_glowEvenL removeAnimationForKey:@"ny.tw"];
+    [_glowOddL removeAnimationForKey:@"ny.tw"];
+    CFTimeInterval now = CACurrentMediaTime();
+    for (int p = 0; p < 2; p++) {
+        CABasicAnimation *tw = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        tw.fromValue = @(0.22);
+        tw.toValue = @(0.96);
+        tw.duration = 1.65;
+        tw.autoreverses = YES;
+        tw.repeatCount = HUGE_VALF;
+        tw.beginTime = now - (p == 1 ? 1.65 : 0.0);
+        tw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        tw.removedOnCompletion = NO;
+        if (@available(iOS 15.0, *)) tw.preferredFrameRateRange = CAFrameRateRangeMake(15, 24, 24);
+        [(p == 0 ? _glowEvenL : _glowOddL) addAnimation:tw forKey:@"ny.tw"];
     }
 }
 @end
