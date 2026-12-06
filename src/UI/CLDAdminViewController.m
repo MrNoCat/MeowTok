@@ -171,19 +171,22 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     }
     [CLDSheet showOptionsFrom:self title:(first ? CLDL(@"Основной цвет") : CLDL(@"Второй цвет"))
                       options:names swatches:swatches selected:-1 onPick:^(NSInteger i) {
-        if (!ws || i < 0 || i >= (NSInteger)ps.count) return;
+        CLDFrameEditorVC *ss = ws;
+        if (!ss || i < 0 || i >= (NSInteger)ps.count) return;
         NSString *h = ps[(NSUInteger)i][1];
         if (h.length) {
-            if (first) ws->_c1 = h; else ws->_c2 = h;
-            [ws refreshPreview];
+            if (first) ss->_c1 = h; else ss->_c2 = h;
+            [ss refreshPreview];
         } else {
-            [CLDSheet showTextFieldFrom:ws title:CLDL(@"Цвет в формате HEX") placeholder:@"#7DD3FC" text:(first ? ws->_c1 : ws->_c2) onDone:^(NSString *tx) {
+            [CLDSheet showTextFieldFrom:ss title:CLDL(@"Цвет в формате HEX") placeholder:@"#7DD3FC" text:(first ? ss->_c1 : ss->_c2) onDone:^(NSString *tx) {
+                CLDFrameEditorVC *s2 = ws;
+                if (!s2) return;
                 NSString *s = [[tx stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] uppercaseString];
                 if (![s hasPrefix:@"#"] && s.length == 6) s = [@"#" stringByAppendingString:s];
                 unsigned int v = 0;
                 if (s.length == 7 && [[NSScanner scannerWithString:[s substringFromIndex:1]] scanHexInt:&v]) {
-                    if (first) ws->_c1 = s; else ws->_c2 = s;
-                    [ws refreshPreview];
+                    if (first) s2->_c1 = s; else s2->_c2 = s;
+                    [s2 refreshPreview];
                 }
             }];
         }
@@ -203,15 +206,17 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     }
     if (ip.row == 0) {
         [CLDSheet showTextFieldFrom:self title:CLDL(@"Название рамки") placeholder:CLDL(@"до 32 символов") text:_title onDone:^(NSString *tx) {
+            CLDFrameEditorVC *ss = ws;
             NSString *t = [tx stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (t.length && ws) { ws->_title = t; [ws refreshPreview]; }
+            if (t.length && ss) { ss->_title = t; [ss refreshPreview]; }
         }];
     } else if (ip.row == 1) {
         NSArray *keys = @[@"rays", @"halo", @"ring", @"neon", @"sparks"];
         NSArray *opts = @[CLDL(@"Лучи"), CLDL(@"Сияние"), CLDL(@"Градиентное кольцо"), CLDL(@"Неон"), CLDL(@"Искры и звёзды")];
         NSInteger cur = (NSInteger)[keys indexOfObject:_style];
         [CLDSheet showOptionsFrom:self title:CLDL(@"Стиль рамки") options:opts swatches:nil selected:(cur == NSNotFound ? 0 : cur) onPick:^(NSInteger i) {
-            if (ws && i >= 0 && i < (NSInteger)keys.count) { ws->_style = keys[(NSUInteger)i]; [ws refreshPreview]; }
+            CLDFrameEditorVC *ss = ws;
+            if (ss && i >= 0 && i < (NSInteger)keys.count) { ss->_style = keys[(NSUInteger)i]; [ss refreshPreview]; }
         }];
     } else if (ip.row == 2) {
         [self pickColor:YES];
