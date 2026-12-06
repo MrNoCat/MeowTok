@@ -832,16 +832,13 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
 
     CLDNewYearPalette pal = CLDNewYearCurrentPalette();
     BOOL frostMode = (palIdx == 1);
-    uint32_t bulbHex[5];
+    NSArray<NSNumber *> *bulbHex;
     if (frostMode) {
-        uint32_t c[5] = { 0x7DD3FC, 0xF8FAFC, 0x6EE7B7, 0x93C5FD, 0xBAE6FD };
-        memcpy(bulbHex, c, sizeof c);
+        bulbHex = @[@0x7DD3FC, @0xF8FAFC, @0x6EE7B7, @0x93C5FD, @0xBAE6FD];
     } else if (palIdx == 2) {
-        uint32_t c[5] = { 0xFF4D6D, 0xFFD670, 0xFFF1E6, 0xFB7185, 0xF59E0B };
-        memcpy(bulbHex, c, sizeof c);
+        bulbHex = @[@0xFF4D6D, @0xFFD670, @0xFFF1E6, @0xFB7185, @0xF59E0B];
     } else {
-        uint32_t c[5] = { 0xFF4B5C, 0xFFD670, 0x34D399, 0x60A5FA, 0xFF9F43 };
-        memcpy(bulbHex, c, sizeof c);
+        bulbHex = @[@0xFF4B5C, @0xFFD670, @0x34D399, @0x60A5FA, @0xFF9F43];
     }
 
     CGFloat topY = compact ? 2.5 : 3.0;
@@ -930,7 +927,7 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
             CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
             if (!compact && fabs(pt.x - rw * 0.5) < 60.0) continue;
 
-            UIColor *col = [CLDTheme colorFromHex:bulbHex[i % 5]];
+            UIColor *col = [CLDTheme colorFromHex:bulbHex[(NSUInteger)(i % 5)].unsignedIntValue];
             CGFloat cr = 1, cgC = 0.8, cb = 0.4, ca = 1;
             [col getRed:&cr green:&cgC blue:&cb alpha:&ca];
 
@@ -1012,7 +1009,7 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
                 CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
                 if (!compact && fabs(pt.x - rw * 0.5) < 60.0) continue;
 
-                UIColor *col = [CLDTheme colorFromHex:bulbHex[i % 5]];
+                UIColor *col = [CLDTheme colorFromHex:bulbHex[(NSUInteger)(i % 5)].unsignedIntValue];
                 CGFloat cr = 1, cgC = 0.8, cb = 0.4, ca = 1;
                 [col getRed:&cr green:&cgC blue:&cb alpha:&ca];
 
