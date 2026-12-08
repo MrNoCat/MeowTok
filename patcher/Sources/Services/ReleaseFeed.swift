@@ -25,11 +25,11 @@ enum ReleaseSource {
             return u
         }
         if base.contains("api.github.com/") {
-            if let u = URL(string: "\(base)/releases?per_page=15") { return u }
+            if let u = URL(string: "\(base)/releases?per_page=50") { return u }
         } else if let u = URL(string: "\(base)/releases.json") {
             return u
         }
-        return URL(string: "\(defaultBase)/releases?per_page=15")!
+        return URL(string: "\(defaultBase)/releases?per_page=50")!
     }
 
     /// Trusted HTTPS manifest endpoint for on-device itms-services install; points iOS installd to LocalServer on 127.0.0.1.

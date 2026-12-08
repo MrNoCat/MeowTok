@@ -148,6 +148,8 @@ static CGRect CLDTextRect(UILabel *l) {
 //     tab really changes.
 static const void *kTopSelKey = &kTopSelKey;
 static const void *kTopGlassKey = &kTopGlassKey;   // 0.85: Liquid Glass plate (a view, under the row)
+static const void *kTopUnderKey = &kTopUnderKey;   // TikTok's native underline bar hidden while capsule pill is active
+static __weak UIView *gLastUnderline;
 static __weak UIView *gLabelHost;
 
 static CGFloat CLDLabelWhite(UILabel *l) {
@@ -161,13 +163,16 @@ static CGFloat CLDLabelWhite(UILabel *l) {
 
 // TikTok's underline under the chosen tab: a short, thin, opaque bar just below the titles.
 static UIView *CLDFindUnderline(UIView *root, CGRect titles, UIView *draw, int depth) {
-    if (!root || depth > 6 || root.hidden || root.alpha < 0.3) return nil;
+    if (!root || depth > 6 || root.hidden) return nil;
+    if (root.alpha < 0.3 && !objc_getAssociatedObject(root, kTopUnderKey)) return nil;
     for (UIView *s in root.subviews) {
-        if (s.hidden || s.alpha < 0.3 || [s isKindOfClass:UILabel.class]) continue;
+        BOOL tagged = objc_getAssociatedObject(s, kTopUnderKey) != nil;
+        if (s.hidden || (!tagged && s.alpha < 0.3) || [s isKindOfClass:UILabel.class]) continue;
         CGRect f = [s convertRect:s.bounds toView:draw];
         BOOL thin = f.size.height >= 1 && f.size.height <= 4.5 && f.size.width >= 8 && f.size.width <= 70;
         BOOL below = CGRectGetMinY(f) >= CGRectGetMidY(titles) && CGRectGetMinY(f) <= CGRectGetMaxY(titles) + 16;
         if (thin && below) {
+            if (tagged) return s;
             CGColorRef bg = s.layer.backgroundColor ?: s.backgroundColor.CGColor;
             if (bg && CGColorGetAlpha(bg) > 0.4) return s;
             for (CALayer *sub in s.layer.sublayers) if (sub.backgroundColor && CGColorGetAlpha(sub.backgroundColor) > 0.4) return s;
@@ -239,6 +244,8 @@ static void CLDStyleTopTabs(UIView *host) {
     if (!CLDTopTabsOn()) {
         [capsule removeFromSuperlayer]; [pill removeFromSuperlayer];
         [(UIView *)objc_getAssociatedObject(draw, kTopGlassKey) removeFromSuperview];
+        UIView *prevU = gLastUnderline;
+        if (prevU) { prevU.layer.opacity = 1.0f; objc_setAssociatedObject(prevU, kTopUnderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); gLastUnderline = nil; }
         if (gCapsuleHost == draw) gCapsuleHost = nil;
         return;
     }
@@ -247,6 +254,11 @@ static void CLDStyleTopTabs(UIView *host) {
     NSUInteger selIdx = NSNotFound;
     UIView *under = CLDFindUnderline(row, all, draw, 0) ?: (row.superview ? CLDFindUnderline(row.superview, [draw convertRect:all toView:row.superview], draw, 0) : nil);
     if (under) {
+        UIView *prevU = gLastUnderline;
+        if (prevU && prevU != under) { prevU.layer.opacity = 1.0f; objc_setAssociatedObject(prevU, kTopUnderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        objc_setAssociatedObject(under, kTopUnderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (under.layer.opacity > 0.02f) under.layer.opacity = 0.01f;
+        gLastUnderline = under;
         CGFloat ux = CGRectGetMidX([under convertRect:under.bounds toView:draw]), bestD = CGFLOAT_MAX;
         for (NSUInteger i = 0; i < rects.count; i++) {
             CGFloat dd = fabs(CGRectGetMidX(rects[i].CGRectValue) - ux);

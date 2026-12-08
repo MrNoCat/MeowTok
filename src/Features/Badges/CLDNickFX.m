@@ -99,6 +99,8 @@ static void CLDSheenPass(UIView *label) {
     // A label that draws itself later (YYLabel) may give an empty picture at first: drawn again on the next two passes.
     if (![key isEqualToString:objc_getAssociatedObject(label, kSheenTextKey)] || tries < 2) {
         if (!CLDSheenMask(label, box)) {
+            box.mask = nil;
+            box.hidden = YES;
             objc_setAssociatedObject(label, kSheenTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);   // not a try: asked again
             [CATransaction commit];
             return;
@@ -106,7 +108,8 @@ static void CLDSheenPass(UIView *label) {
         objc_setAssociatedObject(label, kSheenTextKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
         objc_setAssociatedObject(label, kSheenTriesKey, @(tries + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (!box.mask) { [CATransaction commit]; return; }   // never a band without its letters
+    if (!box.mask) { box.hidden = YES; [CATransaction commit]; return; }   // never a band without its letters
+    box.hidden = NO;
     CAGradientLayer *band = (CAGradientLayer *)box.sublayers.firstObject;
     CGFloat W = MAX(box.bounds.size.width, 8), H = box.bounds.size.height;
     CGFloat period = MAX(40, W * 0.9);   // one colour cycle a little shorter than the nickname
@@ -143,6 +146,7 @@ void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
         box = [CALayer layer];
         box.name = @"cld.sheen";
         box.masksToBounds = YES;
+        box.hidden = YES;   // stay invisible until CLDSheenMask attaches a valid text glyph mask
         CAGradientLayer *band = [CAGradientLayer layer];
         band.startPoint = CGPointMake(0, 0.5);
         band.endPoint = CGPointMake(1, 0.5);

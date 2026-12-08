@@ -588,5 +588,22 @@ BOOL CLDModDisabled(void);
     }
     if (voidAll) %init(RecallCleanup);
     else CLDLog(@"deleted: no recall cleanup to stop in this TikTok");
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification
+                                                    object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        Class cellCls = NSClassFromString(@"AWEIMMessageBaseCellView");
+        if (!cellCls) return;
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:w];
+                for (NSUInteger i = 0; i < q.count && i < 400; i++) {
+                    UIView *v = q[i];
+                    if ([v isKindOfClass:cellCls]) { [v setNeedsLayout]; continue; }
+                    [q addObjectsFromArray:v.subviews];
+                }
+            }
+        }
+    }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDInstallViewGhost(); });
 }
