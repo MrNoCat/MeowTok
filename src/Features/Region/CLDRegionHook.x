@@ -1244,8 +1244,10 @@ static void CLDInstallNetworkHooks(void) {
     SEL s2 = NSSelectorFromString(@"pickCommonParams:commonParamLevel:");
 
     // Swizzle base first, then Chromium ONLY if Chromium defines its own distinct Method (avoids double-wrap).
-    for (Class cls in @[ base ?: NSNull.null, chrom ?: NSNull.null ]) {
-        if (cls == (id)NSNull.null) continue;
+    Class classes[2] = { base, chrom };
+    for (int idx = 0; idx < 2; idx++) {
+        Class cls = classes[idx];
+        if (!cls) continue;
         BOOL isSub = (cls == chrom && base != Nil);
         if (class_getInstanceMethod(cls, s1) && (!isSub || class_getInstanceMethod(cls, s1) != class_getInstanceMethod(base, s1)))
             CLDSwizzleKeyed(cls, s1, (IMP)cld_pick1);
