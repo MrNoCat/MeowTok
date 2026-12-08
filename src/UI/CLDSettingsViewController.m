@@ -683,7 +683,9 @@ static NSString *CLDHexOfColor(UIColor *c) {
         NSArray *grad = @[self.gradFirst, [@"#" stringByAppendingString:hex]];
         self.gradFirst = nil;
         __weak typeof(self) ws = self;
-        CLDSocialPublishMe(@{@"ownerGrad": grad}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        [CLDRegistry.shared setPickedGradient:@"owner"];
+        [CLDRegistry.shared setNickGradientOn:YES];
+        CLDSocialPublishMe(@{@"ownerGrad": grad, @"grad": @YES}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
         return;
     }
     if ([key isEqualToString:@"_badgeGrad"] && self.gradBadge) {   // 2.1.4: the custom badge's own gradient
@@ -3077,7 +3079,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             CLDRowView *gradToggle = [[CLDRowView alloc] initWithSymbol:@"wand.and.stars" title:CLDL(@"Градиент ника")
                                                                subtitle:CLDL(@"перелив цвета ника от бейджа") trailing:CLDTrailingToggle];
             gradToggle.on = gradOn;
-            gradToggle.onToggle = ^(BOOL on) { [CLDRegistry.shared setNickGradientOn:on]; [ws rebuild]; };
+            gradToggle.onToggle = ^(BOOL on) {
+                [CLDRegistry.shared setNickGradientOn:on];
+                CLDSocialPublishMe(@{@"grad": @(on)}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+                [ws rebuild];
+                [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
+            };
             [nickRows addObject:gradToggle];
             if (gradOn) {
                 [nickRows addObject:[self valueRow:@"paintbrush" title:CLDL(@"Стиль градиента") value:[self myGradientName] tap:^{ [ws pickMyGradient]; }]];
@@ -4358,33 +4365,51 @@ static NSString *CLDFold(NSString *s) {
 
 - (NSString *)myGradientName {
     if (!CLDRegistry.shared.nickGradientOn) return CLDL(@"выключен");
-    CLDUserStyle *st = [CLDRegistry.shared styleForUID:[CLDRegistry.shared currentUID]];
-    // 2.1.23: the badge picked last is the answer (matching colours lagged behind and two badges could share them)
+    NSString *me = [CLDRegistry.shared currentUID];
+    NSArray<CLDBadgeDef *> *defs = [CLDRegistry.shared badgeDefsForUID:me];
     NSString *pick = [CLDRegistry.shared pickedGradient];
-    for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]])
-        if (pick && [d.bid isEqualToString:pick] && st.hasNickColor && d.c1 == st.nickHex && d.c2 == st.nickHex2) return d.title;
-    for (CLDBadgeDef *d in [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]])
+    for (CLDBadgeDef *d in defs)
+        if (pick.length && [d.bid isEqualToString:pick]) return d.title;
+    CLDUserStyle *st = [CLDRegistry.shared styleForUID:me];
+    for (CLDBadgeDef *d in st.badges)
         if (st.hasNickColor && d.c1 == st.nickHex && d.c2 == st.nickHex2) return d.title;
-    return @"—";
+    return defs.firstObject.title ?: @"—";
 }
 
 - (void)pickMyGradient {
-    NSArray<CLDBadgeDef *> *defs = [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]];
+    NSString *me = [CLDRegistry.shared currentUID];
+    NSArray<CLDBadgeDef *> *defs = [CLDRegistry.shared badgeDefsForUID:me];
     if (!defs.count) return;
+    NSDictionary *meSocial = CLDSocialMe(me);
+    NSArray *og = [meSocial[@"ownerGrad"] isKindOfClass:NSArray.class] ? meSocial[@"ownerGrad"] : nil;
+    NSDictionary *ownCustom = [meSocial[@"custom"] isKindOfClass:NSDictionary.class] ? meSocial[@"custom"] : nil;
     NSMutableArray *options = [NSMutableArray array], *images = [NSMutableArray array];
     NSString *cur = [self myGradientName];
     NSInteger sel = -1;
     for (CLDBadgeDef *d in defs) {
         if ([d.title isEqualToString:cur]) sel = (NSInteger)options.count;
+        uint32_t c1 = d.c1, c2 = d.c2;
+        if ([d.bid isEqualToString:@"owner"] && !d.external && og.count == 2 &&
+            [og[0] isKindOfClass:NSString.class] && [og[1] isKindOfClass:NSString.class] && [og[0] length] == 7 && [og[1] length] == 7) {
+            c1 = (uint32_t)strtoul([og[0] UTF8String] + 1, NULL, 16);
+            c2 = (uint32_t)strtoul([og[1] UTF8String] + 1, NULL, 16);
+        } else if (d.custom && [ownCustom[d.bid] isKindOfClass:NSDictionary.class]) {
+            NSArray *cg = ownCustom[d.bid][@"grad"];
+            if ([cg isKindOfClass:NSArray.class] && cg.count == 2 &&
+                [cg[0] isKindOfClass:NSString.class] && [cg[1] isKindOfClass:NSString.class] && [cg[0] length] == 7 && [cg[1] length] == 7) {
+                c1 = (uint32_t)strtoul([cg[0] UTF8String] + 1, NULL, 16);
+                c2 = (uint32_t)strtoul([cg[1] UTF8String] + 1, NULL, 16);
+            }
+        }
         [options addObject:d.title];
-        [images addObject:CLDGradSwatch(d.c1, d.c2)];
+        [images addObject:CLDGradSwatch(c1, c2)];
     }
     __weak typeof(self) ws = self;
     [CLDSheet showOptionsFrom:self title:CLDL(@"Градиент ника") options:options images:images selected:sel onPick:^(NSInteger i) {
         [CLDRegistry.shared setPickedGradient:defs[i].bid];
         [CLDRegistry.shared setNickGradientOn:YES];
+        CLDSocialPublishMe(@{@"grad": @YES}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
         [ws rebuild];
-        // 2.1.23: the nicknames on screen and the open profile take the new gradient now, not on their next redraw
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     }];
 }
@@ -5569,7 +5594,9 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
             ws.gradFirst = nil;
             [ws whenNoSheet:^{ [ws pickColorForKey:@"_ownerGrad" title:CLDL(@"Первый цвет градиента")]; } tries:0];
         } else if (i == 1) {
-            CLDSocialPublishMe(@{@"ownerGrad": NSNull.null}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+            [CLDRegistry.shared setPickedGradient:@"owner"];
+            [CLDRegistry.shared setNickGradientOn:YES];
+            CLDSocialPublishMe(@{@"ownerGrad": NSNull.null, @"grad": @YES}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
         }
     }];
 }

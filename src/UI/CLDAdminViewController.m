@@ -17,31 +17,42 @@ static NSString * const kFrameFilter = @"_frame";
 extern UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size);
 
 static NSString *CLDFrameStyleName(NSString *style) {
-    if ([style isEqualToString:@"cat"])    return CLDL(@"Кошка (ушки и усы)");
-    if ([style isEqualToString:@"devil"])  return CLDL(@"Демон (рожки)");
-    if ([style isEqualToString:@"crown"])  return CLDL(@"Корона");
-    if ([style isEqualToString:@"angel"])  return CLDL(@"Крылья ангела");
-    if ([style isEqualToString:@"hearts"]) return CLDL(@"Сердечки");
-    if ([style isEqualToString:@"frost"])  return CLDL(@"Мороз и снежинки");
-    if ([style isEqualToString:@"fire"])   return CLDL(@"Пламя");
-    if ([style isEqualToString:@"halo"])   return CLDL(@"Сияние");
-    if ([style isEqualToString:@"ring"])   return CLDL(@"Градиентное кольцо");
-    if ([style isEqualToString:@"neon"])   return CLDL(@"Неон");
-    if ([style isEqualToString:@"sparks"]) return CLDL(@"Искры и звёзды");
+    if ([style isEqualToString:@"cat"])       return CLDL(@"Кошка (ушки и усы)");
+    if ([style isEqualToString:@"bunny"])     return CLDL(@"Зайка (ушки)");
+    if ([style isEqualToString:@"devil"])     return CLDL(@"Демон (рожки)");
+    if ([style isEqualToString:@"crown"])     return CLDL(@"Корона");
+    if ([style isEqualToString:@"angel"])     return CLDL(@"Крылья ангела");
+    if ([style isEqualToString:@"butterfly"]) return CLDL(@"Бабочки");
+    if ([style isEqualToString:@"sakura"])    return CLDL(@"Сакура");
+    if ([style isEqualToString:@"hearts"])    return CLDL(@"Сердечки");
+    if ([style isEqualToString:@"frost"])     return CLDL(@"Мороз и снежинки");
+    if ([style isEqualToString:@"fire"])      return CLDL(@"Пламя");
+    if ([style isEqualToString:@"cyber"])     return CLDL(@"Киберпанк");
+    if ([style isEqualToString:@"aurora"])    return CLDL(@"Северное сияние");
+    if ([style isEqualToString:@"dragon"])    return CLDL(@"Молнии и энергия");
+    if ([style isEqualToString:@"halo"])      return CLDL(@"Сияние");
+    if ([style isEqualToString:@"ring"])      return CLDL(@"Градиентное кольцо");
+    if ([style isEqualToString:@"neon"])      return CLDL(@"Неон");
+    if ([style isEqualToString:@"sparks"])    return CLDL(@"Искры и звёзды");
     return CLDL(@"Лучи");
 }
 
 static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     return @[
-        @[CLDL(@"Золото"), @"#FFD65A"],
-        @[CLDL(@"Лёд"), @"#7DD3FC"],
-        @[CLDL(@"Аметист"), @"#A78BFA"],
+        @[CLDL(@"Рубин"), @"#FF2E54"],
+        @[CLDL(@"Малиновый"), @"#F43F5E"],
         @[CLDL(@"Роза"), @"#FF7EB3"],
-        @[CLDL(@"Рубин"), @"#FF4D6D"],
-        @[CLDL(@"Изумруд"), @"#34D399"],
+        @[CLDL(@"Золото"), @"#FFD65A"],
         @[CLDL(@"Закат"), @"#FB923C"],
-        @[CLDL(@"Белый свет"), @"#FFF5E4"],
+        @[CLDL(@"Пламя"), @"#FF5E1A"],
+        @[CLDL(@"Изумруд"), @"#34D399"],
+        @[CLDL(@"Мята"), @"#2DD4BF"],
+        @[CLDL(@"Бирюза"), @"#06B6D4"],
+        @[CLDL(@"Лёд"), @"#7DD3FC"],
         @[CLDL(@"Синий неон"), @"#3B82F6"],
+        @[CLDL(@"Аметист"), @"#A78BFA"],
+        @[CLDL(@"Лаванда"), @"#C084FC"],
+        @[CLDL(@"Белый свет"), @"#FFF5E4"],
         @[CLDL(@"Свой HEX…"), @""],
     ];
 }
@@ -141,6 +152,7 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
         unsigned int v = 0;
         [[NSScanner scannerWithString:[hex stringByReplacingOccurrencesOfString:@"#" withString:@""]] scanHexInt:&v];
         UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 22, 22)];
+        dot.layer.name = @"cld.swatch";
         dot.backgroundColor = [CLDTheme colorFromHex:v];
         dot.layer.cornerRadius = 11;
         dot.layer.borderWidth = 1;
@@ -218,7 +230,7 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
             if (t.length && ss) { ss->_title = t; [ss refreshPreview]; }
         }];
     } else if (ip.row == 1) {
-        NSArray *keys = @[@"cat", @"devil", @"crown", @"angel", @"hearts", @"frost", @"fire", @"rays", @"halo", @"ring", @"neon", @"sparks"];
+        NSArray *keys = @[@"cat", @"bunny", @"devil", @"crown", @"angel", @"butterfly", @"sakura", @"hearts", @"frost", @"fire", @"cyber", @"aurora", @"dragon", @"rays", @"halo", @"ring", @"neon", @"sparks"];
         NSMutableArray *opts = [NSMutableArray array];
         for (NSString *k in keys) [opts addObject:CLDFrameStyleName(k)];
         NSInteger cur = (NSInteger)[keys indexOfObject:_style];
@@ -227,8 +239,9 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
             if (ss && i >= 0 && i < (NSInteger)keys.count) {
                 NSString *st = keys[(NSUInteger)i];
                 ss->_style = st;
-                // Directional frames (cat/devil/crown/angel) default to upright (non-spinning), radial ones spin!
-                BOOL upright = ([st isEqualToString:@"cat"] || [st isEqualToString:@"devil"] || [st isEqualToString:@"crown"] || [st isEqualToString:@"angel"]);
+                // Directional frames default to upright (non-spinning), radial ones spin smoothly!
+                BOOL upright = ([st isEqualToString:@"cat"] || [st isEqualToString:@"bunny"] || [st isEqualToString:@"devil"] ||
+                                [st isEqualToString:@"crown"] || [st isEqualToString:@"angel"] || [st isEqualToString:@"butterfly"]);
                 ss->_spin = !upright;
                 [ss refreshPreview];
             }

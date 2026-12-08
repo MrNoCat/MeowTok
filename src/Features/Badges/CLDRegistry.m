@@ -969,7 +969,15 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 }
 
 - (void)setPickedGradient:(NSString *)bid {
-    [_db setObject:@(NSDate.date.timeIntervalSince1970) forKey:kGradPickAt];
+    double now = NSDate.date.timeIntervalSince1970;
+    NSString *me = [self currentUID];
+    if (me.length) {
+        for (CLDBadgeDef *d in [self badgeDefsForUID:me]) {
+            double gt = d.grantedAt.timeIntervalSince1970;
+            if (gt + 1.0 > now) now = gt + 1.0;
+        }
+    }
+    [_db setObject:@(now) forKey:kGradPickAt];
     [CLDSettings.shared setObject:bid ?: @"" forKey:kGradPick];
 }
 
@@ -1060,9 +1068,16 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
         else {
             NSString *pick = [self pickedGradient];
             double pickAt = [_db doubleForKey:kGradPickAt];
-            for (CLDBadgeDef *d in all)
-                if ([d.bid isEqualToString:pick] && pickAt >= d.grantedAt.timeIntervalSince1970 &&
-                    pickAt >= newest.grantedAt.timeIntervalSince1970) grad = d;
+            for (CLDBadgeDef *d in all) {
+                if (!d.external && [d.bid isEqualToString:pick]) {
+                    // Explicit user pick always wins unless a DIFFERENT badge was granted strictly later (>30s after pick)
+                    double newestAt = newest.grantedAt.timeIntervalSince1970;
+                    if (pickAt <= 0 || newest == d || newestAt <= pickAt + 30.0) {
+                        grad = d;
+                    }
+                    break;
+                }
+            }
         }
     }
     if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
