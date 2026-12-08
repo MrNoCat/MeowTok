@@ -394,12 +394,12 @@ static NSString *CLDDeletedLabelText(void) {
 static UIColor *CLDDeletedTintColor(void) {
     NSInteger idx = [CLDSettings.shared integerForKey:@"deleted.color"];
     switch (idx) {
-        case 1: return [UIColor colorWithRed:1.00 green:0.62 blue:0.11 alpha:1]; // #FF9F1C
-        case 2: return [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1]; // #A78BFA
-        case 3: return [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1]; // #38BDF8
-        case 4: return [UIColor colorWithRed:0.58 green:0.64 blue:0.72 alpha:1]; // #94A3B8
-        case 5: return CLDTheme.shared.accentBright ?: [UIColor colorWithRed:1.00 green:0.30 blue:0.43 alpha:1];
-        default: return [UIColor colorWithRed:1.00 green:0.30 blue:0.43 alpha:1]; // #FF4D6D
+        case 1: return [CLDTheme colorFromHex:0xFF9F1C];
+        case 2: return [CLDTheme colorFromHex:0xA78BFA];
+        case 3: return [CLDTheme colorFromHex:0x38BDF8];
+        case 4: return [CLDTheme colorFromHex:0x94A3B8];
+        case 5: return CLDTheme.shared.accentBright ?: [CLDTheme colorFromHex:0xFF4D6D];
+        default: return [CLDTheme colorFromHex:0xFF4D6D];
     }
 }
 static UIView *CLDDeletedMainBubble(UIView *cell) {
@@ -456,6 +456,7 @@ static void CLDDimKept(UIView *cell) {
     if (bubble && style > 0 && bubble.bounds.size.width > 12 && bubble.bounds.size.height > 12) {
         if (!borderLayer) {
             borderLayer = [CAShapeLayer layer];
+            borderLayer.name = @"cld.deletedBorder";
             borderLayer.zPosition = 20;
             objc_setAssociatedObject(cell, kDelLayerKey, borderLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -495,15 +496,18 @@ static void CLDDimKept(UIView *cell) {
         if (!badge) {
             badge = [UIView new];
             badge.userInteractionEnabled = NO;
+            badge.layer.name = @"cld.deletedBadge";
             badge.layer.cornerRadius = 8.5;
             badge.layer.cornerCurve = kCACornerCurveContinuous;
             badge.layer.borderWidth = 0.8;
             UIImageSymbolConfiguration *icCfg = [UIImageSymbolConfiguration configurationWithPointSize:8.5 weight:UIImageSymbolWeightBold];
             UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"trash.slash.fill" withConfiguration:icCfg]];
             ic.tag = 101;
+            ic.layer.name = @"cld.deletedIcon";
             ic.contentMode = UIViewContentModeScaleAspectFit;
             UILabel *lbl = [UILabel new];
             lbl.tag = 102;
+            lbl.layer.name = @"cld.deletedLabel";
             lbl.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
             [badge addSubview:ic];
             [badge addSubview:lbl];
@@ -511,7 +515,7 @@ static void CLDDimKept(UIView *cell) {
             objc_setAssociatedObject(cell, kDelBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (badge.superview != cell) [cell addSubview:badge];
-        badge.backgroundColor = [[UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:0.90] colorWithAlphaComponent:0.90];
+        badge.backgroundColor = [CLDTheme colorFromHex:0x14171F alpha:0.90];
         badge.layer.borderColor = [tint colorWithAlphaComponent:0.65].CGColor;
         UIImageView *ic = (UIImageView *)[badge viewWithTag:101];
         UILabel *lbl = (UILabel *)[badge viewWithTag:102];

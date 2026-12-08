@@ -253,10 +253,11 @@ static UIView *CLDPlank(CGFloat angle) {
     }
     if (!self.borderLayer) {
         self.borderLayer = [CAShapeLayer layer];
+        self.borderLayer.name = @"cld.deletedBorder";
         self.borderLayer.zPosition = 20;
         [self.layer addSublayer:self.borderLayer];
     }
-    UIColor *tint = self.delTint ?: [UIColor colorWithRed:1.0 green:0.30 blue:0.43 alpha:1];
+    UIColor *tint = self.delTint ?: [CLDTheme colorFromHex:0xFF4D6D];
     CGRect br = CGRectInset(self.bounds, 0.75, 0.75);
     self.borderLayer.frame = self.bounds;
     self.borderLayer.path = [UIBezierPath bezierPathWithRoundedRect:br cornerRadius:self.layer.cornerRadius].CGPath;
@@ -1742,13 +1743,13 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     return @[CLDL(@"Красный"), CLDL(@"Оранжевый"), CLDL(@"Фиолетовый"), CLDL(@"Голубой"), CLDL(@"Серый"), CLDL(@"Акцент темы")];
 }
 - (NSArray<UIColor *> *)deletedColorSwatches {
-    UIColor *acc = CLDTheme.shared.accentBright ?: [UIColor colorWithRed:1.0 green:0.30 blue:0.43 alpha:1];
+    UIColor *acc = CLDTheme.shared.accentBright ?: [CLDTheme colorFromHex:0xFF4D6D];
     return @[
-        [UIColor colorWithRed:1.00 green:0.30 blue:0.43 alpha:1],
-        [UIColor colorWithRed:1.00 green:0.62 blue:0.11 alpha:1],
-        [UIColor colorWithRed:0.65 green:0.55 blue:0.98 alpha:1],
-        [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1],
-        [UIColor colorWithRed:0.58 green:0.64 blue:0.72 alpha:1],
+        [CLDTheme colorFromHex:0xFF4D6D],
+        [CLDTheme colorFromHex:0xFF9F1C],
+        [CLDTheme colorFromHex:0xA78BFA],
+        [CLDTheme colorFromHex:0x38BDF8],
+        [CLDTheme colorFromHex:0x94A3B8],
         acc,
     ];
 }
@@ -1811,7 +1812,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 
     UIView *box = [UIView new];
     box.clipsToBounds = YES;
-    box.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.10 alpha:0.94];
+    box.layer.name = @"cld.deletedPreviewBox";
+    box.backgroundColor = [CLDTheme colorFromHex:0x0F121A alpha:0.94];
     box.layer.cornerRadius = 16;
     box.layer.cornerCurve = kCACornerCurveContinuous;
     box.layer.borderWidth = 1.0;
@@ -1854,7 +1856,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     if (keepOn && showBadge) {
         pill = [UIView new];
         pill.translatesAutoresizingMaskIntoConstraints = NO;
-        pill.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:0.94];
+        pill.layer.name = @"cld.deletedBadge";
+        pill.backgroundColor = [CLDTheme colorFromHex:0x14171F alpha:0.94];
         pill.layer.cornerRadius = 8.5;
         pill.layer.cornerCurve = kCACornerCurveContinuous;
         pill.layer.borderWidth = 0.8;
@@ -1862,10 +1865,12 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         UIImageSymbolConfiguration *icCfg = [UIImageSymbolConfiguration configurationWithPointSize:8.5 weight:UIImageSymbolWeightBold];
         UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"trash.slash.fill" withConfiguration:icCfg]];
         ic.translatesAutoresizingMaskIntoConstraints = NO;
+        ic.layer.name = @"cld.deletedIcon";
         ic.tintColor = tint;
         ic.contentMode = UIViewContentModeScaleAspectFit;
         UILabel *pl = [UILabel new];
         pl.translatesAutoresizingMaskIntoConstraints = NO;
+        pl.layer.name = @"cld.deletedLabel";
         pl.text = badgeText;
         pl.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
         pl.textColor = tint;
