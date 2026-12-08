@@ -85,6 +85,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         _title.numberOfLines = 2;
         [_card addSubview:_title];
         _sample = [UIView new];
+        _sample.layer.name = @"cld.swatch";
         _sample.layer.cornerRadius = 14;
         _sample.layer.borderWidth = 1;
         _sample.layer.borderColor = [t.textMuted colorWithAlphaComponent:0.35].CGColor;
@@ -126,8 +127,9 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         for (int i = 0; i < 7; i++) {
             UIView *d = [UIView new];
             d.tag = i;
+            d.layer.name = @"cld.swatch";
             uint32_t c = kReady[i];
-            d.backgroundColor = [UIColor colorWithCGColor:CLDRGB(((c >> 16) & 0xFF) / 255.0, ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0)];
+            d.backgroundColor = [CLDTheme colorFromHex:c];
             d.layer.cornerCurve = kCACornerCurveContinuous;
             [d addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(ready:)]];
             [_card addSubview:d];

@@ -236,8 +236,9 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     return self;
 }
 - (instancetype)danger:(NSString *)symbol title:(NSString *)title detail:(NSString *)detail tap:(void (^)(void))tap {
-    UIColor *red = [UIColor colorWithRed:0xE5 / 255.0 green:0x48 / 255.0 blue:0x4D / 255.0 alpha:1];
+    UIColor *red = [CLDTheme colorFromHex:0xE5484D];
     CLDPanelRow *r = [self rowIn];
+    r.layer.name = @"cld.panelDanger";
     r.tap = tap;
     [self fillRow:r lead:[self glyph:symbol color:red] title:title detail:detail color:red];
     return self;
@@ -262,7 +263,8 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     UIView *box = [UIView new];
     f.translatesAutoresizingMaskIntoConstraints = NO;
     [box addSubview:f];
-    _error = [self label:nil size:12 color:[UIColor colorWithRed:0xE5 / 255.0 green:0x48 / 255.0 blue:0x4D / 255.0 alpha:1]];
+    _error = [self label:nil size:12 color:[CLDTheme colorFromHex:0xE5484D]];
+    _error.layer.name = @"cld.panelError";
     _error.translatesAutoresizingMaskIntoConstraints = NO;
     [box addSubview:_error];
     [NSLayoutConstraint activateConstraints:@[
@@ -404,5 +406,8 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
         if (after) after();
         self->_keep = nil;
     }];
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 @end

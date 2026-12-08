@@ -1792,7 +1792,10 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
         [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act) {
             NSString *val = [a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (val.length > 24) val = [val substringToIndex:24];
+            if (val.length > 24) {
+                NSRange safe = [val rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 24)];
+                val = [val substringWithRange:safe];
+            }
             [CLDSettings.shared setObject:(val ?: @"") forKey:@"deleted.labelText"];
             [ws rebuild];
         }]];
@@ -1997,9 +2000,12 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 
     UIView *sp1 = [UIView new], *sp2 = [UIView new], *sp3 = [UIView new], *sp4 = [UIView new];
     UIView *seg1 = [UIView new], *seg2 = [UIView new], *seg3 = [UIView new];
-    seg1.backgroundColor = [UIColor colorWithRed:0.0 green:0.84 blue:0.0 alpha:1.0];   // Green — sponsor
-    seg2.backgroundColor = [UIColor colorWithRed:0.0 green:0.90 blue:1.0 alpha:1.0];   // Cyan — VPN
-    seg3.backgroundColor = [UIColor colorWithRed:1.0 green:0.92 blue:0.0 alpha:1.0];   // Yellow — TG / selfpromo
+    seg1.layer.name = @"cld.sponsorSeg";
+    seg2.layer.name = @"cld.sponsorSeg";
+    seg3.layer.name = @"cld.sponsorSeg";
+    seg1.backgroundColor = [CLDTheme colorFromHex:0x00D600];   // Green — sponsor
+    seg2.backgroundColor = [CLDTheme colorFromHex:0x00E5FF];   // Cyan — VPN
+    seg3.backgroundColor = [CLDTheme colorFromHex:0xFFEB00];   // Yellow — TG / selfpromo
     for (UIView *s in @[seg1, seg2, seg3]) { s.layer.cornerRadius = 3.5; }
     for (UIView *v in @[sp1, seg1, sp2, seg2, sp3, seg3, sp4]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4406,7 +4412,8 @@ static NSString *CLDFold(NSString *s) {
     }
     __weak typeof(self) ws = self;
     [CLDSheet showOptionsFrom:self title:CLDL(@"Градиент ника") options:options images:images selected:sel onPick:^(NSInteger i) {
-        [CLDRegistry.shared setPickedGradient:defs[i].bid];
+        if (i < 0 || i >= (NSInteger)defs.count) return;
+        [CLDRegistry.shared setPickedGradient:defs[(NSUInteger)i].bid];
         [CLDRegistry.shared setNickGradientOn:YES];
         CLDSocialPublishMe(@{@"grad": @YES}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
         [ws rebuild];
@@ -4628,9 +4635,10 @@ void CLDShowStickerPicker(UIViewController *host, void (^done)(void));
                            items:names states:states
                        emptyText:CLDL(@"Открой ленту — вкладки появятся здесь.")
                         onToggle:^(NSInteger i, BOOL on) {
+        if (i < 0 || i >= (NSInteger)keys.count) return;
         id cur = [CLDSettings.shared objectForKey:@"hide.topTabs"];
         NSMutableSet *set = [NSMutableSet setWithArray:[cur isKindOfClass:NSArray.class] ? cur : @[]];
-        if (on) [set removeObject:keys[i]]; else [set addObject:keys[i]];
+        if (on) [set removeObject:keys[(NSUInteger)i]]; else [set addObject:keys[(NSUInteger)i]];
         [CLDSettings.shared setObject:set.allObjects forKey:@"hide.topTabs"];
         [ws rebuild];
     }];
@@ -5073,7 +5081,7 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     av.clipsToBounds = YES;
     UILabel *ini = [UILabel new];
     ini.translatesAutoresizingMaskIntoConstraints = NO;
-    ini.text = [[nick substringToIndex:1] uppercaseString];
+    ini.text = nick.length ? [[nick substringToIndex:[nick rangeOfComposedCharacterSequenceAtIndex:0].length] uppercaseString] : @"M";
     ini.font = [t displayFontOfSize:20 weight:UIFontWeightHeavy];
     ini.textColor = t.accentBright;
     [av addSubview:ini];
@@ -5276,6 +5284,7 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
         b.translatesAutoresizingMaskIntoConstraints = NO;
         b.tag = (NSInteger)i;
+        b.layer.name = @"cld.swatch";
         b.layer.cornerRadius = 15;
         b.layer.borderWidth = sel ? 2.4 : 1.0;
         b.layer.borderColor = (sel ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:0.22]).CGColor;
@@ -5347,7 +5356,8 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     // Header: Flame icon + live state + next run
     UIView *dot = [UIView new];
     dot.translatesAutoresizingMaskIntoConstraints = NO;
-    dot.backgroundColor = st.isEnabled ? [UIColor colorWithRed:0.20 green:0.83 blue:0.60 alpha:1.0] : t.textMuted;
+    dot.layer.name = @"cld.streakDot";
+    dot.backgroundColor = st.isEnabled ? [CLDTheme colorFromHex:0x34D399] : t.textMuted;
     dot.layer.cornerRadius = 5;
 
     UILabel *hdr = [UILabel new];
@@ -5402,7 +5412,7 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
         return box;
     };
     [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu", (unsigned long)needMe], CLDL(@"Ждут меня"), needMe > 0 ? UIColor.systemOrangeColor : t.textPrimary)];
-    [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu", (unsigned long)doneToday], CLDL(@"Продлено"), [UIColor colorWithRed:0.20 green:0.83 blue:0.60 alpha:1.0])];
+    [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu", (unsigned long)doneToday], CLDL(@"Продлено"), [CLDTheme colorFromHex:0x34D399])];
     [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu/%lu", (unsigned long)st.consentCount, (unsigned long)st.liveUIDs.count], CLDL(@"Выбрано"), t.accentBright)];
 
     // 1-tap "Проверить и продлить сейчас" button
