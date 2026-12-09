@@ -86,11 +86,19 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 // Granted to a uid (validated, migrated), catalog order then custom ones.
 - (NSArray<CLDBadgeDef *> *)badgeDefsForUID:(NSString *)uid;
 - (NSArray<NSString *> *)badgesForUID:(NSString *)uid;
-// 2.1.4 + 1.3.26: built-in & custom avatar frames (synced via badges.json "_frames" + entry "frame").
+// 2.1.4 + 1.3.26 + 1.3.46: built-in, admin-granted (multiple per user), and user-created personal avatar frames.
 - (NSString *)frameIDForUID:(NSString *)uid;
-- (NSDictionary *)frameInfoForUID:(NSString *)uid;   // {frame, title, style, c1, c2, spin, at?, by?}
+- (NSDictionary *)frameInfoForUID:(NSString *)uid;   // {frame, title, style, c1, c2, spin, at?, by?, own?}
+- (NSArray<NSString *> *)grantedFrameIDsForUID:(NSString *)uid;   // all admin-granted frame IDs (+ implicit rays for supporter)
+- (NSArray<NSDictionary *> *)availableFramesForUID:(NSString *)uid; // all frames user can equip (granted + personal "_own" if created)
 - (BOOL)anyFrames;
-- (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name;   // nil = take it away
+- (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name;   // nil = clear all; non-nil = grant & set primary
+- (BOOL)setFrame:(NSString *)frameID granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name; // grant/revoke individual frame
+- (BOOL)canCreateOwnFrameForUID:(NSString *)uid;     // admin-granted personal frame builder access (always YES for owner)
+- (BOOL)setCanCreateOwnFrame:(BOOL)on forUID:(NSString *)uid name:(NSString *)name;
+- (NSDictionary *)ownFrameForUID:(NSString *)uid;    // user's personal custom frame {id:"_own", title, style, c1, c2, spin, own:@YES}
+- (void)setLocalFramePick:(NSString *)fid;           // current user picks active frame (fid / "_own" / "_none")
+- (void)setLocalOwnFrame:(NSDictionary *)def;        // current user saves personal custom frame (nil = delete)
 - (NSArray<NSDictionary *> *)allFrames;              // built-in "rays" + custom frames
 - (NSDictionary *)frameDefForID:(NSString *)fid;     // {id, title, style, c1, c2, spin, builtin}
 - (NSString *)createCustomFrameTitled:(NSString *)title style:(NSString *)style c1:(NSString *)c1 c2:(NSString *)c2 spin:(BOOL)spin;

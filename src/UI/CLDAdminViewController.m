@@ -57,10 +57,13 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     ];
 }
 
-// Interactive custom frame builder (live preview + name + 5 styles + 2 colors + rotation).
+// Interactive custom frame builder (live preview + name + 18 styles + 2 colors + rotation).
 @interface CLDFrameEditorVC : UITableViewController
-@property (nonatomic, copy) NSString *editFID;   // nil = create new
+@property (nonatomic, copy) NSString *editFID;   // nil = create new (admin studio mode)
 @property (nonatomic, copy) void (^onSaved)(NSString *fid);
+@property (nonatomic) BOOL personalMode;         // YES = user editing their own personal frame from «Профиль»
+@property (nonatomic, copy) NSDictionary *initialDef;
+@property (nonatomic, copy) void (^onPersonalSaved)(NSDictionary *def);   // nil = deleted
 @end
 
 @implementation CLDFrameEditorVC {
@@ -77,13 +80,13 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     CLDTheme *t = CLDTheme.shared;
     self.tableView.backgroundColor = t.bg;
     self.tableView.separatorColor = t.hairline;
-    NSDictionary *ex = self.editFID ? [CLDRegistry.shared frameDefForID:self.editFID] : nil;
-    _title = ex[@"title"] ?: CLDL(@"Новая рамка");
-    _style = ex[@"style"] ?: @"rays";
+    NSDictionary *ex = self.personalMode ? self.initialDef : (self.editFID ? [CLDRegistry.shared frameDefForID:self.editFID] : nil);
+    _title = ex[@"title"] ?: (self.personalMode ? CLDL(@"Своя рамка") : CLDL(@"Новая рамка"));
+    _style = ex[@"style"] ?: @"cat";
     _c1 = ex[@"c1"] ?: @"#7DD3FC";
     _c2 = ex[@"c2"] ?: @"#A78BFA";
-    _spin = ex ? [ex[@"spin"] boolValue] : YES;
-    self.title = ex ? CLDL(@"Редактировать рамку") : CLDL(@"Создать рамку");
+    _spin = ex ? [ex[@"spin"] boolValue] : NO;
+    self.title = self.personalMode ? CLDL(@"Моя рамка") : (ex ? CLDL(@"Редактировать рамку") : CLDL(@"Создать рамку"));
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:CLDL(@"Сохранить")
                                                                               style:UIBarButtonItemStyleDone target:self action:@selector(saveFrame)];
     // Live preview header
@@ -118,7 +121,9 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     }
     [self.tableView reloadData];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return self.editFID ? 2 : 1; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv {
+    return (self.editFID || (self.personalMode && self.initialDef.count)) ? 2 : 1;
+}
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? 5 : 1; }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     CLDTheme *t = CLDTheme.shared;
@@ -214,11 +219,16 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
     __weak typeof(self) ws = self;
-    if (ip.section == 1 && self.editFID) {
-        [CLDSheet showConfirmFrom:self title:CLDL(@"Удалить эту рамку?") message:CLDL(@"Рамка также снимется у всех, кому она выдана.")
+    if (ip.section == 1 && (self.editFID || (self.personalMode && self.initialDef.count))) {
+        NSString *msg = self.personalMode ? CLDL(@"Своя рамка будет удалена с вашего профиля.") : CLDL(@"Рамка также снимется у всех, кому она выдана.");
+        [CLDSheet showConfirmFrom:self title:CLDL(@"Удалить эту рамку?") message:msg
                      confirmTitle:CLDL(@"Удалить") cancelTitle:CLDL(@"Отмена") onConfirm:^{
-            [CLDRegistry.shared deleteCustomFrame:ws.editFID];
-            if (ws.onSaved) ws.onSaved(nil);
+            if (ws.personalMode) {
+                if (ws.onPersonalSaved) ws.onPersonalSaved(nil);
+            } else {
+                [CLDRegistry.shared deleteCustomFrame:ws.editFID];
+                if (ws.onSaved) ws.onSaved(nil);
+            }
             [ws.navigationController popViewControllerAnimated:YES];
         }];
         return;
@@ -253,6 +263,21 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     }
 }
 - (void)saveFrame {
+    if (self.personalMode) {
+        NSString *cleanTitle = [_title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!cleanTitle.length) cleanTitle = CLDL(@"Своя рамка");
+        NSDictionary *def = @{
+            @"title": [cleanTitle substringToIndex:MIN(cleanTitle.length, (NSUInteger)32)],
+            @"style": _style.length ? _style : @"rays",
+            @"c1": _c1.length ? _c1 : @"#7DD3FC",
+            @"c2": _c2.length ? _c2 : @"#A78BFA",
+            @"spin": @(_spin),
+        };
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+        if (self.onPersonalSaved) self.onPersonalSaved(def);
+        [self.navigationController popViewControllerAnimated:YES];
+        return;
+    }
     NSString *fid = nil;
     if (self.editFID) {
         [CLDRegistry.shared updateCustomFrame:self.editFID title:_title style:_style c1:_c1 c2:_c2 spin:_spin];
@@ -265,6 +290,14 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     [self.navigationController popViewControllerAnimated:YES];
 }
 @end
+
+UIViewController *CLDMakePersonalFrameEditor(NSDictionary *existing, void (^onSaved)(NSDictionary *def)) {
+    CLDFrameEditorVC *ed = [CLDFrameEditorVC new];
+    ed.personalMode = YES;
+    ed.initialDef = existing;
+    ed.onPersonalSaved = onSaved;
+    return ed;
+}
 
 // Frames Studio list: manage all built-in + custom frames and grant them to users.
 @interface CLDFramesStudioVC : UITableViewController
@@ -503,7 +536,7 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         case 0: return 3;
         case 1: return (NSInteger)_grantable.count;
         case 2: return owner ? (NSInteger)_customs.count + 1 : (NSInteger)_customs.count;
-        case 3: return owner ? 2 : 1;
+        case 3: return owner ? 3 : 1;
         default: return owner ? 5 : 2;
     }
 }
@@ -580,23 +613,42 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     if (ip.section == 3) {
         UITableViewCell *c = [self cell:tv style:UITableViewCellStyleSubtitle];
         if (ip.row == 0) {
+            NSArray<NSString *> *granted = [CLDRegistry.shared grantedFrameIDsForUID:self.uid];
             NSDictionary *info = [CLDRegistry.shared frameInfoForUID:self.uid];
-            if (info) {
-                c.textLabel.text = info[@"title"] ?: info[@"frame"];
-                NSString *by = [info[@"by"] isKindOfClass:NSString.class] && [info[@"by"] length] ? info[@"by"] : nil;
-                c.detailTextLabel.text = by ? [NSString stringWithFormat:@"%@ · %@%@", CLDFrameStyleName(info[@"style"]), CLDL(@"выдал @"), by]
-                                            : CLDFrameStyleName(info[@"style"]);
+            if (granted.count || info) {
+                NSString *mainTitle = info[@"title"] ?: info[@"frame"] ?: CLDL(@"Рамка");
+                c.textLabel.text = granted.count > 1
+                    ? [NSString stringWithFormat:@"%@ (+%lu)", mainTitle, (unsigned long)(granted.count - 1)]
+                    : mainTitle;
+                NSMutableArray *names = [NSMutableArray array];
+                for (NSString *fid in granted) {
+                    NSDictionary *d = [CLDRegistry.shared frameDefForID:fid];
+                    if (d[@"title"]) [names addObject:d[@"title"]];
+                }
+                c.detailTextLabel.text = names.count
+                    ? [NSString stringWithFormat:CLDL(@"Выдано (%lu): %@"), (unsigned long)names.count, [names componentsJoinedByString:@", "]]
+                    : CLDFrameStyleName(info[@"style"]);
                 c.imageView.image = CLDCustomFramePreview(info[@"style"], info[@"c1"], info[@"c2"], 36);
             } else {
-                c.textLabel.text = CLDL(@"Нет рамки");
-                c.detailTextLabel.text = CLDRegistry.shared.canCreateCustom ? CLDL(@"Нажми, чтобы выдать рамку") : nil;
+                c.textLabel.text = CLDL(@"Нет рамок");
+                c.detailTextLabel.text = CLDRegistry.shared.canCreateCustom ? CLDL(@"Нажми, чтобы выдать одну или несколько рамок") : nil;
                 c.imageView.image = [UIImage systemImageNamed:@"circle.dashed"];
             }
             c.accessoryType = CLDRegistry.shared.canCreateCustom ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
-        } else {
+        } else if (ip.row == 1) {
             c.textLabel.text = CLDL(@"Создать новую рамку и выдать");
             c.textLabel.textColor = t.accentBright;
             c.imageView.image = [UIImage systemImageNamed:@"wand.and.stars"];
+        } else {
+            c.textLabel.text = CLDL(@"Доступ к своей рамке");
+            c.detailTextLabel.text = CLDL(@"сможет сам настроить рамку в «Профиль»");
+            c.imageView.image = [UIImage systemImageNamed:@"paintbrush.pointed.fill"];
+            UISwitch *sw = [UISwitch new];
+            sw.onTintColor = t.accentBright;
+            sw.on = [CLDRegistry.shared canCreateOwnFrameForUID:self.uid];
+            [sw addTarget:self action:@selector(customFrameAccessSwitched:) forControlEvents:UIControlEventValueChanged];
+            c.accessoryView = sw;
+            c.selectionStyle = UITableViewCellSelectionStyleNone;
         }
         return c;
     }
@@ -621,6 +673,15 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
     [CLDSheet showActionsFrom:self title:(ok ? CLDL(@"Готово") : CLDL(@"Не получилось")) subtitle:ok ? nil : msg actions:@[CLDL(@"Ок")]
                       symbols:@[ok ? @"checkmark" : @"xmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+    [self notify];
+}
+
+- (void)customFrameAccessSwitched:(UISwitch *)sw {
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    if (![CLDRegistry.shared setCanCreateOwnFrame:sw.on forUID:self.uid name:self.name]) {
+        sw.on = !sw.on;
+        return;
+    }
     [self notify];
 }
 
@@ -671,26 +732,35 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         if (!CLDRegistry.shared.canCreateCustom) return;
         if (ip.row == 0) {
             NSArray<NSDictionary *> *frames = CLDRegistry.shared.allFrames;
-            NSString *curFID = [CLDRegistry.shared frameIDForUID:self.uid];
-            NSMutableArray *opts = [NSMutableArray arrayWithObject:CLDL(@"Без рамки")];
-            NSInteger sel = curFID ? -1 : 0;
-            for (NSUInteger i = 0; i < frames.count; i++) {
-                NSDictionary *f = frames[i];
-                [opts addObject:[NSString stringWithFormat:@"%@ (%@)", f[@"title"] ?: f[@"id"], CLDFrameStyleName(f[@"style"])]];
-                if ([curFID isEqualToString:f[@"id"]]) sel = (NSInteger)i + 1;
+            NSSet<NSString *> *granted = [NSSet setWithArray:[CLDRegistry.shared grantedFrameIDsForUID:self.uid]];
+            NSMutableArray<NSString *> *items = [NSMutableArray array];
+            NSMutableArray<UIView *> *leads = [NSMutableArray array];
+            NSMutableArray<NSNumber *> *states = [NSMutableArray array];
+            for (NSDictionary *f in frames) {
+                NSString *fid = f[@"id"];
+                [items addObject:[NSString stringWithFormat:@"%@ (%@)", f[@"title"] ?: fid, CLDFrameStyleName(f[@"style"])]];
+                [states addObject:@([granted containsObject:fid])];
+                UIImageView *iv = [[UIImageView alloc] initWithImage:CLDCustomFramePreview(f[@"style"], f[@"c1"], f[@"c2"], 30)];
+                iv.contentMode = UIViewContentModeScaleAspectFit;
+                iv.translatesAutoresizingMaskIntoConstraints = NO;
+                [iv.widthAnchor constraintEqualToConstant:30].active = YES;
+                [iv.heightAnchor constraintEqualToConstant:30].active = YES;
+                [leads addObject:iv];
             }
-            [CLDSheet showOptionsFrom:self title:CLDL(@"Выдать рамку") options:opts swatches:nil selected:sel onPick:^(NSInteger i) {
-                if (!ws || i < 0) return;
-                NSString *fid = i == 0 ? nil : frames[(NSUInteger)(i - 1)][@"id"];
-                BOOL ok = [CLDRegistry.shared setFrame:fid forUID:ws.uid name:ws.name];
-                [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+            [CLDSheet showSwitchListFrom:self title:CLDL(@"Выдать рамки")
+                                subtitle:CLDL(@"можно выбрать несколько — пользователь сможет переключать их в «Профиль»")
+                                   items:items leads:leads states:states emptyText:CLDL(@"Нет доступных рамок")
+                                onToggle:^(NSInteger i, BOOL on) {
+                if (!ws || i < 0 || i >= (NSInteger)frames.count) return;
+                NSString *fid = frames[(NSUInteger)i][@"id"];
+                [CLDRegistry.shared setFrame:fid granted:on forUID:ws.uid name:ws.name];
                 [ws notify];
             }];
-        } else {
+        } else if (ip.row == 1) {
             CLDFrameEditorVC *ed = [CLDFrameEditorVC new];
             ed.onSaved = ^(NSString *fid) {
                 if (fid.length && ws) {
-                    [CLDRegistry.shared setFrame:fid forUID:ws.uid name:ws.name];
+                    [CLDRegistry.shared setFrame:fid granted:YES forUID:ws.uid name:ws.name];
                     [ws notify];
                 }
             };

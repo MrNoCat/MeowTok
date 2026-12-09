@@ -31,6 +31,8 @@ static NSString * const kHidden    = @"meow.badges.hidden";
 static NSString * const kGradPick  = @"meow.badges.gradPick";
 static NSString * const kGradPickAt = @"meow.badges.gradPickAt";
 static NSString * const kGradOn    = @"meow.badges.gradOn";
+static NSString * const kFramePick = @"meow.badges.framePick";
+static NSString * const kOwnFrame  = @"meow.badges.ownFrame";
 static NSString * const kNames     = @"meow.badges.displayNames";
 static NSString * const kLocalFormat = @"meow.badges.localFormat";
 static NSString * const kDeleted   = @"_deleted";            // local tombstone: the uid was removed here
@@ -406,14 +408,26 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     if (!m[fid]) return NO;
     [m removeObjectForKey:fid];
     [self storeLocalFrames:m];
-    // Strip deleted frame from any user who wore it
+    // Strip deleted frame from any user who wore it or had it in their granted frames list
     NSMutableDictionary *users = [self.mergedMap mutableCopy];
     BOOL changed = NO;
     for (NSString *uid in [users.allKeys copy]) {
         NSDictionary *u = CLDDict(users[uid]);
+        BOOL uChanged = NO;
+        NSMutableDictionary *mu = [u mutableCopy];
+        if ([u[@"frames"] isKindOfClass:NSArray.class] && [u[@"frames"] containsObject:fid]) {
+            NSMutableArray *arr = [u[@"frames"] mutableCopy];
+            [arr removeObject:fid];
+            if (arr.count) mu[@"frames"] = arr; else [mu removeObjectForKey:@"frames"];
+            uChanged = YES;
+        }
         if ([u[@"frame"] isKindOfClass:NSString.class] && [u[@"frame"] isEqualToString:fid]) {
-            NSMutableDictionary *mu = [u mutableCopy];
-            [mu removeObjectsForKeys:@[@"frame", @"frameAt", @"frameBy"]];
+            NSArray *left = [mu[@"frames"] isKindOfClass:NSArray.class] ? mu[@"frames"] : nil;
+            if (left.count) mu[@"frame"] = left.firstObject;
+            else [mu removeObjectsForKeys:@[@"frame", @"frameAt", @"frameBy"]];
+            uChanged = YES;
+        }
+        if (uChanged) {
             users[uid] = mu;
             changed = YES;
         }
@@ -422,18 +436,122 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     return YES;
 }
 
-- (NSString *)frameIDForUID:(NSString *)uid {
-    if (!uid.length) return nil;
+- (NSArray<NSString *> *)grantedFrameIDsForUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid.length) return @[];
+    NSDictionary *e = [self entryForUID:uid handle:[self isOwnerUID:uid] ? CLDOwnerUsername : nil];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSArray *arr = [e[@"frames"] isKindOfClass:NSArray.class] ? e[@"frames"] : nil;
+    for (id x in arr) {
+        if ([x isKindOfClass:NSString.class] && [(NSString *)x length] && [self frameDefForID:x] && ![out containsObject:x]) {
+            [out addObject:x];
+        }
+    }
+    NSString *single = [e[@"frame"] isKindOfClass:NSString.class] ? e[@"frame"] : nil;
+    if (single.length && [self frameDefForID:single] && ![out containsObject:single]) {
+        [out insertObject:single atIndex:0];
+    }
+    if ([[self badgesForUID:uid] containsObject:@"supporter"] && ![out containsObject:@"rays"]) {
+        [out addObject:@"rays"];
+    }
+    return out;
+}
+
+- (BOOL)canCreateOwnFrameForUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid.length) return NO;
+    if ([self isOwnerUID:uid]) return YES;
     NSDictionary *e = [self entryForUID:uid handle:nil];
-    NSString *f = [e[@"frame"] isKindOfClass:NSString.class] ? e[@"frame"] : nil;
-    if (f.length && [self frameDefForID:f]) return f;
-    return [[self badgesForUID:uid] containsObject:@"supporter"] ? @"rays" : nil;
+    return [e[@"canCustomFrame"] boolValue];
+}
+
+- (BOOL)setCanCreateOwnFrame:(BOOL)on forUID:(NSString *)uid name:(NSString *)name {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid || ![self canCreateCustom]) return NO;
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSMutableDictionary *e = [self editableEntry:uid in:m name:name nick:nil];
+    if (on) e[@"canCustomFrame"] = @YES;
+    else [e removeObjectForKey:@"canCustomFrame"];
+    m[uid] = e;
+    [self saveMap:m];
+    CLDLog(@"registry: uid %@ canCustomFrame=%d", uid, on);
+    return YES;
+}
+
+- (NSDictionary *)ownFrameForUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid.length || ![self canCreateOwnFrameForUID:uid]) return nil;
+    NSDictionary *me = CLDSocialMe(uid);
+    NSDictionary *raw = [me[@"ownFrame"] isKindOfClass:NSDictionary.class] ? me[@"ownFrame"] : nil;
+    if (!raw && [uid isEqualToString:[self currentUID]]) {
+        id loc = [_db objectForKey:kOwnFrame];
+        if ([loc isKindOfClass:NSDictionary.class]) raw = loc;
+    }
+    if (!raw.count) return nil;
+    NSString *title = [raw[@"title"] isKindOfClass:NSString.class] && [raw[@"title"] length] ? raw[@"title"] : CLDL(@"Своя рамка");
+    NSString *style = [raw[@"style"] isKindOfClass:NSString.class] && [raw[@"style"] length] ? raw[@"style"] : @"rays";
+    NSString *c1 = [raw[@"c1"] isKindOfClass:NSString.class] && [raw[@"c1"] length] ? raw[@"c1"] : @"#7DD3FC";
+    NSString *c2 = [raw[@"c2"] isKindOfClass:NSString.class] && [raw[@"c2"] length] ? raw[@"c2"] : @"#A78BFA";
+    return @{ @"id": @"_own", @"frame": @"_own", @"title": title, @"style": style, @"c1": c1, @"c2": c2,
+              @"spin": @([raw[@"spin"] boolValue]), @"builtin": @NO, @"own": @YES };
+}
+
+- (NSArray<NSDictionary *> *)availableFramesForUID:(NSString *)uid {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSDictionary *own = [self ownFrameForUID:uid];
+    if (own) [out addObject:own];
+    for (NSString *fid in [self grantedFrameIDsForUID:uid]) {
+        NSDictionary *def = [self frameDefForID:fid];
+        if (def) [out addObject:def];
+    }
+    return out;
+}
+
+- (void)setLocalFramePick:(NSString *)fid {
+    NSString *v = fid.length ? fid : @"_none";
+    [CLDSettings.shared setObject:v forKey:kFramePick];
+    [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:self];
+}
+
+- (void)setLocalOwnFrame:(NSDictionary *)def {
+    if (def.count) {
+        [CLDSettings.shared setObject:def forKey:kOwnFrame];
+        [CLDSettings.shared setObject:@"_own" forKey:kFramePick];
+    } else {
+        [_db removeObjectForKey:kOwnFrame];
+        if ([[_db objectForKey:kFramePick] isEqualToString:@"_own"]) {
+            [_db removeObjectForKey:kFramePick];
+        }
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:self];
+}
+
+- (NSString *)frameIDForUID:(NSString *)uid {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid.length) return nil;
+    NSArray<NSString *> *granted = [self grantedFrameIDsForUID:uid];
+    NSDictionary *own = [self ownFrameForUID:uid];
+    if (!granted.count && !own) return nil;
+    NSDictionary *me = CLDSocialMe(uid);
+    NSString *pick = [me[@"framePick"] isKindOfClass:NSString.class] ? me[@"framePick"] : nil;
+    if (!pick.length && [uid isEqualToString:[self currentUID]]) {
+        id loc = [_db objectForKey:kFramePick];
+        if ([loc isKindOfClass:NSString.class]) pick = loc;
+    }
+    if ([pick isEqualToString:@"_none"]) return nil;
+    if ([pick isEqualToString:@"_own"] && own) return @"_own";
+    if (pick.length && [granted containsObject:pick]) return pick;
+    if (granted.count) return granted.firstObject;
+    return own ? @"_own" : nil;
 }
 - (BOOL)anyFrames {
+    if ([_db objectForKey:kOwnFrame]) return YES;
     for (NSDictionary *m in @[self.sharedMap ?: @{}, self.localMap ?: @{}])
         for (id e in m.allValues) {
             if (![e isKindOfClass:NSDictionary.class]) continue;
             if ([e[@"frame"] isKindOfClass:NSString.class] && [e[@"frame"] length]) return YES;
+            if ([e[@"frames"] isKindOfClass:NSArray.class] && [e[@"frames"] count]) return YES;
+            if ([e[@"canCustomFrame"] boolValue]) return YES;
             id b = e[@"badges"];
             if ([b isKindOfClass:NSArray.class] && [b containsObject:@"supporter"]) return YES;
         }
@@ -443,6 +561,9 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     NSDictionary *e = [self entryForUID:uid handle:nil];
     NSString *fid = [self frameIDForUID:uid];
     if (!fid) return nil;
+    if ([fid isEqualToString:@"_own"]) {
+        return [self ownFrameForUID:uid];
+    }
     NSDictionary *def = [self frameDefForID:fid];
     NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:def ?: @{ @"id": fid }];
     o[@"frame"] = fid;
@@ -582,22 +703,51 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     return YES;
 }
 
-// 2.1.4: give / take the avatar frame (admins who may create custom badges — the owner and developers).
-- (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name {
+// 2.1.4 + 1.3.46: give / take avatar frames (multiple per user, synced via "frames" + legacy "frame").
+- (BOOL)setFrame:(NSString *)frameID granted:(BOOL)on forUID:(NSString *)uid name:(NSString *)name {
     uid = [CLDRegistry normalizeUID:uid];
-    if (!uid || ![self canCreateCustom]) { CLDLog(@"registry: frame change refused"); return NO; }
+    if (!uid || !frameID.length || ![self canCreateCustom]) { CLDLog(@"registry: frame grant refused"); return NO; }
     NSMutableDictionary *m = [self.mergedMap mutableCopy];
     NSMutableDictionary *e = [self editableEntry:uid in:m name:name nick:nil];
-    if (frameID.length) {
+    NSMutableArray<NSString *> *arr = [NSMutableArray array];
+    if ([e[@"frames"] isKindOfClass:NSArray.class]) {
+        for (id x in e[@"frames"]) if ([x isKindOfClass:NSString.class] && [(NSString *)x length] && ![arr containsObject:x]) [arr addObject:x];
+    }
+    if ([e[@"frame"] isKindOfClass:NSString.class] && [e[@"frame"] length] && ![arr containsObject:e[@"frame"]]) {
+        [arr insertObject:e[@"frame"] atIndex:0];
+    }
+    if (on) {
+        [arr removeObject:frameID];
+        [arr insertObject:frameID atIndex:0];
+        e[@"frames"] = arr;
         e[@"frame"] = frameID;
         e[@"frameAt"] = @((long long)NSDate.date.timeIntervalSince1970);
         e[@"frameBy"] = [self currentUsername] ?: @"";
     } else {
-        [e removeObjectsForKeys:@[@"frame", @"frameAt", @"frameBy"]];
+        [arr removeObject:frameID];
+        if (arr.count) {
+            e[@"frames"] = arr;
+            e[@"frame"] = arr.firstObject;
+        } else {
+            [e removeObjectsForKeys:@[@"frames", @"frame", @"frameAt", @"frameBy"]];
+        }
     }
     m[uid] = e;
     [self saveMap:m];
-    CLDLog(@"registry: uid %@ frame %@", uid, frameID ?: @"-");
+    CLDLog(@"registry: uid %@ frame %@=%d (total %lu)", uid, frameID, on, (unsigned long)arr.count);
+    return YES;
+}
+
+- (BOOL)setFrame:(NSString *)frameID forUID:(NSString *)uid name:(NSString *)name {
+    uid = [CLDRegistry normalizeUID:uid];
+    if (!uid || ![self canCreateCustom]) { CLDLog(@"registry: frame change refused"); return NO; }
+    if (frameID.length) return [self setFrame:frameID granted:YES forUID:uid name:name];
+    NSMutableDictionary *m = [self.mergedMap mutableCopy];
+    NSMutableDictionary *e = [self editableEntry:uid in:m name:name nick:nil];
+    [e removeObjectsForKeys:@[@"frames", @"frame", @"frameAt", @"frameBy"]];
+    m[uid] = e;
+    [self saveMap:m];
+    CLDLog(@"registry: uid %@ cleared all frames", uid);
     return YES;
 }
 

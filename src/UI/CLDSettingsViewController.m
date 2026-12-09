@@ -3220,15 +3220,16 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         }
 
         NSMutableArray *badgeRows = [NSMutableArray array];
-        if (myFrame) {
-            NSString *fTitle = myFrame[@"title"] ?: myFrame[@"frame"];
-            NSString *fBy = [myFrame[@"by"] isKindOfClass:NSString.class] && [myFrame[@"by"] length]
-                ? [NSString stringWithFormat:CLDL(@"выдал @%@ · видят все"), myFrame[@"by"]]
-                : CLDL(@"видна на аватарке всем пользователям");
-            [badgeRows addObject:[self valueRow:@"sparkles" title:CLDL(@"Рамка") value:fTitle tap:^{
-                [CLDSheet showActionsFrom:ws title:fTitle subtitle:fBy actions:@[CLDL(@"Понятно")]
-                                  symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-            }]];
+        NSArray<NSDictionary *> *availFrames = me ? [CLDRegistry.shared availableFramesForUID:me] : @[];
+        if (myFrame || availFrames.count) {
+            NSString *fTitle = myFrame ? (myFrame[@"title"] ?: myFrame[@"frame"]) : CLDL(@"выключена");
+            [badgeRows addObject:[self valueRow:@"sparkles" title:CLDL(@"Рамка") value:fTitle tap:^{ [ws pickMyFrame]; }]];
+        }
+        if (me && [CLDRegistry.shared canCreateOwnFrameForUID:me]) {
+            NSDictionary *own = [CLDRegistry.shared ownFrameForUID:me];
+            NSString *sub = own ? [NSString stringWithFormat:@"%@ · %@ → %@", own[@"title"] ?: CLDL(@"Своя рамка"), own[@"c1"] ?: @"", own[@"c2"] ?: @""]
+                                : CLDL(@"создай свою рамку — видят все");
+            [badgeRows addObject:[self linkRow:@"paintbrush.pointed.fill" title:CLDL(@"Моя рамка (конструктор)") subtitle:sub tap:^{ [ws openOwnFrameBuilder]; }]];
         }
         if (myDefs.count) {
             NSUInteger shown = 0;
@@ -3832,26 +3833,24 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                                 onChange:^(float v) { [CLDSettings.shared setObject:@(v) forKey:@"avatar.spinSpeed"]; [ws rebuild]; }];
             }],
         ]],
-        // 2.1.4 / 1.3.41: show any granted frame (built-in "rays" or any custom frame from Frames Studio).
+        // 2.1.4 / 1.3.41 / 1.3.46: switch between multiple granted frames + personal custom frame builder (if access granted).
         ({
-            NSDictionary *fi = [CLDRegistry.shared frameInfoForUID:[CLDRegistry.shared currentUID]];
+            NSString *meUID = [CLDRegistry.shared currentUID];
+            NSDictionary *fi = meUID ? [CLDRegistry.shared frameInfoForUID:meUID] : nil;
+            NSArray<NSDictionary *> *avail = meUID ? [CLDRegistry.shared availableFramesForUID:meUID] : @[];
             NSString *fTitle = [fi[@"title"] isKindOfClass:NSString.class] && [fi[@"title"] length] ? fi[@"title"] : fi[@"frame"];
-            [self valueRow:@"sparkles" title:CLDL(@"Рамка") value:(fTitle.length ? fTitle : CLDL(@"нет")) tap:^{
-                NSDictionary *cur = [CLDRegistry.shared frameInfoForUID:[CLDRegistry.shared currentUID]];
-                if (!cur) {
-                    [CLDSheet showActionsFrom:ws title:CLDL(@"У вас нет рамок") subtitle:CLDL(@"Рамки выдаются через бота @m3owmeres и админ-панель.")
-                                      actions:@[CLDL(@"Понятно")] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-                    return;
-                }
-                NSString *name = [cur[@"title"] isKindOfClass:NSString.class] && [cur[@"title"] length] ? cur[@"title"] : (cur[@"frame"] ?: CLDL(@"Рамка"));
-                NSString *by = [cur[@"by"] isKindOfClass:NSString.class] && [cur[@"by"] length]
-                    ? [NSString stringWithFormat:CLDL(@"Выдал @%@ · видна на аватарке всем пользователям MeowTok."), cur[@"by"]]
-                    : CLDL(@"Видна на аватарке всем пользователям MeowTok. Рамки выдаёт администрация.");
-                [CLDSheet showActionsFrom:ws title:CLDL(@"Ваши рамки") subtitle:by
-                                  actions:@[[name stringByAppendingString:@"  ✓"]] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-            }];
+            NSString *val = fTitle.length ? fTitle : (avail.count ? CLDL(@"выключена") : CLDL(@"нет"));
+            [self valueRow:@"sparkles" title:CLDL(@"Рамка") value:val tap:^{ [ws pickMyFrame]; }];
         }),
     ]];
+    if ([CLDRegistry.shared currentUID] && [CLDRegistry.shared canCreateOwnFrameForUID:[CLDRegistry.shared currentUID]]) {
+        NSDictionary *own = [CLDRegistry.shared ownFrameForUID:[CLDRegistry.shared currentUID]];
+        NSString *sub = own ? [NSString stringWithFormat:@"%@ · %@ → %@", own[@"title"] ?: CLDL(@"Своя рамка"), own[@"c1"] ?: @"", own[@"c2"] ?: @""]
+                            : CLDL(@"доступ открыт: выбери стиль, цвета и вращение");
+        [self addSection:CLDL(@"Профиль") rows:@[
+            [self linkRow:@"paintbrush.pointed.fill" title:CLDL(@"Моя рамка (конструктор)") subtitle:sub tap:^{ [ws openOwnFrameBuilder]; }],
+        ]];
+    }
 
     // Шрифт — выбор семейства/размера сам включает глобальный шрифт.
     [self addSection:CLDL(@"Оформление") rows:@[
@@ -5169,6 +5168,68 @@ extern NSInteger CLDBadgeFrameKind(NSString *bid);
 }
 
 extern UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size);
+extern UIViewController *CLDMakePersonalFrameEditor(NSDictionary *existing, void (^onSaved)(NSDictionary *def));
+
+- (void)pickMyFrame {
+    NSString *me = [CLDRegistry.shared currentUID];
+    NSArray<NSDictionary *> *avail = me ? [CLDRegistry.shared availableFramesForUID:me] : @[];
+    BOOL canBuild = me && [CLDRegistry.shared canCreateOwnFrameForUID:me];
+    if (!avail.count) {
+        if (canBuild) {
+            [self openOwnFrameBuilder];
+            return;
+        }
+        [CLDSheet showActionsFrom:self title:CLDL(@"У вас нет рамок") subtitle:CLDL(@"Рамки выдаются через бота @m3owmeres и админ-панель.")
+                          actions:@[CLDL(@"Понятно")] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+        return;
+    }
+    NSString *curFID = [CLDRegistry.shared frameIDForUID:me];
+    NSMutableArray<NSString *> *opts = [NSMutableArray arrayWithObject:CLDL(@"Без рамки")];
+    UIImage *offImg = [UIImage systemImageNamed:@"circle.dashed"] ?: [UIImage new];
+    NSMutableArray<UIImage *> *imgs = [NSMutableArray arrayWithObject:offImg];
+    NSInteger sel = curFID ? -1 : 0;
+    for (NSUInteger i = 0; i < avail.count; i++) {
+        NSDictionary *f = avail[i];
+        NSString *fid = f[@"id"] ?: f[@"frame"];
+        NSString *title = [f[@"title"] isKindOfClass:NSString.class] && [f[@"title"] length] ? f[@"title"] : fid;
+        if ([f[@"own"] boolValue]) title = [NSString stringWithFormat:@"✦ %@", title];
+        [opts addObject:title];
+        UIImage *prev = CLDCustomFramePreview(f[@"style"], f[@"c1"], f[@"c2"], 34);
+        [imgs addObject:prev ?: offImg];
+        if ([curFID isEqualToString:fid]) sel = (NSInteger)i + 1;
+    }
+    __weak typeof(self) ws = self;
+    [CLDSheet showOptionsFrom:self title:CLDL(@"Ваши рамки") options:opts images:imgs selected:sel onPick:^(NSInteger idx) {
+        if (!ws || idx < 0) return;
+        NSString *pick = idx == 0 ? @"_none" : (avail[(NSUInteger)(idx - 1)][@"id"] ?: avail[(NSUInteger)(idx - 1)][@"frame"]);
+        [CLDRegistry.shared setLocalFramePick:pick];
+        CLDSocialPublishMe(@{@"framePick": pick ?: @"_none"}, ^(BOOL ok, NSString *msg) {
+            if (!ok && ![msg isEqualToString:@"bad framePick"]) [ws socialDone:ok msg:msg];
+        });
+        [ws rebuild];
+    }];
+}
+
+- (void)openOwnFrameBuilder {
+    NSString *me = [CLDRegistry.shared currentUID];
+    if (!me || ![CLDRegistry.shared canCreateOwnFrameForUID:me]) return;
+    NSDictionary *cur = [CLDRegistry.shared ownFrameForUID:me];
+    __weak typeof(self) ws = self;
+    UIViewController *ed = CLDMakePersonalFrameEditor(cur, ^(NSDictionary *def) {
+        if (!ws) return;
+        [CLDRegistry.shared setLocalOwnFrame:def];
+        NSDictionary *payload = def.count
+            ? @{@"ownFrame": def, @"framePick": @"_own"}
+            : @{@"ownFrame": NSNull.null, @"framePick": NSNull.null};
+        CLDSocialPublishMe(payload, ^(BOOL ok, NSString *msg) {
+            if (!ok && ![msg isEqualToString:@"bad ownFrame"] && ![msg isEqualToString:@"no frame access"]) {
+                [ws socialDone:ok msg:msg];
+            }
+        });
+        [ws rebuild];
+    });
+    [self.navigationController pushViewController:ed animated:YES];
+}
 
 static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st, UIColor *fallback) {
     UILabel *lbl = [UILabel new];

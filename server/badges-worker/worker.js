@@ -179,6 +179,28 @@ async function putMe(request, env, uid) {
     if (!/^[a-z0-9._]{1,40}$/.test(n)) return json({ error: "bad name" }, 400);
     entry.name = n;
   }
+  // 1.3.46: user's chosen active frame ("_none", "_own", or a granted frame ID) + personal custom frame (when canCustomFrame is granted).
+  if ("framePick" in body) {
+    if (body.framePick === null || body.framePick === "") delete entry.framePick;
+    else if (typeof body.framePick === "string" && body.framePick.length <= 40 && !INVISIBLE.test(body.framePick)) entry.framePick = body.framePick.trim();
+    else return json({ error: "bad framePick" }, 400);
+  }
+  if ("ownFrame" in body) {
+    if (body.ownFrame === null) delete entry.ownFrame;
+    else if (body.ownFrame && typeof body.ownFrame === "object") {
+      const held = await readDoc(env, KEY);
+      const u = held[uid] || {};
+      const allowed = Boolean(u.canCustomFrame) || (Array.isArray(u.badges) && u.badges.includes("owner"));
+      if (!allowed) return json({ error: "no frame access" }, 403);
+      const f = body.ownFrame;
+      const title = String(f.title || "").trim().slice(0, 32) || "Своя рамка";
+      const style = String(f.style || "rays").trim().slice(0, 24);
+      const c1 = String(f.c1 || "#7DD3FC").toUpperCase();
+      const c2 = String(f.c2 || "#A78BFA").toUpperCase();
+      if (!/^#[0-9A-F]{6}$/.test(c1) || !/^#[0-9A-F]{6}$/.test(c2) || INVISIBLE.test(title)) return json({ error: "bad ownFrame" }, 400);
+      entry.ownFrame = { title, style, c1, c2, spin: Boolean(f.spin) };
+    } else return json({ error: "bad ownFrame" }, 400);
+  }
   // 2.1.42 (owner 27.11, through the patcher): which of the user's badges colours the nick (the mod's «badges.gradPick»), so
   // the patcher shows the gradient picked in the mod; null / "" clears it. Which badges a user holds is the mod's and the
   // patcher's business (the creator's own badge is not listed per uid), so it is taken as it comes.
