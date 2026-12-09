@@ -1637,7 +1637,36 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 - (CLDRowView *)avatarPreviewRow {
     CLDAvatarArt *a = [CLDAvatarArt art];
     a.picture = [self menuCat];
-    a.framed = [[CLDRegistry.shared frameIDForUID:[CLDRegistry.shared currentUID]] isEqualToString:@"rays"];
+    NSDictionary *fi = [CLDRegistry.shared frameInfoForUID:[CLDRegistry.shared currentUID]];
+    NSString *fid = fi[@"frame"];
+    BOOL isCustom = fid.length && ![fid isEqualToString:@"rays"];
+    a.framed = [fid isEqualToString:@"rays"];
+    if (isCustom) {
+        UIView *wrap = [UIView new];
+        a.translatesAutoresizingMaskIntoConstraints = NO;
+        UIImageView *fr = [[UIImageView alloc] initWithImage:CLDCustomFramePreview(fi[@"style"], fi[@"c1"], fi[@"c2"], 160)];
+        fr.translatesAutoresizingMaskIntoConstraints = NO;
+        fr.contentMode = UIViewContentModeScaleAspectFit;
+        [wrap addSubview:fr];
+        [wrap addSubview:a];
+        [NSLayoutConstraint activateConstraints:@[
+            [a.topAnchor constraintEqualToAnchor:wrap.topAnchor],
+            [a.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor],
+            [a.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor],
+            [a.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor],
+            [fr.centerXAnchor constraintEqualToAnchor:wrap.centerXAnchor],
+            [fr.centerYAnchor constraintEqualToAnchor:wrap.centerYAnchor],
+            [fr.widthAnchor constraintEqualToConstant:148],
+            [fr.heightAnchor constraintEqualToConstant:148],
+        ]];
+        if ([fi[@"spin"] boolValue]) {
+            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            spin.fromValue = @0; spin.toValue = @(M_PI * 2); spin.duration = 14; spin.repeatCount = HUGE_VALF;
+            if (@available(iOS 15.0, *)) spin.preferredFrameRateRange = CAFrameRateRangeMake(15, 24, 24);
+            [fr.layer addAnimation:spin forKey:@"cld.prevSpin"];
+        }
+        return [self previewRow:wrap height:150];
+    }
     return [self previewRow:a height:150];
 }
 // 2.1.30 (the reference's cat card): a cat as wide as the list, r28; a tap opens all the cats.
@@ -3682,19 +3711,25 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                                 onChange:^(float v) { [CLDSettings.shared setObject:@(v) forKey:@"avatar.spinSpeed"]; [ws rebuild]; }];
             }],
         ]],
-        // 2.1.4 (owner): old frames and the outline are gone; a frame is given through the bot / admin panel.
-        // 2.1.6 (owner: «когда выбираешь рамку… должна быть надпись «у вас нету рамок», а если есть — выбираешь нужную»).
-        [self valueRow:@"sparkles" title:CLDL(@"Рамка") value:[[CLDRegistry.shared frameIDForUID:[CLDRegistry.shared currentUID]] isEqualToString:@"rays"] ? CLDL(@"Ангельское свечение") : CLDL(@"нет")
-                   tap:^{
-            BOOL has = [[CLDRegistry.shared frameIDForUID:[CLDRegistry.shared currentUID]] isEqualToString:@"rays"];
-            if (!has) {
-                [CLDSheet showActionsFrom:ws title:CLDL(@"У вас нет рамок") subtitle:CLDL(@"Рамки выдаются через бота @m3owmeres и админ-панель.")
-                                  actions:@[CLDL(@"Понятно")] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-                return;
-            }
-            [CLDSheet showActionsFrom:ws title:CLDL(@"Ваши рамки") subtitle:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней. Рамки MeowTok выдаёт только администрация.")
-                              actions:@[[CLDL(@"Ангельское свечение") stringByAppendingString:@"  ✓"]] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-        }],
+        // 2.1.4 / 1.3.41: show any granted frame (built-in "rays" or any custom frame from Frames Studio).
+        ({
+            NSDictionary *fi = [CLDRegistry.shared frameInfoForUID:[CLDRegistry.shared currentUID]];
+            NSString *fTitle = [fi[@"title"] isKindOfClass:NSString.class] && [fi[@"title"] length] ? fi[@"title"] : fi[@"frame"];
+            [self valueRow:@"sparkles" title:CLDL(@"Рамка") value:(fTitle.length ? fTitle : CLDL(@"нет")) tap:^{
+                NSDictionary *cur = [CLDRegistry.shared frameInfoForUID:[CLDRegistry.shared currentUID]];
+                if (!cur) {
+                    [CLDSheet showActionsFrom:ws title:CLDL(@"У вас нет рамок") subtitle:CLDL(@"Рамки выдаются через бота @m3owmeres и админ-панель.")
+                                      actions:@[CLDL(@"Понятно")] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+                    return;
+                }
+                NSString *name = [cur[@"title"] isKindOfClass:NSString.class] && [cur[@"title"] length] ? cur[@"title"] : (cur[@"frame"] ?: CLDL(@"Рамка"));
+                NSString *by = [cur[@"by"] isKindOfClass:NSString.class] && [cur[@"by"] length]
+                    ? [NSString stringWithFormat:CLDL(@"Выдал @%@ · видна на аватарке всем пользователям MeowTok."), cur[@"by"]]
+                    : CLDL(@"Видна на аватарке всем пользователям MeowTok. Рамки выдаёт администрация.");
+                [CLDSheet showActionsFrom:ws title:CLDL(@"Ваши рамки") subtitle:by
+                                  actions:@[[name stringByAppendingString:@"  ✓"]] symbols:@[@"sparkles"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+            }];
+        }),
     ]];
 
     // Шрифт — выбор семейства/размера сам включает глобальный шрифт.
