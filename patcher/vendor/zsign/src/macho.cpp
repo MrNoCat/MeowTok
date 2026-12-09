@@ -1,4 +1,3 @@
-// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #include "common.h"
 #include "json.h"
 #include "mach-o.h"
@@ -15,7 +14,6 @@ ZMachO::ZMachO()
 
 ZMachO::~ZMachO()
 {
-	CloseFile();
 	FreeArchOes();
 }
 
@@ -33,9 +31,8 @@ bool ZMachO::InitV(const char* szPath, ...)
 
 bool ZMachO::Free()
 {
-	bool ret = CloseFile();
 	FreeArchOes();
-	return ret;
+	return CloseFile();
 }
 
 bool ZMachO::NewArchO(uint8_t* pBase, uint32_t uLength)

@@ -39,6 +39,8 @@ final class MeowL10n: ObservableObject {
         "Проверка релизов…": "Checking releases…",
         "Скачан": "Downloaded",
         "Скачать мод": "Download Mod",
+        "Что нового": "What's New",
+        "Версия мода": "Mod Version",
         "Исходный TikTok IPA": "Source TikTok IPA",
         "Выбрать TikTok .ipa": "Select TikTok .ipa",
         "Заменить": "Replace",
@@ -75,6 +77,7 @@ final class MeowL10n: ObservableObject {
         "Пароль от .p12": "Password for .p12",
         "Удалить сертификат": "Remove Certificate",
         "Язык интерфейса": "Interface Language",
+        "Акцентный цвет": "Accent Color",
         "Очистить кэш загрузок": "Clear Download Cache",
         "Кэш очищен": "Cache cleared",
         "Журнал сборки": "Build Log",
@@ -94,6 +97,12 @@ final class MeowL10n: ObservableObject {
         "Сжатие IPA": "IPA Compression",
         "Быстро (без сжатия)": "Fast (Store)",
         "Сбалансировано": "Balanced",
+        "Распаковка": "Extract",
+        "Патч": "Patch",
+        "Подпись": "Sign",
+        "Упаковка": "Pack",
+        "Собрано на устройстве": "Built on device",
+        "Кастомизация, бейджи, без рекламы и водяных знаков": "Customization, badges, ad-free & no watermarks",
     ]
 }
 

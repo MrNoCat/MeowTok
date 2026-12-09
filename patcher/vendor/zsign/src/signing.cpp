@@ -1,4 +1,3 @@
-// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #include "common.h"
 #include "json.h"
 #include "mach-o.h"
@@ -259,30 +258,6 @@ bool ZSign::SlotBuildRequirements(const string& strBundleID, const string& strSu
 	return true;
 }
 
-bool ZSign::ExtractEntitlements(uint8_t* pCSBase, string& strOut)
-{
-	strOut.clear();
-	CS_SuperBlob* psb = (CS_SuperBlob*)pCSBase;
-	if (NULL == psb || CSMAGIC_EMBEDDED_SIGNATURE != LE(psb->magic)) {
-		return false;
-	}
-	CS_BlobIndex* pbi = (CS_BlobIndex*)(pCSBase + sizeof(CS_SuperBlob));
-	for (uint32_t i = 0; i < LE(psb->count); i++, pbi++) {
-		if (CSSLOT_ENTITLEMENTS != LE(pbi->type)) {
-			continue;
-		}
-		uint8_t* pSlotBase = pCSBase + LE(pbi->offset);
-		// Slot layout: magic (4) + length (4) + the XML plist. length covers the whole slot.
-		uint32_t uSlotLength = LE(*(((uint32_t*)pSlotBase) + 1));
-		if (uSlotLength < 8) {
-			return false;
-		}
-		strOut.append((const char*)pSlotBase + 8, uSlotLength - 8);
-		return !strOut.empty();
-	}
-	return false;
-}
-
 bool ZSign::SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi)
 {
 	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_ENTITLEMENTS", pSlotBase, pbi);
@@ -522,11 +497,7 @@ bool ZSign::SlotBuildCodeDirectory(bool bAlternate,
 	strEmptySHA.append(cdHeader.hashSize, 0);
 	vector<string> arrSpecialSlots;
 
-	// SkyTok 1.2.0: slot 7 (DER entitlements) must be hashed whenever the superblob carries that blob — also in a
-	// library. Since 1.0.13 the ad-hoc path gives a dylib/framework its own entitlements (plist + DER), but only
-	// executables got slot 7 here: the DER blob was left unhashed (nSpecialSlots 5) and iOS 15+ rejects such a
-	// signature — dyld: «Library not loaded: @rpath/MusicallyCore… code signature invalid (errno=1)» on Dopamine.
-	if (isExecuteArch || !strDerEntitlementsSlotSHA.empty()) {
+	if (isExecuteArch) {
 		arrSpecialSlots.push_back(strDerEntitlementsSlotSHA.empty() ? strEmptySHA : strDerEntitlementsSlotSHA);
 		arrSpecialSlots.push_back(strEmptySHA);
 	}

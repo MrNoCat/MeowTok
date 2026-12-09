@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct MeowPatcherApp: App {
     @ObservedObject private var l10n = MeowL10n.shared
+    @ObservedObject private var theme = MeowThemeStore.shared
     @State private var selectedTab = 0
 
     var body: some Scene {

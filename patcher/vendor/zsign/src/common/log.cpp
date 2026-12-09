@@ -1,17 +1,10 @@
-// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #include "log.h"
 
 
 int ZLog::g_nLogLevel = ZLog::E_INFO;
-// Claudetok Patcher: when set, output goes to the host app instead of stdout.
-void (*g_zsign_log_hook)(int nColor, const char* szLog) = NULL;
 
 void ZLog::_Print(const char* szLog, int nColor)
 {
-	if (NULL != g_zsign_log_hook) {
-		g_zsign_log_hook(nColor, szLog);
-		return;
-	}
 	if (g_nLogLevel <= E_NONE) {
 		return;
 	}

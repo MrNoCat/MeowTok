@@ -1,4 +1,3 @@
-// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #include "common.h"
 #include "json.h"
 #include "archo.h"
@@ -104,9 +103,6 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 			m_uCodeLength = BO(pcslc->dataoff);
 			m_pSignBase = m_pBase + m_uCodeLength;
 			m_uSignLength = ZSign::GetCodeSignatureLength(m_pSignBase);
-			// SkyTok: keep this binary's current entitlements so the TrollStore ad-hoc re-sign can
-			// preserve them (the owner's ldid -e / -S<ents> script), not blank them out.
-			ZSign::ExtractEntitlements(m_pSignBase, m_strExistEntitlements);
 		}
 		break;
 		}
@@ -342,37 +338,9 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 	string strDerEntitlementsSlot;
 
 	string strEmptyEntitlements = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict/>\n</plist>\n";
-	// SkyTok (TrollStore 2.0.9 regression): its installer aborts the whole app when a nested Mach-O
-	// (a framework/dylib binary — the injected mod, the ElleKit/CydiaSubstrate shim) has an EMPTY
-	// entitlements blob. In AD-HOC signing (the «Собрать IPA без подписи» / TrollStore export, p12Path
-	// is empty) nested binaries get a minimal NON-EMPTY entitlements instead of <dict/>. The app
-	// executable still carries its real entitlements; real (p12) signing is untouched. Matches the
-	// desktop fix in build/repack.sh --trollstore. (Fixed in TrollStore 2.0.10; this helps 2.0.9 too.)
-	string strMinEntitlements = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>get-task-allow</key>\n\t<true/>\n</dict>\n</plist>\n";
-	// SkyTok (TrollStore export): in ad-hoc mode keep each binary's OWN entitlements (the owner's
-	// ldid -e / -S<ents> re-sign), so the TikTok executable keeps its keychain groups / associated-
-	// domains (login + links) and every binary carries a non-empty, matching plist + DER blob — no
-	// empty blob for TrollStore 2.0.9 to abort on (175). Real (p12/provisioning) signing is unchanged.
-	// Patcher 1.2.0 (owner's crash log, Dopamine iOS 15: «Library not loaded: @rpath/MusicallyCore… code
-	// signature invalid (errno=1)»): a nested binary that never had entitlements now gets NO entitlements
-	// blob — exactly what the owner's working fakesign script (ldid -e → ldid -S) produces. Before, every such
-	// framework got a get-task-allow=true blob and CS_EXECSEG_ALLOW_UNSIGNED, which ldid never writes into
-	// a library; MusicallyCore is just the first framework dyld loads. strMinEntitlements is kept unused
-	// for reference (TrollStore 2.0.9 is fixed upstream since 2.0.10).
-	(void)strMinEntitlements;
-	string strEnt, strDerEnt;
-	if (pSignAsset->m_bAdhoc) {
-		if (!m_strExistEntitlements.empty()) {
-			strEnt = m_strExistEntitlements;
-		}
-		strDerEnt = strEnt;
-	} else {
-		strEnt = IsExecute() ? pSignAsset->m_strEntitleData : strEmptyEntitlements;
-		strDerEnt = IsExecute() ? pSignAsset->m_strEntitleData : "";
-	}
 	ZSign::SlotBuildRequirements(strBundleId, pSignAsset->m_strSubjectCN, strRequirementsSlot);
-	ZSign::SlotBuildEntitlements(strEnt, strEntitlementsSlot);
-	ZSign::SlotBuildDerEntitlements(strDerEnt, strDerEntitlementsSlot);
+	ZSign::SlotBuildEntitlements(IsExecute() ? pSignAsset->m_strEntitleData : strEmptyEntitlements, strEntitlementsSlot);
+	ZSign::SlotBuildDerEntitlements(IsExecute() ? pSignAsset->m_strEntitleData : "", strDerEntitlementsSlot);
 
 	string strRequirementsSlotSHA1;
 	string strRequirementsSlotSHA256;
@@ -724,7 +692,7 @@ bool ZArchO::InjectDylib(bool bWeakInject, const char* szDylibFile)
 	uint32_t uDylibFileLength = (uint32_t)strlen(szDylibFile);
 	uint32_t uDylibFilePadding = (8 - uDylibFileLength % 8);
 	uint32_t uDylibCommandSize = sizeof(dylib_command) + uDylibFileLength + uDylibFilePadding;
-	if (m_uLoadCommandsFreeSpace < uDylibCommandSize) {
+	if (m_uLoadCommandsFreeSpace > 0 && m_uLoadCommandsFreeSpace < uDylibCommandSize) { // some bin doesn't have '__text'
 		ZLog::Error(">>> Can't find free space of LoadCommands for LC_LOAD_DYLIB or LC_LOAD_WEAK_DYLIB!\n");
 		return false;
 	}

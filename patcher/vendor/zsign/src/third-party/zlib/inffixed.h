@@ -1,4 +1,3 @@
-// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
     /* inffixed.h -- table for decoding fixed codes
      * Generated automatically by makefixed().
      */
