@@ -2,7 +2,6 @@
 """
 MeowTok Patcher — Pure-Python 64-bit Mach-O LC_LOAD_WEAK_DYLIB & LC_RPATH injector.
 Copyright (C) 2026 m3owmeres (@m3owmeres). GNU GPL v3.
-Использует код SkyTok — © @nebeesny (небесный).
 """
 
 import struct

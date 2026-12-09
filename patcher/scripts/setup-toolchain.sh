@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
-# One-time setup on Linux: installs the Theos Swift toolchain (kabiroberai/swift-toolchain-linux,
-# the toolchain Theos itself recommends for Linux) and builds a static OpenSSL libcrypto for
-# arm64 iOS, which zsign needs. Run: bash $HOME/Claudetok/patcher/scripts/setup-toolchain.sh
+# MeowPatcher 2.0 — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
+# Installs Swift 5.8 iOS cross-toolchain and builds static arm64 OpenSSL libcrypto for zsign.
 set -u
 export THEOS="${THEOS:-$HOME/theos}"
 DEPS="$HOME/patcher-deps"

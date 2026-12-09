@@ -1,3 +1,3 @@
-// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
-#import "ZSignBridge.h"
-#import "ObjCTry.h"
+// MeowPatcher — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
+#pragma once
+#include "MeowZSignBridge.h"

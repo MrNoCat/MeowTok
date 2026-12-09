@@ -2,7 +2,6 @@
 """
 MeowTok Web Patcher — Local browser UI to patch & download MeowTok.ipa without hassle.
 Created by m3owmeres (@m3owmeres). GNU GPL v3.
-Использует код SkyTok — © @nebeesny (небесный).
 
 Run: python meowtok-patcher/web_patcher.py
 """
@@ -147,7 +146,7 @@ HTML_PAGE = """<!doctype html>
   </div>
 
   <footer>
-    MeowTok &amp; Meow Patcher — © 2026 m3owmeres · GNU GPL v3 · Использует код SkyTok — © @nebeesny (небесный)
+    MeowTok &amp; MeowPatcher 2.0 — © 2026 m3owmeres · GNU GPL v3
   </footer>
 </div>
 

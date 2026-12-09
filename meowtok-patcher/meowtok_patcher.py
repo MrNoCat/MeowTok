@@ -4,7 +4,6 @@ MeowTok Patcher (CLI & Library) — Patch any decrypted TikTok .ipa with MeowTok
 Works on Windows, macOS, and Linux using only Python 3 standard library.
 
 Copyright (C) 2026 m3owmeres (@m3owmeres). GNU GPL v3.
-Использует код SkyTok — © @nebeesny (небесный).
 """
 
 import argparse

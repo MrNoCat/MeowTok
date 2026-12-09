@@ -41,4 +41,4 @@ python meowtok-patcher/meowtok_patcher.py \
 - **TrollStore / ESign / Feather / KSign**: можно использовать `--keep-extensions`.
 
 ---
-© 2026 m3owmeres (@m3owmeres) · GNU GPL v3 · Использует код SkyTok — © @nebeesny (небесный)
+© 2026 m3owmeres (@m3owmeres) · GNU GPL v3
