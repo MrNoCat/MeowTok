@@ -114,12 +114,76 @@ static void CLDGhostNote(NSString *what) {
     if (CLDGhostFor(@"typing")) { CLDGhostNote(@"typing"); return; }
     %orig;
 }
+- (void)sendInputStatusWithConversationID:(id)cid inputStatus:(int)status extra:(id)extra {
+    if (CLDGhostFor(@"typing")) { CLDGhostNote(@"typing"); return; }
+    %orig;
+}
 %end
 
 %hook TIMOInputStatusManager
 - (void)sendInputStatusWithConversationID:(id)cid inputStatus:(int)status {
     if (CLDGhostFor(@"typing")) { CLDGhostNote(@"typing"); return; }
     %orig;
+}
+- (void)sendInputStatusWithConversationID:(id)cid inputStatus:(int)status extra:(id)extra {
+    if (CLDGhostFor(@"typing")) { CLDGhostNote(@"typing"); return; }
+    %orig;
+}
+%end
+
+%hook TIMXInputStatusManager
+- (void)sendInputStatusWithConversationID:(id)cid inputStatus:(int)status {
+    if (CLDGhostFor(@"typing")) { CLDGhostNote(@"typing"); return; }
+    %orig;
+}
+- (void)sendInputStatusWithConversationID:(id)cid inputStatus:(int)status extra:(id)extra {
+    if (CLDGhostFor(@"typing")) { CLDGhostNote(@"typing"); return; }
+    %orig;
+}
+%end
+
+%hook TIMXMessageMarkAsReadOperator
+- (void)clientMarkConversationAsRead:(id)c sendToServer:(BOOL)server {
+    gReadOperator = self;
+    if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read (TIMX)"); server = NO; }
+    %orig(c, server);
+}
+- (void)clientMarkConversationAsRead:(id)c tillMessagePullIndex:(long long)idx serverMessageID:(long long)mid sendToServer:(BOOL)server {
+    gReadOperator = self;
+    if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read (TIMX)"); server = NO; }
+    %orig(c, idx, mid, server);
+}
+- (long long)clientMarkAllConversationsAsReadWithSendToServer:(BOOL)server {
+    gReadOperator = self;
+    if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read all (TIMX)"); server = NO; }
+    return %orig(server);
+}
+- (void)clientBatchMarkConversationsAsRead:(id)c sendToServer:(BOOL)server {
+    gReadOperator = self;
+    if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read batch (TIMX)"); server = NO; }
+    %orig(c, server);
+}
+- (void)p_sendBatchMarkReadRequestWithUpdate:(id)u context:(id)ctx cidToOldFakeUnreadCountMap:(id)map {
+    if (CLDGhostFor(@"read")) { CLDGhostNote(@"read batch req (TIMX)"); return; }
+    %orig;
+}
+%end
+
+%hook TIMOMessageMarkAsReadOperator
+- (void)clientMarkConversationAsRead:(id)c sendToServer:(BOOL)server {
+    gReadOperator = self;
+    if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read (TIMO)"); server = NO; }
+    %orig(c, server);
+}
+- (long long)clientMarkAllConversationsAsReadWithSendToServer:(BOOL)server {
+    gReadOperator = self;
+    if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read all (TIMO)"); server = NO; }
+    return %orig(server);
+}
+- (void)clientBatchMarkConversationsAsRead:(id)c sendToServer:(BOOL)server {
+    gReadOperator = self;
+    if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read batch (TIMO)"); server = NO; }
+    %orig(c, server);
 }
 %end
 
@@ -553,27 +617,107 @@ static void CLDDimKept(UIView *cell) {
 }
 %end
 
-// 2.1.4 «Просмотр видео» (ghost.views; owner ТЗ 6.6): TikTok counts a play with its stats request
-// (/aweme/v1/aweme/stats/ — item id, play delta) through TTNet. While the ghost hides views, a TTNet request filter
-// (-[TTNetworkManager addRequestFilterBlock:], TikTok's own hook point for every request) points that one request at a
-// path that does not exist on the same host — it fails quietly and the play is not counted. Nothing else is touched.
-static void CLDInstallViewGhost(void) {
-    Class nmc = NSClassFromString(@"TTNetworkManager");
-    id nm = [nmc respondsToSelector:@selector(shareInstance)] ? ((id (*)(id, SEL))objc_msgSend)(nmc, @selector(shareInstance)) : nil;
-    SEL add = NSSelectorFromString(@"addRequestFilterBlock:");
-    if (![nm respondsToSelector:add]) { CLDLog(@"ghost: no TTNet request filter — video views stay visible"); return; }
+// Unified wire-level TTNet Ghost filter for TikTok 48.0.0:
+// Covers ALL 6 Ghost categories (read, typing, online, story, profile, views) even when TikTok 48.0.0
+// Swift services bypass older ObjC manager selectors. Only rewrites the specific telemetry/receipt path
+// to a benign non-existent path on the same host; never touches feed, messaging, or auth.
+static BOOL CLDGhostShouldDropPath(NSString *lp, NSString **kindOut) {
+    if (!lp.length) return NO;
+    // 1) Video views
+    if (CLDGhostFor(@"views")) {
+        if ([lp containsString:@"/aweme/v1/aweme/stats"] ||
+            [lp containsString:@"/aweme/v2/aweme/stats"] ||
+            [lp containsString:@"/tiktok/v1/aweme/stats"] ||
+            [lp containsString:@"/video/view_history"]) {
+            if (kindOut) *kindOut = @"video view (TTNet)";
+            return YES;
+        }
+    }
+    // 2) Story views
+    if (CLDGhostFor(@"story")) {
+        if ([lp containsString:@"/story/view"] ||
+            [lp containsString:@"/story/viewed"] ||
+            [lp containsString:@"/story/mark_read"] ||
+            [lp containsString:@"/story/play_report"]) {
+            if (kindOut) *kindOut = @"story view (TTNet)";
+            return YES;
+        }
+    }
+    // 3) Profile visits
+    if (CLDGhostFor(@"profile")) {
+        if ([lp containsString:@"/profile/view"] ||
+            [lp containsString:@"/profile_view/report"] ||
+            [lp containsString:@"/profile/viewer/record"] ||
+            [lp containsString:@"/user/profile/view"]) {
+            if (kindOut) *kindOut = @"profile visit (TTNet)";
+            return YES;
+        }
+    }
+    // 4) Online / activity status
+    if (CLDGhostFor(@"online")) {
+        if ([lp containsString:@"/activity_status/report"] ||
+            [lp containsString:@"/im/online/report"] ||
+            [lp containsString:@"/im/activity_status"]) {
+            if (kindOut) *kindOut = @"online status (TTNet)";
+            return YES;
+        }
+    }
+    // 5) Typing indicator
+    if (CLDGhostFor(@"typing")) {
+        if ([lp containsString:@"/input_status"] ||
+            [lp containsString:@"/im/typing"]) {
+            if (kindOut) *kindOut = @"typing status (TTNet)";
+            return YES;
+        }
+    }
+    // 6) Message read receipts
+    if (CLDGhostFor(@"read")) {
+        if ([lp containsString:@"/mark_read"] ||
+            [lp containsString:@"/mark_conversation_read"] ||
+            [lp containsString:@"/read_receipt"] ||
+            [lp containsString:@"/set_read_index"]) {
+            if (kindOut) *kindOut = @"read receipt (TTNet)";
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL gGhostFilterInstalled = NO;
+static void CLDInstallGhostNetworkFilter(void) {
+    if (gGhostFilterInstalled) return;
+    SEL sShare = @selector(shareInstance);
+    SEL sAdd = NSSelectorFromString(@"addRequestFilterBlock:");
+    id nm = nil;
+    for (NSString *cn in @[@"TTNetworkManager", @"TTNetworkManagerChromium"]) {
+        Class c = NSClassFromString(cn);
+        if (c && [c respondsToSelector:sShare]) {
+            id cand = ((id (*)(id, SEL))objc_msgSend)(c, sShare);
+            if ([cand respondsToSelector:sAdd]) { nm = cand; break; }
+        }
+    }
+    if (!nm) return;
+    gGhostFilterInstalled = YES;
     void (^filter)(id) = ^(id req) {
         @try {
-            if (!CLDGhostFor(@"views") || ![req respondsToSelector:@selector(URL)]) return;
+            if (!CLDGhostOn() || !req || ![req respondsToSelector:@selector(URL)]) return;
             NSURL *u = [req URL];
-            if (![u isKindOfClass:NSURL.class] || ![u.path containsString:@"/aweme/v1/aweme/stats"]) return;
-            NSString *s2 = [u.absoluteString stringByReplacingOccurrencesOfString:@"/aweme/v1/aweme/stats" withString:@"/aweme/v1/aweme/cld_ghost_stats"];
-            NSURL *nu = [NSURL URLWithString:s2];
-            if (nu && [req respondsToSelector:@selector(setURL:)]) { [req setURL:nu]; CLDGhostNote(@"video view hidden (stats request dropped)"); }
+            if (![u isKindOfClass:NSURL.class] || !u.path.length) return;
+            NSString *lp = u.path.lowercaseString;
+            NSString *kind = nil;
+            if (!CLDGhostShouldDropPath(lp, &kind)) return;
+            NSURLComponents *comp = [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO];
+            if (!comp) return;
+            comp.path = @"/aweme/v1/cld_ghost_drop";
+            NSURL *nu = comp.URL;
+            if (nu && [req respondsToSelector:@selector(setURL:)]) {
+                [req setURL:nu];
+                CLDGhostNote(kind ?: @"ghost request");
+            }
         } @catch (__unused NSException *e) {}
     };
-    ((void (*)(id, SEL, id))objc_msgSend)(nm, add, filter);
-    CLDLog(@"ghost: video-view filter installed");
+    ((void (*)(id, SEL, id))objc_msgSend)(nm, sAdd, filter);
+    CLDLog(@"ghost: unified TTNet filter installed (%@)", NSStringFromClass([nm class]));
 }
 
 // 2.1.1 version gate: a revoked version installs none of these hooks (explicit %ctor instead of Logos auto-init).
@@ -609,5 +753,10 @@ BOOL CLDModDisabled(void);
             }
         }
     }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDInstallViewGhost(); });
+    CLDInstallGhostNetworkFilter();
+    for (NSNumber *delay in @[@0.4, @1.8, @4.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CLDInstallGhostNetworkFilter();
+        });
+    }
 }
