@@ -311,6 +311,11 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
 - (void)presentFrom:(UIViewController *)host attempt:(int)n {
     UIViewController *top = host;
     while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
+    // Never stack an identical sheet (e.g. repeated network error alerts) on top of itself.
+    if ([top isKindOfClass:CLDSheet.class] && !((CLDSheet *)top)->_closing &&
+        _titleText.length && [((CLDSheet *)top)->_titleText isEqualToString:_titleText]) {
+        return;
+    }
     BOOL busy = ([top isKindOfClass:CLDSheet.class] && ((CLDSheet *)top)->_closing) || top.isBeingDismissed || top.isBeingPresented;
     if (busy && n < 25) {
         __weak UIViewController *wh = host;

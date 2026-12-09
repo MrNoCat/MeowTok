@@ -105,6 +105,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         [_square.layer addSublayer:_black];
         [_card addSubview:_square];
         _squareMark = [self ring:16 inner:YES];
+        _squareMark.layer.name = @"cld.swatch";
         [_card addSubview:_squareMark];
         UIView *hueBox = [UIView new];
         hueBox.tag = 77;
@@ -276,6 +277,9 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
     }
     if (!win) { if (onCancel) onCancel(); return; }
+    for (UIView *sub in [win.subviews copy]) {
+        if ([sub isKindOfClass:CLDColorPickerView.class]) [sub removeFromSuperview];
+    }
     CLDColorPickerView *v = [[CLDColorPickerView alloc] initWithFrame:win.bounds title:title initial:initial];
     v.onPick = onPick;
     v.onCancel = onCancel;

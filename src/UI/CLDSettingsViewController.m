@@ -592,6 +592,18 @@ static NSInteger CLDAccentRow(CLDAccent a) {
         NSString *c = CLDSocialMe([CLDRegistry.shared currentUID])[@"color"];
         return [c isKindOfClass:NSString.class] && c.length == 7 ? [CLDTheme colorFromHex:(uint32_t)strtoul(c.UTF8String + 1, NULL, 16)] : nil;
     }
+    if ([key isEqualToString:@"_ownerGrad"]) {
+        NSArray *og = CLDSocialMe([CLDRegistry.shared currentUID])[@"ownerGrad"];
+        NSUInteger idx = self.gradFirst ? 1 : 0;
+        if ([og isKindOfClass:NSArray.class] && og.count == 2 &&
+            [og[idx] isKindOfClass:NSString.class] && [og[idx] length] == 7) {
+            return [CLDTheme colorFromHex:(uint32_t)strtoul([og[idx] UTF8String] + 1, NULL, 16)];
+        }
+        return [CLDTheme colorFromHex:(idx == 0 ? 0xFFD65A : 0xF0932B)];
+    }
+    if ([key isEqualToString:@"_badgeGrad"] && self.gradBadge) {
+        return [CLDTheme colorFromHex:(self.gradFirst ? self.gradBadge.c2 : self.gradBadge.c1)];
+    }
     id v = [CLDSettings.shared objectForKey:key];
     unsigned hex = 0;
     if (![v isKindOfClass:NSString.class] || [(NSString *)v length] != 6 || ![[NSScanner scannerWithString:v] scanHexInt:&hex]) return nil;
@@ -618,7 +630,13 @@ static NSInteger CLDAccentRow(CLDAccent a) {
         if (!me) return;
         me.pickedColor = nil;
         [me savePickedColor:c];
-    } onCancel:^{ ws.pickingColorKey = nil; }];
+    } onCancel:^{
+        typeof(self) me = ws;
+        if (!me) return;
+        me.pickingColorKey = nil;
+        me.gradFirst = nil;
+        me.gradBadge = nil;
+    }];
 }
 - (void)systemPickColorForKey:(NSString *)key title:(NSString *)title {
     UIColorPickerViewController *p = [UIColorPickerViewController new];
@@ -685,14 +703,15 @@ static NSString *CLDHexOfColor(UIColor *c) {
         __weak typeof(self) ws = self;
         [CLDRegistry.shared setPickedGradient:@"owner"];
         [CLDRegistry.shared setNickGradientOn:YES];
-        CLDSocialPublishMe(@{@"ownerGrad": grad, @"grad": @YES}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        CLDSocialPublishMe(@{@"ownerGrad": grad, @"grad": @YES, @"gp": @"owner"}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        [self rebuild];
         return;
     }
     if ([key isEqualToString:@"_badgeGrad"] && self.gradBadge) {   // 2.1.4: the custom badge's own gradient
         if (!self.gradFirst) {
             self.gradFirst = [@"#" stringByAppendingString:hex];
             __weak typeof(self) ws = self;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [ws pickColorForKey:@"_badgeGrad" title:CLDL(@"Второй цвет градиента")];
             });
             return;
@@ -703,11 +722,14 @@ static NSString *CLDHexOfColor(UIColor *c) {
         __weak typeof(self) ws = self;
         CLDSocialPublishMe(@{@"custom": @{d.bid: @{@"title": d.title ?: @"", @"desc": d.desc ?: @"", @"grad": grad}}},
                            ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        [self rebuild];
         return;
     }
     if ([key isEqualToString:@"_nickColor"]) {   // the nick colour lives on the badges server
         __weak typeof(self) ws = self;
-        CLDSocialPublishMe(@{@"color": [@"#" stringByAppendingString:hex]}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        if ([CLDRegistry.shared nickGradientOn]) [CLDRegistry.shared setNickGradientOn:NO];
+        CLDSocialPublishMe(@{@"color": [@"#" stringByAppendingString:hex], @"grad": @NO}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        [self rebuild];
         return;
     }
     [CLDSettings.shared setObject:hex forKey:key];
@@ -3183,7 +3205,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             BOOL hasOwner = NO;
             for (CLDBadgeDef *d in myDefs) if ([d.bid isEqualToString:@"owner"] && !d.external) hasOwner = YES;
             if (hasOwner) {
-                [nickRows addObject:[self linkRow:@"crown" title:CLDL(@"Свои цвета градиента") subtitle:CLDL(@"два своих цвета, видят все")
+                NSArray *og = CLDSocialMe(me)[@"ownerGrad"];
+                NSString *ogSub = ([og isKindOfClass:NSArray.class] && og.count == 2 &&
+                                   [og[0] isKindOfClass:NSString.class] && [og[1] isKindOfClass:NSString.class])
+                    ? [NSString stringWithFormat:@"%@ → %@ · %@", og[0], og[1], CLDL(@"видят все")]
+                    : CLDL(@"два своих цвета, видят все");
+                [nickRows addObject:[self linkRow:@"crown" title:CLDL(@"Свои цвета градиента") subtitle:ogSub
                                               tap:^{ [ws editOwnerGradient]; }]];
             }
         }
@@ -4542,9 +4569,10 @@ static NSString *CLDFold(NSString *s) {
     __weak typeof(self) ws = self;
     [CLDSheet showOptionsFrom:self title:CLDL(@"Градиент ника") options:options images:images selected:sel onPick:^(NSInteger i) {
         if (i < 0 || i >= (NSInteger)defs.count) return;
-        [CLDRegistry.shared setPickedGradient:defs[(NSUInteger)i].bid];
+        NSString *bid = defs[(NSUInteger)i].bid;
+        [CLDRegistry.shared setPickedGradient:bid];
         [CLDRegistry.shared setNickGradientOn:YES];
-        CLDSocialPublishMe(@{@"grad": @YES}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        CLDSocialPublishMe(@{@"grad": @YES, @"gp": bid ?: @""}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
         [ws rebuild];
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     }];
@@ -5407,9 +5435,10 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     ]];
 
     NSArray<NSString *> *hexes = [self paletteHex];
+    BOOL gradOn = [CLDRegistry.shared nickGradientOn] && [CLDRegistry.shared badgeDefsForUID:[CLDRegistry.shared currentUID]].count > 0;
     for (NSUInteger i = 0; i < hexes.count; i++) {
         NSString *h = hexes[i];
-        BOOL sel = [cur isEqualToString:h];
+        BOOL sel = !gradOn && [cur isEqualToString:h];
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
         b.translatesAutoresizingMaskIntoConstraints = NO;
         b.tag = (NSInteger)i;
@@ -5465,6 +5494,7 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     __weak typeof(self) ws = self;
     CLDSocialPublishMe(@{@"color": h.length ? h : NSNull.null, @"grad": @([CLDRegistry.shared nickGradientOn])},
                        ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+    [self rebuild];
 }
 
 - (UIView *)buildStreakStatusCard {
@@ -5658,8 +5688,16 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
                                   actions:@[CLDL(@"Понятно")] symbols:@[sent ? @"paperplane" : @"exclamationmark.triangle"] destructive:-1 onPick:^(__unused NSInteger k) {}];
             });
         }];
-    } else if (!ok) [CLDSheet showActionsFrom:self title:CLDL(@"Не получилось") subtitle:msg actions:@[CLDL(@"Ок")] symbols:@[@"exclamationmark.triangle"]
-                                  destructive:-1 onPick:^(__unused NSInteger i) {}];
+    } else if (!ok) {
+        static CFAbsoluteTime lastErrAt = 0;
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        // Throttle & avoid stacking error sheets on top of an already visible sheet or picker.
+        if (now - lastErrAt >= 3.0 && !self.presentedViewController) {
+            lastErrAt = now;
+            [CLDSheet showActionsFrom:self title:CLDL(@"Не получилось") subtitle:msg actions:@[CLDL(@"Ок")] symbols:@[@"exclamationmark.triangle"]
+                          destructive:-1 onPick:^(__unused NSInteger i) {}];
+        }
+    }
     [self rebuild];
 }
 
@@ -5671,14 +5709,19 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     [sw addObject:UIColor.grayColor];
     __weak typeof(self) ws = self;
     [CLDSheet showOptionsFrom:self title:CLDL(@"Цвет ника") options:names swatches:sw selected:-1 onPick:^(NSInteger i) {
+        if (i < 0 || i >= (NSInteger)names.count) return;
         if (i == (NSInteger)names.count - 1) {
             // 0.84 (owner: «при выборе своего цвета ника — палитра, а то сейчас всё зависает»).
             [ws pickColorForKey:@"_nickColor" title:CLDL(@"Цвет ника")];
             return;
         }
         NSString *h = [ws paletteHex][(NSUInteger)i];
+        if (h.length && [CLDRegistry.shared nickGradientOn]) {
+            [CLDRegistry.shared setNickGradientOn:NO];
+        }
         CLDSocialPublishMe(@{@"color": h.length ? h : NSNull.null, @"grad": @([CLDRegistry.shared nickGradientOn])},
                            ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+        [ws rebuild];
     }];
 }
 
@@ -5735,7 +5778,8 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
         } else if (i == 1) {
             [CLDRegistry.shared setPickedGradient:@"owner"];
             [CLDRegistry.shared setNickGradientOn:YES];
-            CLDSocialPublishMe(@{@"ownerGrad": NSNull.null, @"grad": @YES}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+            CLDSocialPublishMe(@{@"ownerGrad": NSNull.null, @"grad": @YES, @"gp": @"owner"}, ^(BOOL ok, NSString *msg) { [ws socialDone:ok msg:msg]; });
+            [ws rebuild];
         }
     }];
 }

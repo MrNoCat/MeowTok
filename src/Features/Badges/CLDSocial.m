@@ -219,10 +219,12 @@ static NSString *CLDHumanError(NSString *msg) {
 static BOOL gOtherDevice;
 BOOL CLDSocialLastWasOtherDevice(void) { return gOtherDevice; }
 
-static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSString *token, void (^done)(BOOL ok, NSString *msg)) {
+static NSURLSessionDataTask *CLDSendTask(NSString *method, NSString *path, NSDictionary *body, NSString *token, void (^done)(BOOL ok, NSString *msg)) {
     NSString *base = CLDSocialBase();
-    if (!base) { if (done) done(NO, @"no server"); return; }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:path]]];
+    if (!base) { if (done) done(NO, @"no server"); return nil; }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:path]]
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:12];
     req.HTTPMethod = method;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (token.length) [req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
@@ -230,7 +232,8 @@ static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSStri
     NSString *proof = meUID ? CLDVerifyToken(meUID) : nil;
     if (proof) [req setValue:proof forHTTPHeaderField:@"x-meowtok-verify"];
     if (body) req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        if (e && e.code == NSURLErrorCancelled) return;
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         NSString *msg = [j isKindOfClass:NSDictionary.class] ? j[@"error"] : nil;
@@ -242,7 +245,13 @@ static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSStri
             if (code == 200) CLDSocialRefresh();
             if (done) done(code == 200, CLDHumanError(msg) ?: (code ? [NSString stringWithFormat:@"%ld", (long)code] : e.localizedDescription));
         });
-    }] resume];
+    }];
+    [task resume];
+    return task;
+}
+
+static void CLDSend(NSString *method, NSString *path, NSDictionary *body, NSString *token, void (^done)(BOOL ok, NSString *msg)) {
+    (void)CLDSendTask(method, path, body, token, done);
 }
 
 // 2.1.8: moving the account's binding to another device. The code is this device's secret for the account; the other
@@ -270,46 +279,62 @@ void CLDSocialRequestRebind(void (^done)(BOOL ok, NSString *msg)) {
     CLDSend(@"POST", [@"/rebind/" stringByAppendingString:uid], body, nil, done);
 }
 
+static void CLDApplyMeLocal(NSString *uid, NSDictionary *fields) {
+    if (!uid.length || !fields.count) return;
+    CLDSocialLoadCache();
+    NSMutableDictionary *all = [gMe mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *mine = [all[uid] isKindOfClass:NSDictionary.class] ? [all[uid] mutableCopy] : [NSMutableDictionary dictionary];
+    [fields enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
+        if ([k isEqual:@"custom"]) {
+            if (![v isKindOfClass:NSDictionary.class]) return;
+            NSMutableDictionary *cs = [mine[@"custom"] isKindOfClass:NSDictionary.class] ? [mine[@"custom"] mutableCopy] : [NSMutableDictionary dictionary];
+            [(NSDictionary *)v enumerateKeysAndObjectsUsingBlock:^(id bid, id edit, __unused BOOL *st) {
+                if (![edit isKindOfClass:NSDictionary.class]) return;
+                NSMutableDictionary *c = [cs[bid] isKindOfClass:NSDictionary.class] ? [cs[bid] mutableCopy] : [NSMutableDictionary dictionary];
+                for (NSString *f in @[@"title", @"desc", @"grad"]) if (edit[f]) c[f] = edit[f];
+                cs[bid] = c;
+            }];
+            mine[@"custom"] = cs;
+            return;
+        }
+        if (v == NSNull.null) [mine removeObjectForKey:k]; else mine[k] = v;
+    }];
+    all[uid] = mine;
+    gMe = all;
+    [CLDSettings.shared setQuietObject:all forKey:@"social.meCache"];
+    [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
+}
+
 // The logged-in user's own entry: any of color (NSString "#RRGGBB" or NSNull), grad (NSNumber),
-// order (NSArray), custom ({cid: {title, desc, png(base64)?}}).
+// order (NSArray), custom ({cid: {title, desc, png(base64)?}}), ownerGrad (NSArray of 2 hex or NSNull).
+// Cancels any previous in-flight PUT /me/<uid> and merges pending fields so rapid taps never queue
+// dozens of requests or spam timeout sheets.
+static NSURLSessionDataTask *gPublishMeTask;
+static NSMutableDictionary *gPublishMePending;
+static NSUInteger gPublishMeGen;
+
 void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *msg)) {
     NSString *uid = [CLDRegistry.shared currentUID];
     if (!uid) { if (done) done(NO, @"not logged in"); return; }
     gNeedsVerify = NO;
-    NSMutableDictionary *body = [fields mutableCopy];
+    // Apply locally right away so preview & badges update immediately even on slow networks.
+    CLDApplyMeLocal(uid, fields);
+    if (!gPublishMePending) gPublishMePending = [NSMutableDictionary dictionary];
+    if (fields.count) [gPublishMePending addEntriesFromDictionary:fields];
+    if (gPublishMeTask) {
+        [gPublishMeTask cancel];
+        gPublishMeTask = nil;
+    }
+    NSUInteger myGen = ++gPublishMeGen;
+    NSMutableDictionary *body = [gPublishMePending mutableCopy];
     body[@"secret"] = CLDSecretFor(uid);
     // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
     NSString *admin = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"];
     if (![admin isKindOfClass:NSString.class]) admin = nil;
-    // 0.84 (owner: «меняешь цвет ника — надпись «Стандартный» меняется только после перезахода в меню»):
-    // what the server accepted is known here at once; the menu redraws on CLDSocialChanged.
-    CLDSend(@"PUT", [@"/me/" stringByAppendingString:uid], body, admin, ^(BOOL ok, NSString *msg) {
-        if (ok) {
-            CLDSocialLoadCache();
-            NSMutableDictionary *all = [gMe mutableCopy] ?: [NSMutableDictionary dictionary];
-            NSMutableDictionary *mine = [all[uid] isKindOfClass:NSDictionary.class] ? [all[uid] mutableCopy] : [NSMutableDictionary dictionary];
-            [fields enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
-                if ([k isEqual:@"custom"]) {
-                    // 2.1.23 (owner: «выбор градиента кастомного бейджа не обновляется в окне, профиль обновляется
-                    // медленно»): the name, the words and the gradient are known here at once; only a picture waits for
-                    // its URL from the server.
-                    if (![v isKindOfClass:NSDictionary.class]) return;
-                    NSMutableDictionary *cs = [mine[@"custom"] isKindOfClass:NSDictionary.class] ? [mine[@"custom"] mutableCopy] : [NSMutableDictionary dictionary];
-                    [(NSDictionary *)v enumerateKeysAndObjectsUsingBlock:^(id bid, id edit, __unused BOOL *st) {
-                        if (![edit isKindOfClass:NSDictionary.class]) return;
-                        NSMutableDictionary *c = [cs[bid] isKindOfClass:NSDictionary.class] ? [cs[bid] mutableCopy] : [NSMutableDictionary dictionary];
-                        for (NSString *f in @[@"title", @"desc", @"grad"]) if (edit[f]) c[f] = edit[f];
-                        cs[bid] = c;
-                    }];
-                    mine[@"custom"] = cs;
-                    return;
-                }
-                if (v == NSNull.null) [mine removeObjectForKey:k]; else mine[k] = v;
-            }];
-            all[uid] = mine;
-            gMe = all;
-            [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
-        }
+    gPublishMeTask = CLDSendTask(@"PUT", [@"/me/" stringByAppendingString:uid], body, admin, ^(BOOL ok, NSString *msg) {
+        if (myGen != gPublishMeGen) return;   // superseded by a newer edit
+        gPublishMeTask = nil;
+        [gPublishMePending removeAllObjects];
         if (done) done(ok, msg);
     });
 }
