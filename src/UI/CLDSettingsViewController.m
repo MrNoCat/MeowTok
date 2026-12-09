@@ -2108,11 +2108,18 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     return [self previewRow:box height:98];
 }
 
-// Live Chat Preview Card: clean incoming & outgoing bubbles with non-overlapping exact timestamp (pure Auto Layout).
+// Live Inbox & Chat Preview Card: reflects ALL 6 Inbox toggles in real time (activity filters, groups, exact time).
 - (CLDRowView *)chatPreviewRow {
     CLDTheme *t = CLDTheme.shared;
     UIColor *acc = t.accentBright;
-    BOOL exact = [CLDSettings.shared boolForKey:@"chat.exactTime"];
+    CLDSettings *s = CLDSettings.shared;
+    BOOL hideLikes = [s boolForKey:@"notices.hideLikes"];
+    BOOL hideComm  = [s boolForKey:@"notices.hideComments"];
+    BOOL hideFol   = [s boolForKey:@"notices.hideFollows"];
+    BOOL hideMent  = [s boolForKey:@"notices.hideMentions"];
+    BOOL hideGrp   = [s boolForKey:@"inbox.hideGroups"];
+    BOOL exact     = [s boolForKey:@"chat.exactTime"];
+
     UIView *box = [UIView new];
     box.clipsToBounds = YES;
     box.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.05];
@@ -2120,6 +2127,47 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     box.layer.cornerCurve = kCACornerCurveContinuous;
     box.layer.borderWidth = 1.0;
     box.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.08].CGColor;
+
+    // Top row: live activity & groups chips (dimmed + crossed when hidden)
+    UIStackView *chips = [UIStackView new];
+    chips.translatesAutoresizingMaskIntoConstraints = NO;
+    chips.axis = UILayoutConstraintAxisHorizontal;
+    chips.spacing = 6;
+    chips.distribution = UIStackViewDistributionFillEqually;
+    NSArray<NSArray *> *items = @[
+        @[@"heart.fill",         @"heart.slash",     @(hideLikes)],
+        @[@"text.bubble.fill",   @"text.bubble",     @(hideComm)],
+        @[@"person.badge.plus",  @"person.slash",    @(hideFol)],
+        @[@"at",                 @"at",              @(hideMent)],
+        @[@"person.3.fill",      @"person.3",        @(hideGrp)],
+    ];
+    UIImageSymbolConfiguration *icCfg = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold];
+    for (NSArray *it in items) {
+        BOOL hid = [it[2] boolValue];
+        UIView *ch = [UIView new];
+        ch.layer.cornerRadius = 9;
+        ch.layer.cornerCurve = kCACornerCurveContinuous;
+        ch.backgroundColor = hid ? [t.textPrimary colorWithAlphaComponent:0.04] : [acc colorWithAlphaComponent:0.18];
+        ch.layer.borderWidth = 0.8;
+        ch.layer.borderColor = (hid ? [t.textPrimary colorWithAlphaComponent:0.08] : [acc colorWithAlphaComponent:0.42]).CGColor;
+        ch.alpha = hid ? 0.38 : 1.0;
+        UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(hid ? it[1] : it[0]) withConfiguration:icCfg]];
+        iv.translatesAutoresizingMaskIntoConstraints = NO;
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.tintColor = hid ? t.textMuted : acc;
+        [ch addSubview:iv];
+        [NSLayoutConstraint activateConstraints:@[
+            [iv.centerXAnchor constraintEqualToAnchor:ch.centerXAnchor],
+            [iv.centerYAnchor constraintEqualToAnchor:ch.centerYAnchor],
+        ]];
+        [chips addArrangedSubview:ch];
+    }
+    [box addSubview:chips];
+
+    UIView *div = [UIView new];
+    div.translatesAutoresizingMaskIntoConstraints = NO;
+    div.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.08];
+    [box addSubview:div];
 
     UILabel *inB = [UILabel new];
     inB.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2144,12 +2192,20 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     [box addSubview:outB];
 
     NSMutableArray<NSLayoutConstraint *> *cs = [NSMutableArray arrayWithArray:@[
-        [inB.topAnchor constraintEqualToAnchor:box.topAnchor constant:12],
+        [chips.topAnchor constraintEqualToAnchor:box.topAnchor constant:10],
+        [chips.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [chips.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [chips.heightAnchor constraintEqualToConstant:24],
+        [div.topAnchor constraintEqualToAnchor:chips.bottomAnchor constant:8],
+        [div.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
+        [div.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
+        [div.heightAnchor constraintEqualToConstant:0.5],
+        [inB.topAnchor constraintEqualToAnchor:div.bottomAnchor constant:10],
         [inB.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:14],
-        [inB.heightAnchor constraintEqualToConstant:32],
-        [outB.topAnchor constraintEqualToAnchor:inB.bottomAnchor constant:10],
+        [inB.heightAnchor constraintEqualToConstant:30],
+        [outB.topAnchor constraintEqualToAnchor:inB.bottomAnchor constant:8],
         [outB.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-14],
-        [outB.heightAnchor constraintEqualToConstant:32],
+        [outB.heightAnchor constraintEqualToConstant:30],
     ]];
 
     if (exact) {
@@ -2176,7 +2232,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
         ]];
     }
     [NSLayoutConstraint activateConstraints:cs];
-    return [self previewRow:box height:98];
+    return [self previewRow:box height:132];
 }
 
 // 2.1.26 (owner: «превью и выборы как у эталона»): a row whose choices are tiles under its name, chosen with one tap.
@@ -3497,12 +3553,50 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self toggleRow:@"face.smiling" title:CLDL(@"Круглые стикеры") subtitle:CLDL(@"стикеры и картинки в комментариях и чатах") key:@"stickers.round"],
         [self groupRow:CLDL(@"Входящие")],
         [self chatPreviewRow],
-        [self toggleRow:@"heart.slash" title:CLDL(@"Без лайков") subtitle:CLDL(@"в «Активности» не видно лайков") key:@"notices.hideLikes"],
-        [self toggleRow:@"text.bubble" title:CLDL(@"Без комментариев") subtitle:CLDL(@"в «Активности» не видно комментариев") key:@"notices.hideComments"],
-        [self toggleRow:@"person.badge.plus" title:CLDL(@"Без подписчиков") subtitle:CLDL(@"в «Активности» не видно новых подписчиков") key:@"notices.hideFollows"],
-        [self toggleRow:@"at" title:CLDL(@"Без упоминаний") subtitle:CLDL(@"в «Активности» не видно упоминаний") key:@"notices.hideMentions"],
-        [self toggleRow:@"person.3" title:CLDL(@"Без групп") subtitle:CLDL(@"групповые чаты не показываются во «Входящих»") key:@"inbox.hideGroups"],
-        [self toggleRow:@"clock" title:CLDL(@"Точное время сообщений") subtitle:CLDL(@"под каждым сообщением в чате время до секунды") key:@"chat.exactTime"],
+        ({
+            CLDRowView *(^liveInboxToggle)(NSString *, NSString *, NSString *, NSString *) = ^(NSString *sym, NSString *ttl, NSString *sub, NSString *k) {
+                CLDRowView *row = [ws toggleRow:sym title:ttl subtitle:sub key:k];
+                void (^orig)(BOOL) = row.onToggle;
+                row.onToggle = ^(BOOL on) {
+                    if (orig) orig(on);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        [ws rebuild];
+                    });
+                };
+                return row;
+            };
+            liveInboxToggle(@"heart.slash", CLDL(@"Без лайков"), CLDL(@"в «Активности» не видно лайков"), @"notices.hideLikes");
+        }),
+        ({
+            CLDRowView *row = [self toggleRow:@"text.bubble" title:CLDL(@"Без комментариев") subtitle:CLDL(@"в «Активности» не видно комментариев") key:@"notices.hideComments"];
+            void (^orig)(BOOL) = row.onToggle;
+            row.onToggle = ^(BOOL on) { if (orig) orig(on); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws rebuild]; }); };
+            row;
+        }),
+        ({
+            CLDRowView *row = [self toggleRow:@"person.badge.plus" title:CLDL(@"Без подписчиков") subtitle:CLDL(@"в «Активности» не видно новых подписчиков") key:@"notices.hideFollows"];
+            void (^orig)(BOOL) = row.onToggle;
+            row.onToggle = ^(BOOL on) { if (orig) orig(on); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws rebuild]; }); };
+            row;
+        }),
+        ({
+            CLDRowView *row = [self toggleRow:@"at" title:CLDL(@"Без упоминаний") subtitle:CLDL(@"в «Активности» не видно упоминаний") key:@"notices.hideMentions"];
+            void (^orig)(BOOL) = row.onToggle;
+            row.onToggle = ^(BOOL on) { if (orig) orig(on); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws rebuild]; }); };
+            row;
+        }),
+        ({
+            CLDRowView *row = [self toggleRow:@"person.3" title:CLDL(@"Без групп") subtitle:CLDL(@"групповые чаты не показываются во «Входящих»") key:@"inbox.hideGroups"];
+            void (^orig)(BOOL) = row.onToggle;
+            row.onToggle = ^(BOOL on) { if (orig) orig(on); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws rebuild]; }); };
+            row;
+        }),
+        ({
+            CLDRowView *row = [self toggleRow:@"clock" title:CLDL(@"Точное время сообщений") subtitle:CLDL(@"под каждым сообщением в чате время до секунды") key:@"chat.exactTime"];
+            void (^orig)(BOOL) = row.onToggle;
+            row.onToggle = ^(BOOL on) { if (orig) orig(on); dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws rebuild]; }); };
+            row;
+        }),
         [self linkRow:@"folder.badge.plus" title:CLDL(@"Новая папка чатов") subtitle:CLDL(@"чипом рядом с фильтрами «Входящих»")
                   tap:^{ CLDChatFolderCreate(ws); }],
         // 0.104 (owner): «Автопролистывание» removed for now (CLDFeedButtons.x, kAutoScrollRemoved).
