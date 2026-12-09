@@ -41,19 +41,6 @@ static BOOL gKeyboard;
 
 static __weak UIViewController *gFeedContainer;
 
-static id CLDPrankCall(id o, NSString *sel) {
-    SEL s = NSSelectorFromString(sel);
-    if (!o || ![o respondsToSelector:s]) return nil;
-    NSMethodSignature *sig = [o methodSignatureForSelector:s];
-    if (sig.numberOfArguments != 2) return nil;
-    const char *r = sig.methodReturnType;
-    @try {
-        if (r[0] == '@') return ((id (*)(id, SEL))objc_msgSend)(o, s);
-        if (strchr("qQlLiIcCsSB", r[0])) return @(((long long (*)(id, SEL))objc_msgSend)(o, s));
-    } @catch (__unused NSException *e) {}
-    return nil;
-}
-
 static NSSet<NSString *> *CLDForYouNames(void) {
     static NSSet *s;
     static dispatch_once_t once;
@@ -65,6 +52,7 @@ static NSSet<NSString *> *CLDForYouNames(void) {
 
 // The top tab TikTok shows as chosen: the most opaque of its tab titles near the top of the feed.
 static NSString *CLDBrightestTopTab(UIView *root) {
+    if (!root) return nil;
     NSString *best = nil; CGFloat bestA = -1;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
     for (int n = 0; q.count && n < 600; n++) {
@@ -73,8 +61,8 @@ static NSString *CLDBrightestTopTab(UIView *root) {
         if ([v isKindOfClass:UILabel.class]) {
             CGRect w = [v convertRect:v.bounds toView:nil];
             NSString *t = [((UILabel *)v).text.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-            if (t.length && t.length < 24 && CGRectGetMinY(w) < 150) {
-                CGFloat a = 1; [((UILabel *)v).textColor getWhite:NULL alpha:&a];
+            if (t.length && t.length < 24 && CGRectGetMinY(w) >= 0 && CGRectGetMinY(w) < 150) {
+                CGFloat a = ((UILabel *)v).textColor ? CGColorGetAlpha(((UILabel *)v).textColor.CGColor) : 1.0;
                 for (UIView *p = v; p && p != root; p = p.superview) a *= p.alpha;
                 if (a > bestA + 0.05) { bestA = a; best = t; }
             }
@@ -98,22 +86,13 @@ static BOOL CLDOnForYou(void) {
 }
 static BOOL CLDOnForYouNow(void) {
     UIViewController *c = gFeedContainer;
-    if (!c.isViewLoaded || !c.view.window || c.view.hidden) return NO;
+    if (!c || !c.isViewLoaded || !c.view.window || c.view.hidden) return NO;
     CGRect onScreen = [c.view convertRect:c.view.bounds toView:nil];
     if (!CGRectIntersectsRect(onScreen, c.view.window.bounds) || onScreen.size.width < c.view.window.bounds.size.width * 0.8) return NO;
     if (c.presentedViewController) return NO;   // comments, share panel, a profile over it
-    static int logged;
-    id name = CLDPrankCall(c, @"currentTabNameForSharePlayEntrance");
-    id channel = CLDPrankCall(c, @"currentFeedTabItemChannelID");
-    if (logged < 4) { logged++; CLDLog(@"lags: feed tab name=%@ channel=%@ type=%@", name, channel, CLDPrankCall(c, @"currentTabItemType")); }
-    for (id v in @[name ?: NSNull.null, channel ?: NSNull.null]) {
-        if (![v isKindOfClass:NSString.class] || ![(NSString *)v length]) continue;
-        NSString *s = [(NSString *)v lowercaseString];
-        if ([s containsString:@"hot"] || [s containsString:@"foryou"] || [s containsString:@"for_you"] || [s containsString:@"recommend"]) return YES;
-        if ([s containsString:@"follow"] || [s containsString:@"friend"] || [s containsString:@"stem"] || [s containsString:@"explore"]
-            || [s containsString:@"shop"] || [s containsString:@"live"] || [s containsString:@"near"] || [s containsString:@"local"]) return NO;
-    }
-    NSString *tab = CLDBrightestTopTab(c.view);
+    // Pure UIKit tab detection — avoids private TikTok 48.0.0 selectors that can crash under objc_msgSend.
+    NSString *tab = CLDBrightestTopTab(c.view.window);
+    if (!tab) tab = CLDBrightestTopTab(c.view);
     return tab && [CLDForYouNames() containsObject:tab];
 }
 
@@ -128,9 +107,28 @@ static BOOL gLagFrozen;
 
 static double CLDPrankBetween(double lo, double hi) { return lo + (hi - lo) * (arc4random_uniform(10000) / 10000.0); }
 
+static void CLDLagKillScrollMomentum(UIView *root) {
+    if (!root) return;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    for (int n = 0; q.count && n < 240; n++) {
+        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:UIScrollView.class]) {
+            UIScrollView *sv = (UIScrollView *)v;
+            if (sv.isDecelerating || sv.isDragging) {
+                [sv setContentOffset:sv.contentOffset animated:NO];
+            }
+        }
+        if (v.subviews.count) [q addObjectsFromArray:v.subviews];
+    }
+}
+
 static void CLDLagThaw(void) {
     [gLagCover removeFromSuperview];
     gLagCover = nil;
+    UIViewController *c = gFeedContainer;
+    if (c && c.isViewLoaded && !CGAffineTransformIsIdentity(c.view.transform)) {
+        c.view.transform = CGAffineTransformIdentity;
+    }
     gLagFrozen = NO;
 }
 static void CLDLagStop(void) {
@@ -191,11 +189,25 @@ static void CLDLagTick(void) {
         return;
     }
     UIWindow *w = CLDPrankKeyWindow();
-    UIView *still = [w snapshotViewAfterScreenUpdates:NO];
-    if (!still) { gLagNext = now + 0.3; return; }
-    still.frame = w.bounds;
-    still.userInteractionEnabled = YES;   // a frozen screen takes no taps
+    if (!w) { gLagNext = now + 0.3; return; }
+    // Safe touch-blocking lag overlay (never calls snapshotViewAfterScreenUpdates: on a live Metal video window).
+    UIView *still = [[UIView alloc] initWithFrame:w.bounds];
+    still.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    still.backgroundColor = [UIColor colorWithWhite:0 alpha:0.08];
+    still.userInteractionEnabled = YES;   // a frozen screen takes no taps or swipes
+    UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    spin.color = [UIColor colorWithWhite:1 alpha:0.85];
+    spin.center = CGPointMake(CGRectGetMidX(still.bounds), CGRectGetMidY(still.bounds));
+    spin.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    [spin startAnimating];
+    [still addSubview:spin];
     [w addSubview:still];
+    UIViewController *c = gFeedContainer;
+    if (c && c.isViewLoaded) {
+        CLDLagKillScrollMomentum(c.view);
+        CGFloat dx = (arc4random_uniform(2) ? 1.5 : -1.5);
+        c.view.transform = CGAffineTransformMakeTranslation(dx, 0);
+    }
     gLagCover = still;
     gLagFrozen = YES;
     gLagNext = now + CLDPrankBetween(0.35, 1.2);

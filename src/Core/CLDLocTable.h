@@ -1201,7 +1201,7 @@ static const char *kCLDLocRows[][4] = {
     {"Сначала войди в TikTok.", "Sign in to TikTok first.", "Спершу увійди в TikTok.", "Спачатку ўвайдзі ў TikTok."},
     {"Этот код входа уже использован. Начни вход в Meow Patcher заново.", "This sign-in code was already used. Start signing in to Meow Patcher again.", "Цей код входу вже використано. Почни вхід у Meow Patcher заново.", "Гэты код уваходу ўжо выкарыстаны. Пачні ўваход у Meow Patcher нанова."},
     {"видят все; Telegram привязывается в Meow Patcher", "everyone sees it; link Telegram in Meow Patcher", "бачать усі; Telegram прив'язується в Meow Patcher", "бачаць усе; Telegram прывязваецца ў Meow Patcher"},
-    {"Смифно", "Смифно", "Смифно", "Смифно"},
+    {"Приколы", "Fun", "Приколи", "Прыколы"},
     {"Движение", "Motion", "Рух", "Рух"},
     {"Репосты", "Reposts", "Репости", "Рэпосты"},
     {"Рамка аватара MeowTok. Её видят все, у кого стоит мод.", "A MeowTok avatar frame. Everyone with the mod sees it.", "Рамка аватара MeowTok. Її бачать усі, у кого встановлено мод.", "Рамка аватара MeowTok. Яе бачаць усе, у каго ўсталяваны мод."},

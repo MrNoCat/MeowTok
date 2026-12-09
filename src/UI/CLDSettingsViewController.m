@@ -1325,7 +1325,7 @@ static AVAudioPlayer *gMeow;
         CLDL(@"Огонёк"):            @[@"flame.fill", CLDL(@"продление огоньков")],
         CLDL(@"Аватар"):            @[@"person.crop.circle.fill", CLDL(@"форма, обводка, кольца")],
         CLDL(@"Шрифт"):             @[@"textformat", CLDL(@"семейство и размер")],
-        CLDL(@"Смифно"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры")],
+        CLDL(@"Приколы"): @[@"sparkles", CLDL(@"конаты, лаги, скримеры")],
         CLDL(@"Скрытие интерфейса"): @[@"eye.slash.circle.fill", CLDL(@"Tako, вкладки сверху")],
         CLDL(@"Мои бейджи"):        @[@"star.circle.fill", CLDL(@"бейджи и градиент ника")],
         CLDL(@"Мой ник"):           @[@"textformat.abc", CLDL(@"цвет ника — видят все")],
@@ -1449,7 +1449,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     // 2.1.5 (owner: «самое главное — сверху, менее востребованное — снизу»). The merged small sections (Мой ник, Анимация
     // печати, Иконка приложения, Регион, Скрытие интерфейса) are no longer tiles of their own.
     // 2.1.32: the reference's order of categories (Оформление, Профиль, Лента и видео, Чаты …)
-    return @[@"Оформление", @"Профиль", @"Лента и видео", @"Чаты", @"Огонёк", @"Приватность", @"Мои бейджи", @"Смифно",
+    return @[@"Оформление", @"Профиль", @"Лента и видео", @"Чаты", @"Огонёк", @"Приватность", @"Мои бейджи", @"Приколы",
              @"Настройки мода"];
 }
 - (NSString *)tileKeyFor:(NSString *)section {
@@ -3996,7 +3996,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self linkRow:@"arrow.2.squarepath" title:CLDL(@"Удалить репосты") subtitle:CLDL(@"по очереди, с двойным подтверждением; можно остановить")
                   tap:^{ CLDDeleteAllReposts(ws); }],
     ]];
-    [self addSection:CLDL(@"Смифно") rows:@[
+    [self addSection:CLDL(@"Приколы") rows:@[
         [self toggleRow:@"sparkles" title:CLDL(@"Невесомость") subtitle:CLDL(@"встряхни — интерфейс поплывёт, ещё раз — вернётся") key:@"fun.zeroG"],
         [self toggleRow:@"hare" title:CLDL(@"Конаты") subtitle:CLDL(@"прыгают по экрану, прячутся, когда печатаешь") key:@"feature.konata"],
         [self linkRow:@"slider.horizontal.3" title:CLDL(@"Настройки конат") subtitle:CLDL(@"сколько, где ходят, касания, размер, звук, картинка")
