@@ -130,18 +130,28 @@ final class MeowPatcherEngine: ObservableObject {
         refreshLibrary()
     }
 
+    func clearManualSourceIPA() {
+        try? FileManager.default.removeItem(at: importsDir.appendingPathComponent("TikTok.ipa"))
+        UserDefaults.standard.removeObject(forKey: "meowpatcher.sourceName")
+        DispatchQueue.main.async {
+            self.sourceIPAURL = nil
+            self.sourceIPAName = nil
+        }
+    }
+
     @MainActor
     func buildIPA() async {
         guard !isBuilding else { return }
-        guard let ipaURL = sourceIPAURL else {
-            lastError = L("Нужен расшифрованный TikTok 48.0.0 .ipa")
+        let hasRemoteIPA = MeowReleaseService.shared.bestRemoteTikTokIPA != nil
+        guard sourceIPAURL != nil || hasRemoteIPA else {
+            lastError = L("Нужен расшифрованный TikTok .ipa или релиз на GitHub")
             return
         }
 
         isBuilding = true
         lastError = nil
         lastBuiltIPA = nil
-        progress = 0.02
+        progress = 0.01
         logLines.removeAll()
 
         defer {
@@ -150,6 +160,19 @@ final class MeowPatcherEngine: ObservableObject {
         }
 
         do {
+            let ipaURL: URL
+            if let manual = sourceIPAURL {
+                ipaURL = manual
+                appendLog("Using local TikTok IPA: \(sourceIPAName ?? manual.lastPathComponent)")
+            } else {
+                stageLabel = L("Скачивание TikTok IPA с GitHub…")
+                appendLog("Downloading \(MeowReleaseService.shared.bestRemoteTikTokIPA?.name ?? "TikTok.ipa") from GitHub…")
+                ipaURL = try await MeowReleaseService.shared.ensureTikTokIPADownloaded { [weak self] pct in
+                    self?.progress = 0.01 + pct * 0.14
+                }
+                appendLog("TikTok IPA ready: \(ipaURL.lastPathComponent)")
+            }
+
             let modZip: URL
             let versionTag: String
             if let local = localModZipURL {
@@ -159,7 +182,9 @@ final class MeowPatcherEngine: ObservableObject {
             } else if let rel = MeowReleaseService.shared.selectedRelease {
                 stageLabel = L("Скачать мод")
                 appendLog("Downloading MeowTok \(rel.tag)…")
-                modZip = try await MeowReleaseService.shared.ensureModDownloaded(for: rel)
+                modZip = try await MeowReleaseService.shared.ensureModDownloaded(for: rel) { [weak self] pct in
+                    self?.progress = 0.15 + pct * 0.05
+                }
                 versionTag = rel.tag.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
             } else {
                 throw NSError(domain: "MeowPatcher", code: -1,

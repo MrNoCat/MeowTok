@@ -230,7 +230,7 @@ struct SettingsTabView: View {
         HStack(spacing: 14) {
             MeowAppArtwork(size: 52, cornerRadius: 14)
             VStack(alignment: .leading, spacing: 4) {
-                Text("MeowPatcher 2.0.1")
+                Text("MeowPatcher 2.0.2")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(MeowPalette.textPrimary)
                 Text(L("Автор: @m3owmeres · Оригинальный патчер MeowTok"))

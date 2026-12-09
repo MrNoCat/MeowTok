@@ -94,7 +94,7 @@ struct PatcherHomeView: View {
                         Text("MeowTok")
                             .font(.system(size: 21, weight: .bold, design: .rounded))
                             .foregroundColor(MeowPalette.textPrimary)
-                        MeowPillBadge(text: "TikTok 48.0.0", color: MeowPalette.accent)
+                        MeowPillBadge(text: "TikTok \(releases.activeTikTokVersion)", color: MeowPalette.accent)
                     }
                     Text(L("Кастомизация, бейджи, без рекламы и водяных знаков"))
                         .font(.system(size: 13))
@@ -231,34 +231,57 @@ struct PatcherHomeView: View {
     }
 
     private var sourceIPACard: some View {
-        Button {
-            showIPAPicker = true
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill((engine.sourceIPAURL != nil ? MeowPalette.success : MeowPalette.accent).opacity(0.16))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: engine.sourceIPAURL != nil ? "checkmark.seal.fill" : "plus.app.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(engine.sourceIPAURL != nil ? MeowPalette.success : MeowPalette.accent)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L("Исходный TikTok IPA"))
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundColor(MeowPalette.textPrimary)
-                    Text(engine.sourceIPAName ?? L("Нужен расшифрованный TikTok 48.0.0 .ipa"))
+        let remoteIPA = releases.bestRemoteTikTokIPA
+        let hasLocal = engine.sourceIPAURL != nil
+        let hasAuto = !hasLocal && remoteIPA != nil
+        let ready = hasLocal || hasAuto
+        return HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill((ready ? MeowPalette.success : MeowPalette.accent).opacity(0.16))
+                    .frame(width: 44, height: 44)
+                Image(systemName: hasLocal ? "checkmark.seal.fill" : (hasAuto ? "icloud.and.arrow.down.fill" : "plus.app.fill"))
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(ready ? MeowPalette.success : MeowPalette.accent)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L("Исходный TikTok IPA"))
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(MeowPalette.textPrimary)
+                if let name = engine.sourceIPAName {
+                    Text(name)
                         .font(.system(size: 12.5))
-                        .foregroundColor(engine.sourceIPAURL != nil ? MeowPalette.success : MeowPalette.textSecondary)
+                        .foregroundColor(MeowPalette.success)
                         .lineLimit(1)
+                } else if let remote = remoteIPA {
+                    let cached = releases.cachedTikTokIPAURL() != nil
+                    let sizeStr = ByteCountFormatter.string(fromByteCount: remote.size, countStyle: .file)
+                    Text("\(remote.name) · \(cached ? L("Скачан") : "GitHub (\(sizeStr))")")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(MeowPalette.success)
+                        .lineLimit(1)
+                } else {
+                    Text(L("Нужен расшифрованный TikTok .ipa или релиз на GitHub"))
+                        .font(.system(size: 12.5))
+                        .foregroundColor(MeowPalette.textSecondary)
+                        .lineLimit(2)
                 }
-                Spacer()
-                Text(engine.sourceIPAURL == nil ? L("Выбрать TikTok .ipa") : L("Заменить"))
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(MeowPalette.accent)
+            }
+            Spacer()
+            if hasLocal && remoteIPA != nil {
+                Button(L("Из GitHub")) {
+                    engine.clearManualSourceIPA()
+                }
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundColor(MeowPalette.accent)
+            } else {
+                Button(ready ? L("Заменить") : L("Выбрать TikTok .ipa")) {
+                    showIPAPicker = true
+                }
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(MeowPalette.accent)
             }
         }
-        .buttonStyle(.plain)
         .meowCard(padding: 15, radius: 22)
     }
 
@@ -445,7 +468,8 @@ struct PatcherHomeView: View {
                 .meowCard(padding: 16, radius: 22)
             }
 
-            let canBuild = !engine.isBuilding && engine.sourceIPAURL != nil && (engine.localModZipURL != nil || releases.selectedRelease != nil)
+            let hasIPA = engine.sourceIPAURL != nil || releases.bestRemoteTikTokIPA != nil
+            let canBuild = !engine.isBuilding && hasIPA && (engine.localModZipURL != nil || releases.selectedRelease != nil)
             Button {
                 Task { await engine.buildIPA() }
             } label: {
