@@ -2,6 +2,7 @@
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import <os/lock.h>
+#import <stdatomic.h>
 #import "CLDBrandLock.h"
 
 // Build-integrity lock (CLDIntegrity.m): features are off on a modified / unsigned build too.
@@ -28,13 +29,15 @@ static NSString * const kAccent = @"cld.accent";
 // directly, registerDefaults) — so a read never returns something stale.
 static os_unfair_lock gCacheLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary *gCache;
+static uint64_t gCacheGen = 1;
 static void CLDCacheClear(void) {
     os_unfair_lock_lock(&gCacheLock);
     [gCache removeAllObjects];
+    gCacheGen++;
     os_unfair_lock_unlock(&gCacheLock);
 }
 
-static volatile int gPerf = -1;   // -1: not read since the last change
+static _Atomic int gPerf = -1;   // -1: not read since the last change
 
 @implementation CLDSettings {
     NSUserDefaults *_db;
@@ -50,13 +53,28 @@ static volatile int gPerf = -1;   // -1: not read since the last change
 - (instancetype)init {
     if ((self = [super init])) {
         _db = [[NSUserDefaults alloc] initWithSuiteName:kSuite] ?: NSUserDefaults.standardUserDefaults;
-        [_db registerDefaults:@{ @"deleted.badge": @YES }];
+        [_db registerDefaults:@{
+            @"deleted.badge": @YES,
+            @"ui.notchLogo": @YES,
+            @"sponsor.markers": @YES,
+            @"sponsor.subtitles": @YES,
+            @"sponsor.merge": @YES,
+            @"sponsor.notify": @YES,
+            @"sponsor.stats": @YES,
+            @"sponsor.cloudSync": @YES,
+            @"sponsor.autoLearn": @YES,
+        }];
         gCache = [NSMutableDictionary dictionary];
-        [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
-                                                    usingBlock:^(__unused NSNotification *n) { gPerf = -1; CLDCacheClear(); }];
         NSUserDefaults *db = _db;
-        for (NSString *n in @[@"UIApplicationDidEnterBackgroundNotification", @"UIApplicationWillTerminateNotification", @"UIApplicationWillResignActiveNotification"])
-            [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:nil usingBlock:^(__unused NSNotification *x) { [db synchronize]; }];
+        [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *n) {
+            // Ignore TikTok's frequent standardUserDefaults churn when we have our own suite.
+            if (n.object == NSUserDefaults.standardUserDefaults && db != NSUserDefaults.standardUserDefaults) return;
+            atomic_store_explicit(&gPerf, -1, memory_order_relaxed);
+            CLDCacheClear();
+        }];
+        [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationWillTerminateNotification" object:nil queue:nil
+                                                    usingBlock:^(__unused NSNotification *x) { [db synchronize]; }];
     }
     return self;
 }
@@ -78,7 +96,7 @@ static BOOL CLDHeavyBool(NSString *k) {
 static BOOL CLDHeavyInt(NSString *k) { return [k isEqualToString:@"feed.scrollAnim"]; }
 
 - (void)notifyChanged {
-    gPerf = -1;
+    atomic_store_explicit(&gPerf, -1, memory_order_relaxed);
     CLDCacheClear();
     if (NSThread.isMainThread) {
         [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:self];
@@ -91,34 +109,52 @@ static BOOL CLDHeavyInt(NSString *k) { return [k isEqualToString:@"feed.scrollAn
 
 #pragma mark - Appearance
 
-- (CLDMode)mode     { return (CLDMode)[_db integerForKey:kMode]; }
+- (CLDMode)mode {
+    id v = [self cachedObjectForKey:kMode];
+    return [v respondsToSelector:@selector(integerValue)] ? (CLDMode)[v integerValue] : CLDModeMaterial;
+}
 - (CLDAccent)accent {
     // Unset key → brand palette; an explicit Green (0) choice is kept.
-    return [_db objectForKey:kAccent] ? (CLDAccent)[_db integerForKey:kAccent] : CLDAccentCloud;
+    id v = [self cachedObjectForKey:kAccent];
+    return [v respondsToSelector:@selector(integerValue)] ? (CLDAccent)[v integerValue] : CLDAccentCloud;
 }
 
 - (void)setMode:(CLDMode)mode {
+    if ([self persistedValueForKey:kMode] && self.mode == mode) return;
     [_db setInteger:mode forKey:kMode];
     [self notifyChanged];
 }
 - (void)setAccent:(CLDAccent)accent {
+    if ([self persistedValueForKey:kAccent] && self.accent == accent) return;
     [_db setInteger:accent forKey:kAccent];
     [self notifyChanged];
 }
 
 #pragma mark - Generic flags
 
+// Single-key lookup in the suite's persisted domain (avoids copying the entire suite dictionary).
+- (id)persistedValueForKey:(NSString *)key {
+    if (!key) return nil;
+    if (_db != NSUserDefaults.standardUserDefaults) {
+        return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)kSuite));
+    }
+    return [_db objectForKey:key];
+}
+
 // The raw stored object (NSNull = unset), through the cache.
 - (id)cachedObjectForKey:(NSString *)key {
     if (!key) return nil;
     os_unfair_lock_lock(&gCacheLock);
     id v = gCache[key];
+    uint64_t gen = gCacheGen;
     os_unfair_lock_unlock(&gCacheLock);
     if (v) return v == NSNull.null ? nil : v;
     v = [_db objectForKey:key];
     os_unfair_lock_lock(&gCacheLock);
-    if (gCache.count > 600) [gCache removeAllObjects];
-    gCache[key] = v ?: NSNull.null;
+    if (gen == gCacheGen) {
+        if (gCache.count > 600) [gCache removeAllObjects];
+        gCache[key] = v ?: NSNull.null;
+    }
     os_unfair_lock_unlock(&gCacheLock);
     return v;
 }
@@ -135,11 +171,11 @@ static BOOL CLDAlwaysOn(NSString *key) {
     return key && [keys containsObject:key];
 }
 - (BOOL)perfMode {
-    int p = gPerf;
+    int p = atomic_load_explicit(&gPerf, memory_order_relaxed);
     if (p < 0) {
         id v = [self cachedObjectForKey:@"perf.mode"];
         p = [v respondsToSelector:@selector(boolValue)] && [v boolValue] ? 1 : 0;
-        gPerf = p;
+        atomic_store_explicit(&gPerf, p, memory_order_relaxed);
     }
     return p == 1;
 }
@@ -147,35 +183,31 @@ static BOOL CLDAlwaysOn(NSString *key) {
     if (CLDFeatureKey(key) && !CLDGuardOK()) return NO;
     if (CLDAlwaysOn(key)) return YES;
     id v = [self cachedObjectForKey:key];
-    if (!v && ([key isEqualToString:@"sponsor.markers"] ||
-               [key isEqualToString:@"sponsor.subtitles"] ||
-               [key isEqualToString:@"sponsor.merge"] ||
-               [key isEqualToString:@"sponsor.notify"] ||
-               [key isEqualToString:@"sponsor.stats"] ||
-               [key isEqualToString:@"sponsor.cloudSync"] ||
-               [key isEqualToString:@"sponsor.autoLearn"])) return YES;
     return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
 }
 - (BOOL)boolForKey:(NSString *)key {
-    if (gPerf != 0 && [self perfMode] && CLDHeavyBool(key)) return NO;
+    if (atomic_load_explicit(&gPerf, memory_order_relaxed) != 0 && [self perfMode] && CLDHeavyBool(key)) return NO;
     return [self storedBoolForKey:key];
 }
-- (NSInteger)integerForKey:(NSString *)key {
-    if (gPerf != 0 && [self perfMode] && CLDHeavyInt(key)) return 0;
+- (NSInteger)storedIntegerForKey:(NSString *)key {
     id v = [self cachedObjectForKey:key];
     return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+}
+- (NSInteger)integerForKey:(NSString *)key {
+    if (atomic_load_explicit(&gPerf, memory_order_relaxed) != 0 && [self perfMode] && CLDHeavyInt(key)) return 0;
+    return [self storedIntegerForKey:key];
 }
 
 - (void)setBool:(BOOL)value forKey:(NSString *)key {
     if (!key) return;
-    id cur = [_db persistentDomainForName:kSuite][key];
+    id cur = [self persistedValueForKey:key];
     if ([cur isKindOfClass:NSNumber.class] && [cur boolValue] == value && [cur integerValue] == (value ? 1 : 0)) return;
     [_db setBool:value forKey:key];
     [self notifyChanged];
 }
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key {
     if (!key) return;
-    id cur = [_db persistentDomainForName:kSuite][key];
+    id cur = [self persistedValueForKey:key];
     if ([cur isKindOfClass:NSNumber.class] && [cur integerValue] == value) return;
     [_db setInteger:value forKey:key];
     [self notifyChanged];
@@ -184,11 +216,18 @@ static BOOL CLDAlwaysOn(NSString *key) {
 - (id)objectForKey:(NSString *)key {
     // «unset = on» features read the raw object; hand them an explicit off when locked.
     if (CLDFeatureKey(key) && !CLDGuardOK()) return @NO;
-    if (gPerf != 0 && [self perfMode] && (CLDHeavyBool(key) || CLDHeavyInt(key))) return @NO;
+    if (atomic_load_explicit(&gPerf, memory_order_relaxed) != 0 && [self perfMode] && (CLDHeavyBool(key) || CLDHeavyInt(key))) return @NO;
+    if (CLDAlwaysOn(key)) return @YES;
     return [self cachedObjectForKey:key];
 }
 - (void)setObject:(id)value forKey:(NSString *)key {
     if (!key) return;
+    if (value && ![NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
+        CLDLog(@"settings: refused non-plist value for %@", key);
+        return;
+    }
+    id cur = [self persistedValueForKey:key];
+    if (cur == value || (cur && value && [cur isEqual:value])) return;
     if (value) [_db setObject:value forKey:key]; else [_db removeObjectForKey:key];
     [self notifyChanged];
 }
@@ -197,11 +236,13 @@ static BOOL CLDAlwaysOn(NSString *key) {
 // every 30-90 s. An unchanged value is not written at all.
 - (void)setQuietObject:(id)value forKey:(NSString *)key {
     if (!key) return;
+    if (value && ![NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListBinaryFormat_v1_0]) return;
     id cur = [_db objectForKey:key];
     if (cur == value || (value && [cur isEqual:value])) return;
     if (value) [_db setObject:value forKey:key]; else [_db removeObjectForKey:key];
     os_unfair_lock_lock(&gCacheLock);
     [gCache removeObjectForKey:key];
+    gCacheGen++;
     os_unfair_lock_unlock(&gCacheLock);
 }
 
@@ -224,10 +265,16 @@ static BOOL CLDIsSettingKey(NSString *k) {
     dispatch_once(&once, ^{
         prefixes = @[@"cld.", @"app.", @"pip.", @"offline.", @"emoji.", @"links.", @"feature.", @"feed.", @"inbox.", @"stickers.", @"avatar.", @"font.", @"accent.", @"comments.", @"typing.", @"region.", @"videoMeta.", @"notices.", @"privacy.", @"flags.", @"sponsor.", @"chat.", @"video.", @"speed.", @"story.", @"vibe.",
                      @"oled.", @"motionBlur.", @"streak.", @"fun.", @"appIcon.", @"covers.", @"konata.", @"theme.", @"tabbar.", @"menu.",
-                     @"design.", @"newYear.", @"autoScroll.", @"like.", @"seekWave.", @"download.", @"profile.", @"perf.", @"topTabs.", @"hide.", @"fx.", @"update.", @"repost.", @"debug.", @"deleted.", @"ghost."];
-        // konata.sound / konata.image name files that live only on this device.
+                     @"design.", @"newYear.", @"autoScroll.", @"like.", @"seekWave.", @"download.", @"profile.", @"perf.", @"topTabs.", @"hide.", @"fx.", @"update.", @"repost.", @"debug.", @"deleted.", @"ghost.", @"ui.", @"screamer."];
+        // Per-device files, fingerprints, caches, and private state are excluded from settings export/import.
         skip = @[@"streak.journal", @"streak.lastCheck", @"streak.state", @"streak.sent", @"streak.consent", @"streak.known",
-                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"konata.sound", @"konata.image", @"deleted.kept"];
+                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"streak.ledger", @"streak.server.",
+                 @"konata.sound", @"konata.image", @"deleted.kept",
+                 @"sponsor.deviceID", @"sponsor.learnedPack", @"sponsor.learnedVer", @"sponsor.learnModel",
+                 @"update.latest", @"update.latestBuild", @"update.notified",
+                 @"cld.crash.seen", @"cld.flex.lastLog", @"cld.feed.seen", @"cld.emoji.urlMap",
+                 @"comments.bg", @"font.custom", @"font.customCyrillic", @"emoji.font", @"avatar.myFiles",
+                 @"story.watched", @"privacy.lockedChats", @"hide.topTabs.known"];
     });
     if (![k isKindOfClass:NSString.class]) return NO;
     for (NSString *s in skip) if ([k hasPrefix:s]) return NO;

@@ -8,19 +8,26 @@
 #import "CLDStreak.h"
 #import "CLDTheme.h"
 #import "CLDLoc.h"
+#import "CLDPickerHost.h"
 
 // 2.1.10 (owner: «стикеры в выборе огонька не рисуются»): the saved favourites keep "" for a missing link, and
 // `staticURL ?: animateURL` took that empty string, so nothing was loaded; TikTok's picture links also stop working
 // after a while (they are signed). Now every non-empty link is tried in turn and a picture that loaded once is kept on
 // disk under the sticker's id, so it shows even after its link has expired.
 static NSCache<NSString *, UIImage *> *gStickerThumbs;
+static NSString *CLDStickerDir(void) {
+    static NSString *dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"meowtok-stickers"];
+    });
+    return dir;
+}
 static NSString *CLDThumbFile(NSString *sid) {
     if (!sid.length) return nil;
-    NSString *dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"meowtok-stickers"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     NSCharacterSet *bad = [[NSCharacterSet alphanumericCharacterSet] invertedSet];
     NSString *safe = [[sid componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];
-    return [dir stringByAppendingPathComponent:[safe stringByAppendingString:@".png"]];
+    return [CLDStickerDir() stringByAppendingPathComponent:[safe stringByAppendingString:@".png"]];
 }
 static NSArray<NSString *> *CLDStickerURLs(CLDStreakStickerCandidate *c, BOOL animatedFirst) {
     NSMutableArray *out = [NSMutableArray array];
@@ -58,6 +65,10 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
                 [gStickerThumbs setObject:img forKey:key];
                 if (file) {
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        static dispatch_once_t dirOnce;
+                        dispatch_once(&dirOnce, ^{
+                            [NSFileManager.defaultManager createDirectoryAtPath:CLDStickerDir() withIntermediateDirectories:YES attributes:nil error:nil];
+                        });
                         NSData *png = UIImagePNGRepresentation(img);
                         if (png.length && png.length < 2 * 1024 * 1024) [png writeToFile:file atomically:YES];
                     });
@@ -107,6 +118,10 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
         [self.contentView addSubview:_tick];
     }
     return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _tick.frame = CGRectMake(self.contentView.bounds.size.width - 24, 4, 20, 20);
 }
 - (void)setPicked:(BOOL)on {
     self.contentView.layer.borderWidth = on ? 2.5 : 0;
@@ -200,7 +215,20 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
     ]];
     [self showChoice];
     __weak typeof(self) ws = self;
-    [CLDStreak.shared loadFavoritesWithCompletion:^{ ws.items = CLDStreak.shared.ownStickers; [ws reload]; }];
+    [CLDStreak.shared loadFavoritesWithCompletion:^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CLDStickerPickerVC *s = ws;
+            if (!s) return;
+            s.items = CLDStreak.shared.ownStickers;
+            [s reload];
+        });
+    }];
+}
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        [self->_grid.collectionViewLayout invalidateLayout];
+    } completion:nil];
 }
 - (void)reload { [_grid reloadData]; [self showChoice]; }
 - (BOOL)textChosen { return CLDStreak.shared.contentType != CLDStreakContentTypeSticker; }
@@ -222,9 +250,13 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
     }
     _bigText.text = nil;
     _caption.text = c.displayName.length ? c.displayName : CLDL(@"Будет отправлен этот стикер");
+    __weak typeof(self) ws = self;
     __weak UIImageView *wb = _big;
     NSString *sid = c.stickerID;
-    CLDLoadSticker(c, YES, ^(UIImage *img) { if ([[self chosen].stickerID isEqualToString:sid]) wb.image = img; });
+    CLDLoadSticker(c, YES, ^(UIImage *img) {
+        CLDStickerPickerVC *s = ws;
+        if (s && [[s chosen].stickerID isEqualToString:sid]) wb.image = img;
+    });
 }
 - (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)s { return (NSInteger)self.items.count + 1; }
 - (CGSize)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)l sizeForItemAtIndexPath:(NSIndexPath *)ip {
@@ -233,7 +265,6 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
 }
 - (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)ip {
     CLDStickerCell *cell = [cv dequeueReusableCellWithReuseIdentifier:@"s" forIndexPath:ip];
-    cell.tick.frame = CGRectMake(cell.bounds.size.width - 24, 4, 20, 20);
     if (ip.item == 0) {
         cell.image.image = nil;
         cell.text.text = CLDL(@"Аа");
@@ -272,7 +303,11 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
 }
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    if (self.onDone) self.onDone();
+    if (self.isBeingDismissed && self.onDone) {
+        void (^cb)(void) = self.onDone;
+        self.onDone = nil;
+        cb();
+    }
 }
 @end
 
@@ -287,7 +322,5 @@ void CLDShowStickerPicker(UIViewController *host, void (^done)(void)) {
         sh.prefersGrabberVisible = YES;
         sh.preferredCornerRadius = 32;
     }
-    UIViewController *top = host;
-    while (top.presentedViewController) top = top.presentedViewController;
-    [top presentViewController:vc animated:YES completion:nil];
+    [CLDPickerHost present:vc from:host];
 }

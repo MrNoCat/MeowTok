@@ -35,7 +35,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     [a getRed:&r1 green:&g1 blue:&b1 alpha:&a1];
     [b getRed:&r2 green:&g2 blue:&b2 alpha:&a2];
     t = MAX(0, MIN(1, t));
-    return [UIColor colorWithRed:r1 + (r2 - r1) * t green:g1 + (g2 - g1) * t blue:b1 + (b2 - b1) * t alpha:a1 + (a2 - a1) * t];
+    return [[UIColor alloc] initWithRed:r1 + (r2 - r1) * t green:g1 + (g2 - g1) * t blue:b1 + (b2 - b1) * t alpha:a1 + (a2 - a1) * t];
 }
 
 #pragma mark - the phone
@@ -96,6 +96,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     CLDArtTicker *t = [CLDArtTicker new];
     t.view = self;
     _link = [CADisplayLink displayLinkWithTarget:t selector:@selector(tick:)];
+    if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
     _last = 0;
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
@@ -425,6 +426,10 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
 @implementation CLDAvatarArt {
     CALayer *_pic, *_glow;
     CAShapeLayer *_mask;
+    CGSize _lastSize;
+    NSInteger _lastShape;
+    BOOL _lastSpin;
+    BOOL _lastFramed;
 }
 
 + (instancetype)art {
@@ -434,6 +439,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
+        _lastShape = -1;
         self.backgroundColor = UIColor.clearColor;
         self.isAccessibilityElement = YES;
         self.accessibilityLabel = CLDL(@"Как выглядит аватарка");
@@ -451,9 +457,14 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     return self;
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
-- (void)changed:(__unused NSNotification *)n { dispatch_async(dispatch_get_main_queue(), ^{ [self setNeedsLayout]; }); }
+- (void)changed:(__unused NSNotification *)n { dispatch_async(dispatch_get_main_queue(), ^{ _lastShape = -1; [self setNeedsLayout]; }); }
 - (void)setPicture:(UIImage *)picture { _picture = picture; [self setNeedsLayout]; }
-- (void)setFramed:(BOOL)framed { _framed = framed; [self setNeedsLayout]; }
+- (void)setFramed:(BOOL)framed { _framed = framed; _lastFramed = !framed; [self setNeedsLayout]; }
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) [CLDShapes spinLayer:_mask seconds:0 on:NO base:_pic];
+    else [self setNeedsLayout];
+}
 
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -464,18 +475,26 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     if (!(secs >= 1 && secs <= 30)) secs = 8;
     CGFloat d = MIN(96, self.bounds.size.height - 24);
     CGRect a = CGRectMake((self.bounds.size.width - d) / 2, (self.bounds.size.height - d) / 2, d, d);
+    BOOL pathDirty = !CGSizeEqualToSize(_lastSize, self.bounds.size) || _lastShape != shape || _lastSpin != spin;
+    BOOL frameDirty = _lastFramed != self.framed || _lastShape != shape;
+    _lastSize = self.bounds.size;
+    _lastShape = shape;
+    _lastSpin = spin;
+    _lastFramed = self.framed;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _pic.frame = a;
     _pic.contents = (__bridge id)(self.picture.CGImage);
     _pic.backgroundColor = self.picture ? nil : [CLDTheme.shared.accentBright colorWithAlphaComponent:0.5].CGColor;
-    _mask.frame = _pic.bounds;
-    CGRect in = _pic.bounds;
-    _mask.path = (spin ? [CLDShapes spinPathForShape:shape inRect:in] : [CLDShapes avatarPathForShape:shape inRect:in]).CGPath;
+    if (pathDirty) {
+        _mask.frame = _pic.bounds;
+        CGRect in = _pic.bounds;
+        _mask.path = (spin ? [CLDShapes spinPathForShape:shape inRect:in] : [CLDShapes avatarPathForShape:shape inRect:in]).CGPath;
+    }
     // the frame picture is twice the avatar's side, its circle = the avatar
     _glow.frame = CGRectInset(a, -d / 2, -d / 2);
-    _glow.contents = self.framed ? (__bridge id)CLDAvatarFramePreview(200).CGImage : nil;
+    if (frameDirty) _glow.contents = self.framed ? (__bridge id)CLDAvatarFramePreview(200).CGImage : nil;
     [CATransaction commit];
-    [CLDShapes spinLayer:_mask seconds:secs on:spin && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */ base:_pic];
+    [CLDShapes spinLayer:_mask seconds:secs on:(spin && self.window != nil) base:_pic];
 }
 @end

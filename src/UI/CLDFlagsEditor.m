@@ -15,6 +15,7 @@ BOOL CLDFlagFresh(NSString *key);
 
 @interface CLDFlagsEditor : UITableViewController <UISearchResultsUpdating>
 @property (nonatomic, copy) NSArray<NSString *> *keys, *shown;
+@property (nonatomic, copy) NSDictionary<NSString *, id> *seenSnap, *ovSnap;
 @property (nonatomic, strong) UISearchController *search;
 @end
 
@@ -23,10 +24,27 @@ static NSDictionary *CLDOverrides(void) {
     id o = [CLDSettings.shared objectForKey:@"flags.overrides"];
     return [o isKindOfClass:NSDictionary.class] ? o : @{};
 }
+- (void)applyTheme {
+    CLDTheme *t = CLDTheme.shared;
+    UIUserInterfaceStyle style = t.nothingLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    self.overrideUserInterfaceStyle = style;
+    self.navigationController.overrideUserInterfaceStyle = style;
+    self.tableView.backgroundColor = t.bg;
+    self.tableView.separatorColor = t.hairline;
+    UINavigationBar *nb = self.navigationController.navigationBar;
+    nb.tintColor = t.accentBright;
+    UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
+    [ap configureWithOpaqueBackground];
+    ap.backgroundColor = t.bg;
+    ap.titleTextAttributes = @{ NSForegroundColorAttributeName: t.textPrimary };
+    nb.standardAppearance = ap;
+    nb.scrollEdgeAppearance = ap;
+    [self.tableView reloadData];
+}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = CLDL(@"Флаги TikTok");
-    self.tableView.backgroundColor = CLDTheme.shared.bg;
     self.search = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.search.searchResultsUpdater = self;
     self.search.obscuresBackgroundDuringPresentation = NO;
@@ -40,13 +58,18 @@ static NSDictionary *CLDOverrides(void) {
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addKey)],
     ];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyTheme) name:CLDSettingsDidChangeNotification object:nil];
+    [self applyTheme];
     [self reload];
 }
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)reload {
-    NSMutableSet *all = [NSMutableSet setWithArray:CLDFlagsSeen().allKeys];
-    [all addObjectsFromArray:CLDOverrides().allKeys];
+    NSDictionary *seen = CLDFlagsSeen();
     NSDictionary *ov = CLDOverrides();
+    self.seenSnap = seen;
+    self.ovSnap = ov;
+    NSMutableSet *all = [NSMutableSet setWithArray:seen.allKeys];
+    [all addObjectsFromArray:ov.allKeys];
     self.keys = [all.allObjects sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         BOOL oa = ov[a] != nil, ob = ov[b] != nil;
         if (oa != ob) return oa ? NSOrderedAscending : NSOrderedDescending;
@@ -55,8 +78,16 @@ static NSDictionary *CLDOverrides(void) {
     [self updateSearchResultsForSearchController:self.search];
 }
 - (void)updateSearchResultsForSearchController:(UISearchController *)sc {
-    NSString *q = sc.searchBar.text.lowercaseString;
-    self.shown = q.length ? [self.keys filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF CONTAINS[c] %@", q]] : self.keys;
+    NSString *q = sc.searchBar.text;
+    if (q.length) {
+        NSMutableArray<NSString *> *m = [NSMutableArray array];
+        for (NSString *k in self.keys) {
+            if ([k rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) [m addObject:k];
+        }
+        self.shown = m;
+    } else {
+        self.shown = self.keys;
+    }
     [self.tableView reloadData];
 }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)self.shown.count; }
@@ -108,9 +139,12 @@ static id CLDSanitizePlist(id v) {
 }
 // A typed value: a number, true / false, JSON (an object or a list), else the text itself.
 static id CLDParseValue(NSString *t) {
+    NSScanner *scInt = [NSScanner scannerWithString:t];
+    long long ll = 0;
+    if ([scInt scanLongLong:&ll] && scInt.isAtEnd) return @(ll);
     NSScanner *sc = [NSScanner scannerWithString:t];
     double d = 0;
-    if ([sc scanDouble:&d] && sc.isAtEnd) return @(d);
+    if ([sc scanDouble:&d] && sc.isAtEnd && isfinite(d)) return @(d);
     if ([t.lowercaseString isEqualToString:@"true"]) return @YES;
     if ([t.lowercaseString isEqualToString:@"false"]) return @NO;
     if ([t hasPrefix:@"{"] || [t hasPrefix:@"["]) {
@@ -130,7 +164,7 @@ static NSString *CLDShow(id v) {
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:@"f"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"f"];
     NSString *k = self.shown[(NSUInteger)ip.row];
-    id o = CLDOverrides()[k], v = CLDFlagsSeen()[k];
+    id o = self.ovSnap[k], v = self.seenSnap[k];
     c.backgroundColor = CLDTheme.shared.surface;
     c.textLabel.text = o ? [@"● " stringByAppendingString:k] : CLDFlagFresh(k) ? [@"· " stringByAppendingString:k] : k;
     c.textLabel.textColor = o ? CLDTheme.shared.accentBright : CLDTheme.shared.textPrimary;
@@ -150,14 +184,16 @@ static NSString *CLDShow(id v) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     NSString *k = self.shown[(NSUInteger)ip.row];
     __weak typeof(self) ws = self;
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:k message:[CLDL(@"Сейчас: ") stringByAppendingString:CLDShow(CLDFlagsSeen()[k])]
+    id seenVal = self.seenSnap[k];
+    id curOv = self.ovSnap[k];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:k message:[CLDL(@"Сейчас: ") stringByAppendingString:CLDShow(seenVal)]
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
     [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Включить (1)") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { [ws setOverride:@1 forKey:k]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Выключить (0)") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { [ws setOverride:@0 forKey:k]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Своё значение…") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         UIAlertController *in = [UIAlertController alertControllerWithTitle:k message:CLDL(@"число, текст или JSON") preferredStyle:UIAlertControllerStyleAlert];
         // 2.1.7: the current value is in the field to start from (JSON for objects and lists).
-        id cur = CLDOverrides()[k] ?: CLDFlagsSeen()[k];
+        id cur = ws.ovSnap[k] ?: ws.seenSnap[k];
         NSString *curText = nil;
         if ([cur isKindOfClass:NSString.class]) curText = cur;
         else if ([cur isKindOfClass:NSNumber.class]) curText = [cur stringValue];
@@ -166,28 +202,42 @@ static NSString *CLDShow(id v) {
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
         __weak UIAlertController *win = in;
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *b) {
-            NSString *t = [win.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            NSString *t = [win.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             if (!t.length) return;
             [ws setOverride:CLDParseValue(t) forKey:k];
         }]];
         UIViewController *host2 = ws.search.isActive ? (UIViewController *)ws.search : ws;
         [host2 presentViewController:in animated:YES completion:nil];
     }]];
-    if (CLDOverrides()[k])
+    if (curOv)
         [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Как в TikTok") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) { [ws setOverride:nil forKey:k]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
-    ac.popoverPresentationController.sourceView = [tv cellForRowAtIndexPath:ip];
+    UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
+    ac.popoverPresentationController.sourceView = cell;
+    ac.popoverPresentationController.sourceRect = cell.bounds;
     UIViewController *host = self.search.isActive ? (UIViewController *)self.search : self;
     [host presentViewController:ac animated:YES completion:nil];
 }
 - (void)resetAll {
-    [CLDSettings.shared setObject:nil forKey:@"flags.overrides"];
-    [self reload];
+    if (!self.ovSnap.count) return;
+    __weak typeof(self) ws = self;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:CLDL(@"Сбросить всё")
+                                                                message:CLDL(@"Вернуть все флаги как в TikTok?")
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:CLDL(@"Сбросить") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+        [CLDSettings.shared setObject:nil forKey:@"flags.overrides"];
+        [ws reload];
+    }]];
+    UIViewController *host = self.search.isActive ? (UIViewController *)self.search : self;
+    [host presentViewController:ac animated:YES completion:nil];
 }
 @end
 
 void CLDShowFlagsEditor(UIViewController *from) {
+    if (!from || from.presentedViewController) return;
     CLDFlagsEditor *e = [[CLDFlagsEditor alloc] initWithStyle:UITableViewStyleInsetGrouped];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:e];
+    nav.overrideUserInterfaceStyle = CLDTheme.shared.nothingLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     [from presentViewController:nav animated:YES completion:nil];
 }

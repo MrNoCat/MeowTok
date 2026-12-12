@@ -311,6 +311,151 @@ static void CLDShowMeowSplash(void) {
 }
 %end
 
+#pragma mark - Logo hidden behind the notch / Dynamic Island (all iPhones)
+
+@interface CLDNotchLogoWindow : UIWindow
+@property (nonatomic, strong) UIView *pill;
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+- (void)layoutCutoutLogo;
+- (void)applyAccentStyle;
+@end
+
+@implementation CLDNotchLogoWindow
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil; // Never intercept status-bar, scroll-to-top, or Dynamic Island touches
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self layoutCutoutLogo];
+}
+
+- (void)applyAccentStyle {
+    UIColor *acc = CLDTheme.shared.accentBright ?: [UIColor colorWithRed:0.48 green:0.82 blue:0.99 alpha:1];
+    self.pill.backgroundColor = [UIColor colorWithWhite:0.04 alpha:0.94];
+    self.pill.layer.borderColor = [acc colorWithAlphaComponent:0.42].CGColor;
+    self.titleLabel.textColor = UIColor.whiteColor;
+}
+
+- (void)layoutCutoutLogo {
+    CGRect b = self.bounds;
+    if (b.size.width <= 0 || b.size.height <= 0) return;
+    // Hide in landscape so it never floats over fullscreen horizontal video.
+    BOOL landscape = b.size.width > b.size.height;
+    BOOL enabled = [CLDSettings.shared boolForKey:@"ui.notchLogo"] && !CLDModDisabled();
+    self.pill.hidden = landscape || !enabled;
+    if (self.pill.hidden) return;
+
+    CGFloat safeTop = self.safeAreaInsets.top;
+    if (safeTop < 1.0 && self.windowScene) {
+        safeTop = self.windowScene.statusBarManager.statusBarFrame.size.height;
+    }
+
+    CGFloat pillW = 114.0, pillH = 33.0, pillY = 11.0, iconSz = 19.0, fontSz = 12.5;
+    if (safeTop >= 51.0) {
+        // Dynamic Island iPhones (14 Pro / 15 / 15 Pro / 16 / 16 Pro / 17):
+        // Hardware island is 126x37 pt at y=11 (59pt safeTop) or y=14 (62pt safeTop on 16 Pro).
+        // Inset strictly inside the island bounds so zero pixels bleed around the cutout.
+        pillY = (safeTop >= 61.0) ? 15.0 : 12.0;
+        pillW = 114.0;
+        pillH = 33.0;
+        iconSz = 19.0;
+        fontSz = 12.5;
+    } else if (safeTop >= 40.0) {
+        // Notched iPhones (X / XS / XR / 11 / 12 / 12 mini / 13 / 13 mini / 14 / 14 Plus):
+        // Narrowest notch (13/14) is ~162x31 pt at y=0; 122x26 pt fits cleanly behind every notch.
+        pillY = 1.5;
+        pillW = 122.0;
+        pillH = 26.0;
+        iconSz = 17.0;
+        fontSz = 12.0;
+    } else {
+        // Classic Home-button iPhones (SE / 8 / 7): compact top-center badge.
+        pillY = 1.0;
+        pillW = 96.0;
+        pillH = 18.0;
+        iconSz = 13.0;
+        fontSz = 10.5;
+    }
+
+    self.pill.frame = CGRectMake(round((b.size.width - pillW) * 0.5), pillY, pillW, pillH);
+    self.pill.layer.cornerRadius = pillH * 0.5;
+
+    self.titleLabel.font = [CLDTheme.shared displayFontOfSize:fontSz weight:UIFontWeightBold];
+    CGSize textSz = [self.titleLabel sizeThatFits:CGSizeMake(pillW - iconSz - 16.0, pillH)];
+    CGFloat gap = 5.0;
+    CGFloat contentW = iconSz + gap + textSz.width;
+    CGFloat startX = round((pillW - contentW) * 0.5);
+    self.iconView.frame = CGRectMake(startX, round((pillH - iconSz) * 0.5), iconSz, iconSz);
+    self.iconView.layer.cornerRadius = iconSz * 0.28;
+    self.titleLabel.frame = CGRectMake(startX + iconSz + gap, round((pillH - textSz.height) * 0.5), textSz.width, textSz.height);
+}
+
+@end
+
+static CLDNotchLogoWindow *gNotchWindow = nil;
+
+static void CLDRefreshNotchLogo(void) {
+    if (CLDModDisabled()) {
+        gNotchWindow.hidden = YES;
+        gNotchWindow = nil;
+        return;
+    }
+    BOOL enabled = [CLDSettings.shared boolForKey:@"ui.notchLogo"];
+    if (!enabled) {
+        gNotchWindow.hidden = YES;
+        return;
+    }
+    if (!gNotchWindow) {
+        UIWindowScene *scene = nil;
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if ([s isKindOfClass:UIWindowScene.class]) {
+                scene = (UIWindowScene *)s;
+                if (s.activationState == UISceneActivationStateForegroundActive) break;
+            }
+        }
+        if (!scene) return;
+        CLDNotchLogoWindow *w = [[CLDNotchLogoWindow alloc] initWithWindowScene:scene];
+        w.windowLevel = UIWindowLevelStatusBar + 1;
+        w.backgroundColor = UIColor.clearColor;
+        w.userInteractionEnabled = NO;
+
+        UIViewController *vc = [UIViewController new];
+        vc.view.backgroundColor = UIColor.clearColor;
+        vc.view.userInteractionEnabled = NO;
+        w.rootViewController = vc;
+
+        UIView *pill = [UIView new];
+        pill.userInteractionEnabled = NO;
+        pill.layer.cornerCurve = kCACornerCurveContinuous;
+        pill.layer.borderWidth = 0.8;
+        pill.clipsToBounds = YES;
+
+        UIImage *img = [UIImage imageNamed:@"cld_logo"];
+        UIImageView *iv = [[UIImageView alloc] initWithImage:img ?: [UIImage systemImageNamed:@"pawprint.fill"]];
+        iv.contentMode = UIViewContentModeScaleAspectFill;
+        iv.clipsToBounds = YES;
+        iv.tintColor = UIColor.whiteColor;
+        [pill addSubview:iv];
+
+        UILabel *lbl = [UILabel new];
+        lbl.text = @"MeowTok";
+        lbl.textAlignment = NSTextAlignmentLeft;
+        [pill addSubview:lbl];
+
+        [vc.view addSubview:pill];
+        w.pill = pill;
+        w.iconView = iv;
+        w.titleLabel = lbl;
+        gNotchWindow = w;
+    }
+    gNotchWindow.hidden = NO;
+    [gNotchWindow applyAccentStyle];
+    [gNotchWindow layoutCutoutLogo];
+}
+
 %ctor {
     if (CLDModDisabled()) {
         gSplashActive = NO;
@@ -318,13 +463,29 @@ static void CLDShowMeowSplash(void) {
     }
     %init;
     if (objc_getClass("TTVideoEngine")) %init(SplashPlayer);
-    void (^trigger)(NSNotification *) = ^(__unused NSNotification *n) { CLDShowMeowSplash(); };
+    void (^trigger)(NSNotification *) = ^(__unused NSNotification *n) {
+        CLDShowMeowSplash();
+        CLDRefreshNotchLogo();
+    };
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
     [NSNotificationCenter.defaultCenter addObserverForName:UISceneWillConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
-    dispatch_async(dispatch_get_main_queue(), ^{ CLDShowMeowSplash(); });
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        CLDRefreshNotchLogo();
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:@"CLDAdaptiveDidChangeNotification" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        CLDRefreshNotchLogo();
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIDeviceOrientationDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        dispatch_async(dispatch_get_main_queue(), ^{ CLDRefreshNotchLogo(); });
+    }];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CLDShowMeowSplash();
+        CLDRefreshNotchLogo();
+    });
     // Hard safety guard so video playback can never remain paused even if scene activation is delayed.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDReleaseSplashPlayback();
+        CLDRefreshNotchLogo();
     });
 }

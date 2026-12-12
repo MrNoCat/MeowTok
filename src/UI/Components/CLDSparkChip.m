@@ -9,19 +9,22 @@
 //  Liquid Glass — a round accent-tinted lens with a light rim, white glyph;
 //  Nothing UI   — no fill: a hairline ring, a monochrome glyph.
 @implementation CLDSparkChip {
-    CAShapeLayer *_mask;
     CAShapeLayer *_ring;
     CAGradientLayer *_nyGloss;   // New Year: subtle 3D glass bauble highlight
     CAShapeLayer *_nyCap;        // New Year: tiny golden ornament crown at top
     UIImageView *_glyph;
+    CGRect _lastBounds;
+    NSInteger _lastDesign;
 }
 @synthesize glyph = _glyph;
 
 - (instancetype)initWithSymbol:(NSString *)symbol soft:(BOOL)soft {
     if ((self = [super initWithFrame:CGRectZero])) {
         _soft = soft;
-        _mask = [CAShapeLayer layer];
-        self.layer.mask = _mask;
+        _lastDesign = -1;
+        self.layer.name = @"cld.sparkChip";
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.clipsToBounds = YES;
         _ring = [CAShapeLayer layer];
         _ring.fillColor = UIColor.clearColor.CGColor;
         _ring.name = @"cld.chipRing";
@@ -34,13 +37,21 @@
         [self applyTheme];
         // 2.1.45 (owner: «формы Material 3 в меню мода часто не под цвет акцента»): the shape took the accent once, when its
         // row was made; a new accent (or the adaptive interface's live one) left it in the old colour. It follows now.
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyTheme) name:@"CLDSettingsDidChangeNotification" object:nil];
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyTheme) name:@"CLDAdaptiveDidChangeNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onThemeNotice) name:@"CLDSettingsDidChangeNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onThemeNotice) name:@"CLDAdaptiveDidChangeNotification" object:nil];
     }
     return self;
 }
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)onThemeNotice {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self onThemeNotice]; });
+        return;
+    }
+    if (!self.window) return;   // didMoveToWindow refreshes when brought back on screen
+    [self applyTheme];
 }
 
 - (void)setSoft:(BOOL)soft { _soft = soft; [self applyTheme]; }
@@ -72,6 +83,7 @@
             _ring.strokeColor = [gold colorWithAlphaComponent:_soft ? 0.56 : 0.88].CGColor;
             if (!_nyGloss) {
                 _nyGloss = [CAGradientLayer layer];
+                _nyGloss.name = @"cld.nyGloss";
                 _nyGloss.startPoint = CGPointMake(0.15, 0.05);
                 _nyGloss.endPoint = CGPointMake(0.85, 0.85);
                 [self.layer insertSublayer:_nyGloss below:_ring];
@@ -82,6 +94,7 @@
             ];
             if (!_nyCap) {
                 _nyCap = [CAShapeLayer layer];
+                _nyCap.name = @"cld.nyCap";
                 [self.layer addSublayer:_nyCap];
             }
             _nyCap.fillColor = [gold colorWithAlphaComponent:_soft ? 0.65 : 0.92].CGColor;
@@ -111,14 +124,17 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CLDDesign d = CLDTheme.shared.design;
-    UIBezierPath *shape = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2, 2)];
+    if (CGRectEqualToRect(_lastBounds, self.bounds) && _lastDesign == (NSInteger)d) return;
+    _lastBounds = self.bounds;
+    _lastDesign = (NSInteger)d;
+    CGFloat side = MIN(self.bounds.size.width, self.bounds.size.height);
+    if (side < 2) return;
     if (d == CLDDesignMaterial) {
-        // MeowTok signature smooth continuous squircle (distinct from SkyTok's M3 scalloped shapes).
-        CGRect r = CGRectInset(self.bounds, 1.0, 1.0);
-        CGFloat cr = MIN(r.size.width, r.size.height) * 0.32;
-        shape = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:cr];
+        // MeowTok signature smooth continuous squircle (zero offscreen layer.mask!)
+        self.layer.cornerRadius = side * 0.32;
+    } else {
+        self.layer.cornerRadius = side * 0.5;
     }
-    _mask.path = shape.CGPath;
     _ring.frame = self.bounds;
     if (_nyGloss) {
         [CATransaction begin];
@@ -134,10 +150,10 @@
         [CATransaction commit];
     }
     if (d == CLDDesignMaterial) {
-        CGRect r = CGRectInset(self.bounds, 1.6, 1.6);
+        CGRect r = CGRectInset(self.bounds, 0.8, 0.8);
         _ring.path = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:MIN(r.size.width, r.size.height) * 0.30].CGPath;
     } else {
-        _ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 2.6, 2.6)].CGPath;
+        _ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 0.8, 0.8)].CGPath;
     }
     CGFloat g = self.bounds.size.width * (d == CLDDesignNothing ? 0.44 : d == CLDDesignMaterial ? 0.48 : 0.5);
     _glyph.frame = CGRectMake((self.bounds.size.width - g) / 2, (self.bounds.size.height - g) / 2, g, g);

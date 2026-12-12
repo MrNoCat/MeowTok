@@ -32,10 +32,18 @@ static CLDAccentTokens TokensFromColor(UIColor *c) {
 }
 
 static CLDAccentTokens CustomTokens(void) {
-    unsigned hex = 0xA78BFA;
+    static NSString *lastRaw;
+    static CLDAccentTokens lastTok;
+    static BOOL hasLast;
     id v = [CLDSettings.shared objectForKey:@"accent.custom"];
-    if ([v isKindOfClass:NSString.class]) [[NSScanner scannerWithString:v] scanHexInt:&hex];
-    return TokensFromColor([CLDTheme colorFromHex:hex]);
+    NSString *s = [v isKindOfClass:NSString.class] ? (NSString *)v : @"";
+    if (hasLast && [lastRaw isEqualToString:s]) return lastTok;
+    unsigned hex = 0xA78BFA;
+    if (s.length) [[NSScanner scannerWithString:s] scanHexInt:&hex];
+    lastRaw = [s copy];
+    lastTok = TokensFromColor([CLDTheme colorFromHex:hex]);
+    hasLast = YES;
+    return lastTok;
 }
 
 // 0.84: a LIVE accent (adaptive interface: the colour on screen; mood mode: the chosen vibe) wins
@@ -163,7 +171,7 @@ static BOOL CLDAppearanceLight(void) {
     CGFloat r = 0, g = 0, b = 0, a = 1;
     if ([self.accentBright getRed:&r green:&g blue:&b alpha:&a]) {
         CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (lum < 0.28) return UIColor.whiteColor;
+        if (lum < 0.52) return UIColor.whiteColor;
     }
     return self.bg;
 }
@@ -186,7 +194,7 @@ static BOOL CLDAppearanceLight(void) {
 }
 
 + (UIImage *)dotMatrixText:(NSString *)text height:(CGFloat)height color:(UIColor *)color {
-    if (!text.length || height < 4) return nil;
+    if (!text.length || height < 4 || !color) return nil;
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 120; });
@@ -203,6 +211,7 @@ static BOOL CLDAppearanceLight(void) {
     int cols = (int)ceil(ts.width) + 2;
     if (cols < 2 || cols > 1200) return nil;
     uint8_t *px = calloc((size_t)cols * rows, 1);
+    if (!px) return nil;
     CGColorSpaceRef sp = CGColorSpaceCreateDeviceGray();
     CGContextRef cx = CGBitmapContextCreate(px, cols, rows, 8, cols, sp, kCGImageAlphaNone);
     CGColorSpaceRelease(sp);
@@ -217,13 +226,14 @@ static BOOL CLDAppearanceLight(void) {
     CGFloat cell = height / rows;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
     fmt.opaque = NO;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(cols * cell, height) format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
-        [color setFill];
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(cols * cell, height) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        CGContextRef ctx = c.CGContext;
+        CGContextSetFillColorWithColor(ctx, color.CGColor);
         for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
             uint8_t v = px[y * cols + x];
             if (v < 110) continue;
             CGFloat d = cell * (v > 200 ? 0.82 : 0.62);
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x * cell + (cell - d) / 2, y * cell + (cell - d) / 2, d, d)] fill];
+            CGContextFillEllipseInRect(ctx, CGRectMake(x * cell + (cell - d) / 2, y * cell + (cell - d) / 2, d, d));
         }
     }];
     free(px);

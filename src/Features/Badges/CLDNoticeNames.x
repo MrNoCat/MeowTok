@@ -341,12 +341,19 @@ BOOL CLDFlagFresh(NSString *key) {
 static id CLDFlagOverride(NSString *key) {
     static NSDictionary *cache; static CFTimeInterval at;
     CFTimeInterval now = CACurrentMediaTime();
-    if (!cache || now - at > 2) {
+    os_unfair_lock_lock(&gFlagsLock);
+    NSDictionary *local = cache;
+    BOOL stale = (!local || now - at > 2);
+    os_unfair_lock_unlock(&gFlagsLock);
+    if (stale) {
         id o = [CLDSettings.shared objectForKey:@"flags.overrides"];
-        cache = [o isKindOfClass:NSDictionary.class] ? o : @{};
+        local = [o isKindOfClass:NSDictionary.class] ? [o copy] : @{};
+        os_unfair_lock_lock(&gFlagsLock);
+        cache = local;
         at = now;
+        os_unfair_lock_unlock(&gFlagsLock);
     }
-    return cache.count ? cache[key] : nil;
+    return local.count ? local[key] : nil;
 }
 
 %hook BDABTestManager

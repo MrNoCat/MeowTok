@@ -252,7 +252,16 @@ static void CLDLoadThumb(NSString *url, UIImageView *into) {
         UIImage *img = d ? [UIImage imageWithData:d] : nil;
         if (img && (img.size.width > 360 || img.size.height > 360)) {
             CGFloat k = 360.0 / MAX(img.size.width, img.size.height);
-            img = [img imageByPreparingThumbnailOfSize:CGSizeMake(img.size.width * k, img.size.height * k)] ?: img;
+            CGSize sz = CGSizeMake(round(img.size.width * k), round(img.size.height * k));
+            if (@available(iOS 15.0, *)) {
+                img = [img imageByPreparingThumbnailOfSize:sz] ?: img;
+            } else {
+                UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+                fmt.scale = 1.0;
+                img = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
+                    [img drawInRect:CGRectMake(0, 0, sz.width, sz.height)];
+                }] ?: img;
+            }
         }
         if (!img) return;
         [CLDThumbCache() setObject:img forKey:url];
@@ -317,7 +326,8 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
         return;
     }
     BOOL busy = ([top isKindOfClass:CLDSheet.class] && ((CLDSheet *)top)->_closing) || top.isBeingDismissed || top.isBeingPresented;
-    if (busy && n < 25) {
+    if (busy) {
+        if (n >= 25) return;
         __weak UIViewController *wh = host;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIViewController *h = wh;
@@ -325,6 +335,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
         });
         return;
     }
+    if (top.presentedViewController && !top.presentedViewController.isBeingDismissed) return;
     [top presentViewController:self animated:NO completion:nil];
 }
 
@@ -606,7 +617,8 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
 // colour picker): dismissing now would dismiss THAT. This sheet stops taking touches and goes once
 // the other one is closed.
 - (void)dismissWhenFree:(void (^)(void))then attempt:(int)n {
-    if (self.presentedViewController && n < 600) {
+    if (self.presentedViewController) {
+        if (n >= 600) return;
         self.view.userInteractionEnabled = NO;
         self.view.alpha = 0;
         __weak CLDSheet *ws = self;
@@ -711,6 +723,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         __weak CLDSheet *ws = s;
         __weak UIStackView *wb = body;
         __block NSInteger current = selected;
+        __block BOOL picked = NO;
         UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
         [options enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
             UIView *lead = nil;
@@ -742,17 +755,21 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             CLDOn(row, UIControlEventTouchUpInside, ^(CLDSheetRow *sender) {
                 CLDSheet *sh = ws;
                 UIStackView *b = wb;
-                if (!sh || sh->_closing) return;
+                if (!sh || sh->_closing || picked) return;
+                picked = YES;
+                b.userInteractionEnabled = NO;
                 NSInteger idx = sender.tag;
-                if (idx == current) { if (pick) pick(idx); [sh closeThen:nil]; return; }
+                if (idx == current) {
+                    [sh closeThen:^{ if (pick) pick(idx); }];
+                    return;
+                }
                 if (current >= 0 && current < (NSInteger)b.arrangedSubviews.count)
                     CLDMark((CLDSheetRow *)b.arrangedSubviews[current], NO, YES);
                 CLDMark(sender, YES, YES);
                 current = idx;
                 [[UISelectionFeedbackGenerator new] selectionChanged];
-                if (pick) pick(idx);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [ws closeThen:nil];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [ws closeThen:^{ if (pick) pick(idx); }];
                 });
             });
             [body addArrangedSubview:row];
@@ -1093,6 +1110,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             if (i < symbols.count && symbols[i].length) {
                 UIColor *tint = red ? UIColor.systemRedColor : t.accentBright;
                 UIView *badge = [UIView new];
+                badge.layer.name = @"cld.sheetBadge";
                 badge.backgroundColor = [tint colorWithAlphaComponent:0.15];
                 badge.layer.cornerRadius = 10;
                 badge.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1115,6 +1133,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             CLDSheetRow *row = [[CLDSheetRow alloc] initWithTitle:name lead:lead trailing:nil];
             row.tag = (NSInteger)i;
             if (red) {
+                row.fill.layer.name = @"cld.sheetRowFill";
                 row.label.textColor = UIColor.systemRedColor;
                 row.fill.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.09];
                 row.fill.layer.borderColor = [UIColor.systemRedColor colorWithAlphaComponent:0.22].CGColor;

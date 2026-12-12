@@ -1061,6 +1061,7 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
     CALayer *_baseL;
     CALayer *_glowEvenL;
     CALayer *_glowOddL;
+    BOOL _bgPaused;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame bulbCount:(NSInteger)bulbCount compact:(BOOL)compact {
@@ -1071,9 +1072,26 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
         self.userInteractionEnabled = NO;
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
+        self.layer.name = @"cld.nyGarland";
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        [nc addObserver:self selector:@selector(appDidBg) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [nc addObserver:self selector:@selector(appWillFg) name:UIApplicationWillEnterForegroundNotification object:nil];
     }
     return self;
 }
+
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+
+- (void)syncAnimState {
+    BOOL run = (self.window != nil) && !self.hidden && !_bgPaused;
+    float spd = run ? 1.0f : 0.0f;
+    if (_glowEvenL) _glowEvenL.speed = spd;
+    if (_glowOddL)  _glowOddL.speed = spd;
+}
+- (void)appDidBg { _bgPaused = YES; [self syncAnimState]; }
+- (void)appWillFg { _bgPaused = NO; [self syncAnimState]; }
+- (void)didMoveToWindow { [super didMoveToWindow]; [self syncAnimState]; }
+- (void)setHidden:(BOOL)hidden { [super setHidden:hidden]; [self syncAnimState]; }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -1125,6 +1143,7 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
         if (@available(iOS 15.0, *)) tw.preferredFrameRateRange = CAFrameRateRangeMake(15, 24, 24);
         [(p == 0 ? _glowEvenL : _glowOddL) addAnimation:tw forKey:@"ny.tw"];
     }
+    [self syncAnimState];
 }
 @end
 
@@ -1273,23 +1292,57 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
     UIView *_garland;
     UIView *_miniCard;
     UIView *_miniTab;
+    UIView *_orn;
+    UIView *_activePill;
+    UILabel *_t1;
+    UILabel *_t2;
+    UILabel *_badge;
+    UIImageView *_plusIcon;
     NSInteger _builtPal;
+    NSInteger _builtDensity;
     BOOL _builtSnow;
+    BOOL _bgPaused;
     CGSize _builtSize;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.clipsToBounds = YES;
+        self.layer.name = @"cld.nyPreviewBox";
         self.layer.cornerRadius = 20;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _builtPal = -1;
+        _builtDensity = -1;
         [self buildUI];
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        [nc addObserver:self selector:@selector(nyChanged) name:CLDNewYearDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(appDidBg) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [nc addObserver:self selector:@selector(appWillFg) name:UIApplicationWillEnterForegroundNotification object:nil];
     }
     return self;
 }
 
-- (void)buildUI {
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+
+- (void)syncAnimState {
+    BOOL run = (self.window != nil) && !self.hidden && !_bgPaused;
+    if (_snow) {
+        _snow.birthRate = run ? 1.0f : 0.0f;
+        _snow.speed = run ? 1.0f : 0.0f;
+    }
+}
+- (void)appDidBg { _bgPaused = YES; [self syncAnimState]; }
+- (void)appWillFg { _bgPaused = NO; [self syncAnimState]; }
+- (void)didMoveToWindow { [super didMoveToWindow]; [self syncAnimState]; }
+- (void)nyChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self applyPaletteColors];
+        [self setNeedsLayout];
+        [(CLDNewYearGarlandView *)self->_garland rebuild];
+    });
+}
+
+- (void)applyPaletteColors {
     CLDNewYearPalette pal = CLDNewYearCurrentPalette();
     UIColor *acc = [CLDTheme colorFromHex:pal.accent];
     UIColor *sec = [CLDTheme colorFromHex:pal.secondary];
@@ -1299,33 +1352,49 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
     UIColor *txt = [CLDTheme colorFromHex:pal.textPrimary];
     UIColor *mut = [CLDTheme colorFromHex:pal.textMuted];
 
-    self.layer.borderWidth = 1.0;
     self.layer.borderColor = [acc colorWithAlphaComponent:0.42].CGColor;
+    _sky.colors = @[ (id)surf2.CGColor, (id)bg0.CGColor ];
+    _miniCard.backgroundColor = [surf colorWithAlphaComponent:0.94];
+    _miniCard.layer.borderColor = [acc colorWithAlphaComponent:0.35].CGColor;
+    _orn.backgroundColor = [sec colorWithAlphaComponent:0.92];
+    _orn.layer.borderColor = [acc colorWithAlphaComponent:0.85].CGColor;
+    _t1.textColor = txt;
+    _t2.textColor = mut;
+    _badge.textColor = [CLDTheme colorFromHex:pal.pillFg];
+    _badge.backgroundColor = [CLDTheme colorFromHex:pal.pillBg];
+    _miniTab.backgroundColor = [surf2 colorWithAlphaComponent:0.96];
+    _miniTab.layer.borderColor = [acc colorWithAlphaComponent:0.36].CGColor;
+    _activePill.backgroundColor = [acc colorWithAlphaComponent:0.25];
+    _activePill.layer.borderColor = [acc colorWithAlphaComponent:0.65].CGColor;
+    _plusIcon.tintColor = sec;
+}
+
+- (void)buildUI {
+    self.layer.borderWidth = 1.0;
 
     _sky = [CAGradientLayer layer];
-    _sky.colors = @[ (id)surf2.CGColor, (id)bg0.CGColor ];
+    _sky.name = @"cld.nyPreviewSky";
     _sky.startPoint = CGPointMake(0.25, 0);
     _sky.endPoint = CGPointMake(0.75, 1);
     [self.layer insertSublayer:_sky atIndex:0];
 
     // Mini festive card inside preview
     _miniCard = [UIView new];
+    _miniCard.layer.name = @"cld.nyMiniCard";
     _miniCard.translatesAutoresizingMaskIntoConstraints = NO;
-    _miniCard.backgroundColor = [surf colorWithAlphaComponent:0.94];
     _miniCard.layer.cornerRadius = 15;
     _miniCard.layer.cornerCurve = kCACornerCurveContinuous;
     _miniCard.layer.borderWidth = 1.0;
-    _miniCard.layer.borderColor = [acc colorWithAlphaComponent:0.35].CGColor;
     [self addSubview:_miniCard];
 
     // Ornament icon inside mini card
     UIView *orn = [UIView new];
+    orn.layer.name = @"cld.nyOrn";
     orn.translatesAutoresizingMaskIntoConstraints = NO;
-    orn.backgroundColor = [sec colorWithAlphaComponent:0.92];
     orn.layer.cornerRadius = 16;
     orn.layer.borderWidth = 1.4;
-    orn.layer.borderColor = [acc colorWithAlphaComponent:0.85].CGColor;
     [_miniCard addSubview:orn];
+    _orn = orn;
 
     UIImageView *sfIcon = [[UIImageView alloc] initWithImage:CLDNewYearSnowflakeImage(20, YES)];
     sfIcon.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1335,44 +1404,43 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
     t1.translatesAutoresizingMaskIntoConstraints = NO;
     t1.text = CLDL(@"Новогодний MeowTok");
     t1.font = [CLDTheme.shared displayFontOfSize:14.5 weight:UIFontWeightBold];
-    t1.textColor = txt;
     [_miniCard addSubview:t1];
+    _t1 = t1;
 
     UILabel *t2 = [UILabel new];
     t2.translatesAutoresizingMaskIntoConstraints = NO;
     t2.text = CLDL(@"Снег · гирлянда · сугробы · 2026");
     t2.font = [CLDTheme.shared bodyFontOfSize:11.5 weight:UIFontWeightMedium];
-    t2.textColor = mut;
     [_miniCard addSubview:t2];
+    _t2 = t2;
 
     UILabel *badge = [UILabel new];
+    badge.layer.name = @"cld.nyBadge";
     badge.translatesAutoresizingMaskIntoConstraints = NO;
     badge.text = @" 2026 ";
     badge.font = [CLDTheme.shared displayFontOfSize:11 weight:UIFontWeightHeavy];
-    badge.textColor = [CLDTheme colorFromHex:pal.pillFg];
-    badge.backgroundColor = [CLDTheme colorFromHex:pal.pillBg];
     badge.layer.cornerRadius = 9;
     badge.layer.masksToBounds = YES;
     badge.textAlignment = NSTextAlignmentCenter;
     [_miniCard addSubview:badge];
+    _badge = badge;
 
     // Mini festive bottom tab bar capsule
     _miniTab = [UIView new];
+    _miniTab.layer.name = @"cld.nyMiniTab";
     _miniTab.translatesAutoresizingMaskIntoConstraints = NO;
-    _miniTab.backgroundColor = [surf2 colorWithAlphaComponent:0.96];
     _miniTab.layer.cornerRadius = 15;
     _miniTab.layer.cornerCurve = kCACornerCurveContinuous;
     _miniTab.layer.borderWidth = 1.0;
-    _miniTab.layer.borderColor = [acc colorWithAlphaComponent:0.36].CGColor;
     [self addSubview:_miniTab];
 
     UIView *activePill = [UIView new];
+    activePill.layer.name = @"cld.nyActivePill";
     activePill.translatesAutoresizingMaskIntoConstraints = NO;
-    activePill.backgroundColor = [acc colorWithAlphaComponent:0.25];
     activePill.layer.cornerRadius = 11;
     activePill.layer.borderWidth = 0.8;
-    activePill.layer.borderColor = [acc colorWithAlphaComponent:0.65].CGColor;
     [_miniTab addSubview:activePill];
+    _activePill = activePill;
 
     UIStackView *icons = [UIStackView new];
     icons.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1390,7 +1458,7 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
     for (NSUInteger i = 0; i < tabImgs.count; i++) {
         UIImageView *iv = [[UIImageView alloc] initWithImage:tabImgs[i]];
         iv.contentMode = UIViewContentModeScaleAspectFit;
-        if (i == 2) iv.tintColor = sec;
+        if (i == 2) _plusIcon = iv;
         [icons addArrangedSubview:iv];
     }
     [_miniTab addSubview:icons];
@@ -1398,6 +1466,7 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
     _garland = CLDNewYearMakeGarlandView(CGRectZero, 9, YES);
     _garland.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_garland];
+    [self applyPaletteColors];
 
     [NSLayoutConstraint activateConstraints:@[
         [_garland.topAnchor constraintEqualToAnchor:self.topAnchor],
@@ -1459,16 +1528,20 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
     CLDNewYearApplySnowCap(_miniCard, 15, 7.5, wantFrost);
     CLDNewYearApplySnowCap(_miniTab, 15, 5.5, wantFrost);
 
-    if (!CGSizeEqualToSize(_builtSize, self.bounds.size) || _builtSnow != wantSnow || _builtPal != CLDNewYearPaletteIndex()) {
+    NSInteger wantDensity = CLDNewYearSnowDensity();
+    NSInteger wantPal = CLDNewYearPaletteIndex();
+    if (!CGSizeEqualToSize(_builtSize, self.bounds.size) || _builtSnow != wantSnow || _builtPal != wantPal || _builtDensity != wantDensity) {
         _builtSize = self.bounds.size;
         _builtSnow = wantSnow;
-        _builtPal = CLDNewYearPaletteIndex();
+        _builtPal = wantPal;
+        _builtDensity = wantDensity;
         [_snow removeFromSuperlayer];
         _snow = nil;
         if (wantSnow && self.bounds.size.width > 40) {
-            _snow = CLDNewYearMakeSnowLayer(self.bounds, CLDNewYearSnowDensity());
+            _snow = CLDNewYearMakeSnowLayer(self.bounds, wantDensity);
             _snow.zPosition = 50;
             [self.layer addSublayer:_snow];
+            [self syncAnimState];
         }
     }
 }
@@ -1594,8 +1667,9 @@ void CLDNewYearRefreshGlobalOverlay(void) {
             gOverlayVC = [CLDNewYearOverlayVC new];
             gOverlayWin.rootViewController = gOverlayVC;
         }
-        gOverlayWin.hidden = NO;
-        [gOverlayVC syncDecorations];
+        BOOL active = (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground);
+        gOverlayWin.hidden = !active;
+        if (active) [gOverlayVC syncDecorations];
     });
 }
 

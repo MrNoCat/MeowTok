@@ -25,17 +25,31 @@ void CLDVersionGateShow(void);
 
 static void CLDPresentModSettings(void) {
     if (CLDModDisabled()) { CLDVersionGateShow(); return; }   // 2.1.1: a revoked version has no menu
-    UIWindow *key = nil;
+    UIWindow *key = nil, *fallback = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if (![s isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *w in ((UIWindowScene *)s).windows) { if (w.isKeyWindow) { key = w; break; } }
+        BOOL active = (s.activationState == UISceneActivationStateForegroundActive);
+        for (UIWindow *w in ((UIWindowScene *)s).windows) {
+            if (w.isKeyWindow && active) { key = w; break; }
+            if (!fallback && !w.hidden && w.rootViewController) fallback = w;
+        }
         if (key) break;
     }
-    UIViewController *top = key.rootViewController;
-    while (top.presentedViewController) top = top.presentedViewController;
-    if (!top) return;
-    if ([top isKindOfClass:UINavigationController.class] &&
-        [((UINavigationController *)top).viewControllers.firstObject isKindOfClass:CLDSettingsViewController.class]) return; // already open
+    if (!key) key = fallback;
+    UIViewController *root = key.rootViewController;
+    if (!root) return;
+    // Walk the entire presentation chain so opening a modal over Settings cannot stack a second Settings VC.
+    UIViewController *top = root;
+    for (UIViewController *c = root; c; c = c.presentedViewController) {
+        if ([c isKindOfClass:CLDSettingsViewController.class]) return;
+        if ([c isKindOfClass:UINavigationController.class]) {
+            for (UIViewController *v in ((UINavigationController *)c).viewControllers) {
+                if ([v isKindOfClass:CLDSettingsViewController.class]) return;
+            }
+        }
+        top = c;
+    }
+    if (top.isBeingPresented || top.isBeingDismissed) return;
     CLDSettingsViewController *vc = [CLDSettingsViewController new];
     @try { vc.uiSnapshot = CLDUIDump(); } @catch (__unused NSException *e) {}
     // The video on screen behind the menu: downloadable from the menu even when TikTok
@@ -53,6 +67,8 @@ static void CLDPresentModSettings(void) {
 
 static AWESettingSectionModel *CLDEntrySection(void) {
     AWESettingItemModel *item = [[%c(AWESettingItemModel) alloc] init];
+    AWESettingSectionModel *section = [[%c(AWESettingSectionModel) alloc] init];
+    if (!item || !section) return nil;
     item.identifier  = @"claudetok.mod";
     item.title       = CLDL(@"Настройки мода");
     item.detail      = @"meowtok";
@@ -61,7 +77,6 @@ static AWESettingSectionModel *CLDEntrySection(void) {
     item.isEnable    = YES;
     item.cellTappedBlock = ^{ CLDPresentModSettings(); };
 
-    AWESettingSectionModel *section = [[%c(AWESettingSectionModel) alloc] init];
     section.type = 0;
     section.sectionHeaderTitle  = @"meowtok";
     section.sectionHeaderHeight = 40;
@@ -85,8 +100,10 @@ static AWESettingSectionModel *CLDEntrySection(void) {
             }
         }
 
+        AWESettingSectionModel *entry = CLDEntrySection();
+        if (!entry) return;
         NSMutableArray *sections = current ? [current mutableCopy] : [NSMutableArray array];
-        [sections insertObject:CLDEntrySection() atIndex:0];
+        [sections insertObject:entry atIndex:0];
         vm.sectionDataArray = sections;
         [self.tableView reloadData];
         CLDLog(@"mod entry injected into %@", NSStringFromClass(self.class));
@@ -97,142 +114,11 @@ static AWESettingSectionModel *CLDEntrySection(void) {
 
 %end
 
-// ---- Main settings page: banner above the first section ----
+// ---- Main settings page: native-style row above the first section ----
 
-static const NSInteger kCLDBannerTag = 0xC1D7;
-__attribute__((unused)) static const CGFloat kCLDBannerH = 84;   // 2.1.6: the card of 2.0 again (68) + gaps
 static char kCLDInsetKey;                    // inset.top we last applied
 static char kCLDBaseInsetKey;                // TikTok's own inset.top under ours
-
-@interface CLDEntryBanner : UIControl
-@end
-
-// 2.1.6 (owner: «верни старую кнопку меню мода в настройках, просто сделай её более с формами Material 3»; «плашка
-// «меню мода» вверху настроек лагает, из-за чего цвет серый и непонятный»). The 2.0 card is back — the logo, «Настройки
-// мода», a subtitle, a chevron — in Material 3 shapes: a large-radius card in a SOLID tonal colour of the accent (the
-// blurred surface over TikTok's page was what came out grey and stuttered), the logo in the M3 «cookie» shape, the
-// chevron in a tonal circle (an M3 icon button). It follows TikTok's own light / dark page.
-#import "CLDShapes.h"
-#import "CLDVersion.h"
-@implementation CLDEntryBanner {
-    UIView *_card, *_chevBG;
-    UIImageView *_logo, *_chev;
-    UILabel *_title, *_sub;
-    CAShapeLayer *_logoMask;
-}
-- (instancetype)init {
-    if ((self = [super initWithFrame:CGRectZero])) {
-        CLDTheme *t = CLDTheme.shared;
-        _card = [UIView new];
-        _card.userInteractionEnabled = NO;
-        _card.translatesAutoresizingMaskIntoConstraints = NO;
-        _card.layer.cornerRadius = 24;   // M3 «large» shape
-        _card.layer.cornerCurve = kCACornerCurveContinuous;
-        [self addSubview:_card];
-
-        _logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"cld_logo"]];
-        _logo.contentMode = UIViewContentModeScaleAspectFill;
-        _logo.translatesAutoresizingMaskIntoConstraints = NO;
-        _logoMask = [CAShapeLayer layer];
-        _logo.layer.mask = _logoMask;
-
-        _title = [UILabel new];
-        _title.text = CLDL(@"Настройки мода");
-        _title.font = [t displayFontOfSize:17 weight:UIFontWeightSemibold];
-        _sub = [UILabel new];
-        _sub.text = [NSString stringWithFormat:@"MeowTok %@", CLDVersionString()];
-        _sub.font = [t bodyFontOfSize:13 weight:UIFontWeightRegular];
-        UIStackView *texts = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _sub]];
-        texts.axis = UILayoutConstraintAxisVertical;
-        texts.spacing = 2;
-        texts.translatesAutoresizingMaskIntoConstraints = NO;
-
-        _chevBG = [UIView new];
-        _chevBG.translatesAutoresizingMaskIntoConstraints = NO;
-        _chevBG.layer.cornerRadius = 18;
-        _chev = [[UIImageView alloc] initWithImage:
-            [UIImage systemImageNamed:@"chevron.right" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightBold]]];
-        _chev.contentMode = UIViewContentModeCenter;
-        _chev.translatesAutoresizingMaskIntoConstraints = NO;
-        [_chevBG addSubview:_chev];
-        for (UIView *v in @[_logo, texts, _chevBG]) [_card addSubview:v];
-
-        [NSLayoutConstraint activateConstraints:@[
-            [_card.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
-            [_card.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
-            [_card.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
-            [_card.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
-            [_logo.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:12],
-            [_logo.centerYAnchor constraintEqualToAnchor:_card.centerYAnchor],
-            [_logo.widthAnchor constraintEqualToConstant:44],
-            [_logo.heightAnchor constraintEqualToConstant:44],
-            [texts.leadingAnchor constraintEqualToAnchor:_logo.trailingAnchor constant:14],
-            [texts.centerYAnchor constraintEqualToAnchor:_card.centerYAnchor],
-            [texts.trailingAnchor constraintLessThanOrEqualToAnchor:_chevBG.leadingAnchor constant:-10],
-            [_chevBG.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-14],
-            [_chevBG.centerYAnchor constraintEqualToAnchor:_card.centerYAnchor],
-            [_chevBG.widthAnchor constraintEqualToConstant:36],
-            [_chevBG.heightAnchor constraintEqualToConstant:36],
-            [_chev.centerXAnchor constraintEqualToAnchor:_chevBG.centerXAnchor constant:1],
-            [_chev.centerYAnchor constraintEqualToAnchor:_chevBG.centerYAnchor],
-        ]];
-        [self addTarget:self action:@selector(cldTap) forControlEvents:UIControlEventTouchUpInside];
-        self.accessibilityLabel = CLDL(@"Настройки мода");
-        self.accessibilityTraits = UIAccessibilityTraitButton;
-        self.isAccessibilityElement = YES;
-        [self applyColors];
-    }
-    return self;
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    // 2.1.8 (owner: «иногда аватарка мода на половину формы на обложке меню мода в настройках»): the mask was cut to the
-    // logo's bounds before its own card had laid it out (a size of the moment, often half). The logo is always 44 pt.
-    CGRect b = CGRectMake(0, 0, 44, 44);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _logoMask.frame = b;
-    _logoMask.path = [CLDShapes avatarPathForShape:2 inRect:b].CGPath;
-    [CATransaction commit];
-}
-- (void)traitCollectionDidChange:(UITraitCollection *)prev {
-    [super traitCollectionDidChange:prev];
-    [self applyColors];
-}
-// Tonal colours of the accent's hue on TikTok's page: a container tone the text reads on in either theme.
-- (void)applyColors {
-    BOOL light = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
-    CGFloat h = 0, s = 0, b = 0, a = 1;
-    [CLDTheme.shared.accentBright getHue:&h saturation:&s brightness:&b alpha:&a];
-    if (s < 0.08) s = 0;   // a grey accent stays grey
-    _card.backgroundColor = light ? [UIColor colorWithHue:h saturation:s * 0.22 brightness:0.95 alpha:1]
-                                  : [UIColor colorWithHue:h saturation:s * 0.35 brightness:0.19 alpha:1];
-    _title.textColor = light ? [UIColor colorWithWhite:0.08 alpha:1] : [UIColor colorWithWhite:0.97 alpha:1];
-    _sub.textColor = light ? [UIColor colorWithWhite:0 alpha:0.55] : [UIColor colorWithWhite:1 alpha:0.6];
-    _chevBG.backgroundColor = light ? [UIColor colorWithHue:h saturation:s * 0.45 brightness:0.86 alpha:1]
-                                    : [UIColor colorWithHue:h saturation:s * 0.55 brightness:0.32 alpha:1];
-    _chev.tintColor = light ? [UIColor colorWithHue:h saturation:MIN(1, s * 1.1) brightness:0.38 alpha:1]
-                            : [UIColor colorWithHue:h saturation:s * 0.6 brightness:0.95 alpha:1];
-    _logo.backgroundColor = _chevBG.backgroundColor;
-}
-- (void)setHighlighted:(BOOL)h {
-    [super setHighlighted:h];
-    [UIView animateWithDuration:h ? 0.12 : 0.35 delay:0 usingSpringWithDamping:h ? 1 : 0.6 initialSpringVelocity:0
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-        self->_card.transform = h ? CGAffineTransformMakeScale(0.97, 0.97) : CGAffineTransformIdentity;
-        self->_card.alpha = h ? 0.9 : 1;
-    } completion:nil];
-}
-- (void)cldTap { CLDPresentModSettings(); }
-@end
-
-// 2.1.31 (owner: «переделай кнопку перехода в меню мода, она должна быть как системная, прямо сверху «Управление
-// публикациями» или той, что самая верхняя; надпись «Настройки MeowTok», иконка — небольшое облачко»). The card is gone:
-// a row of TikTok's own look stands right above TikTok's first group of rows — its fill, corners, height, text face and
-// colours read off TikTok's first row, a small cloud where TikTok has its icon, a chevron at the end. Room is made by
-// the list itself (that section's top inset, through IGListKit's adapter); if the list ignores it, the row goes above
-// the topmost content with the inset of the old card.
-static const NSInteger kCLDRowTag = 0xC1D8;
+static char kCLDRowObjKey;                   // associated CLDEntryRow on collectionView
 static const CGFloat kCLDRowH = 52, kCLDRowGap = 10;
 static char kCLDSectionKey;   // on the list: the section our row stands above
 static char kCLDFallbackKey;  // on the list: the list ignored the room, the row is put on top
@@ -241,6 +127,7 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UIImageView *icon, *chev;
 @property (nonatomic, strong) UILabel *title;
+@property (nonatomic, assign) BOOL lookCopied;
 @end
 @implementation CLDEntryRow
 - (instancetype)init {
@@ -272,6 +159,15 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 - (void)applyAccent {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self applyAccent]; });
+        return;
+    }
+    NSString *t = CLDL(@"Настройки MeowTok");
+    if (![_title.text isEqualToString:t]) {
+        _title.text = t;
+        self.accessibilityLabel = t;
+    }
     UIColor *acc = CLDTheme.shared.accentBright;
     _icon.tintColor = acc;
     _chev.tintColor = [acc colorWithAlphaComponent:0.85];
@@ -280,31 +176,28 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
     [super didMoveToWindow];
     if (self.window) [self applyAccent];
 }
-// TikTok's first row: its card (TUXCellContentView), its words (TUXLabel) and its icon, as samples.
+// TikTok's first row: its card (TUXCellContentView) and its words (TUXLabel), as samples.
 - (void)copyLookFrom:(UIView *)cell {
     UIView *content = nil;
     UILabel *label = nil;
-    UIImageView *img = nil, *disc = nil;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell];
     for (int n = 0; q.count && n < 80; n++) {
         UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-        NSString *cn = NSStringFromClass(v.class);
-        if (!content && [cn containsString:@"CellContentView"]) content = v;
+        if (!content && [NSStringFromClass(v.class) containsString:@"CellContentView"]) content = v;
         if (!label && [v isKindOfClass:UILabel.class] && ((UILabel *)v).text.length) label = (UILabel *)v;
-        if ([v isKindOfClass:UIImageView.class] && !v.hidden) {
-            BOOL inDisc = [NSStringFromClass(v.superview.class) containsString:@"Disclosure"] || [NSStringFromClass(v.superview.superview.class) containsString:@"Disclosure"];
-            if (inDisc && !disc) disc = (UIImageView *)v; else if (!inDisc && !img) img = (UIImageView *)v;
-        }
+        if (content && label) break;
         [q addObjectsFromArray:v.subviews];
     }
+    UIColor *bg = [content.backgroundColor resolvedColorWithTraitCollection:self.traitCollection];
     CGFloat bgA = 0;
-    BOOL hasBg = content.backgroundColor && [content.backgroundColor getRed:NULL green:NULL blue:NULL alpha:&bgA] && bgA > 0.05;
-    if (!hasBg && content.backgroundColor) hasBg = [content.backgroundColor getWhite:NULL alpha:&bgA] && bgA > 0.05;
+    BOOL hasBg = bg && (([bg getRed:NULL green:NULL blue:NULL alpha:&bgA] && bgA > 0.05) ||
+                        ([bg getWhite:NULL alpha:&bgA] && bgA > 0.05));
     _card.backgroundColor = hasBg ? content.backgroundColor : UIColor.secondarySystemBackgroundColor;
     CGFloat r = content.layer.cornerRadius;
     _card.layer.cornerRadius = r > 1 ? r : 12;
     if (label) { _title.font = label.font; _title.textColor = label.textColor; }
     else { _title.font = [UIFont systemFontOfSize:16]; _title.textColor = UIColor.labelColor; }
+    _lookCopied = YES;
     [self applyAccent];
 }
 - (void)layoutSubviews {
@@ -331,24 +224,19 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
 }
 %end
 
-static void CLDAttachSettingsRow(UIViewController *vc) {
+static void CLDAttachSettingsRow(UIViewController *vc, BOOL forceLook) {
     if (!vc || ![vc respondsToSelector:@selector(collectionView)]) return;
     @try {
         UICollectionView *cv = [(id)vc collectionView];
         if (![cv isKindOfClass:UICollectionView.class] || cv.bounds.size.width < 10) return;
-        [[cv viewWithTag:kCLDBannerTag] removeFromSuperview];   // the old card
-        CLDEntryRow *row = (CLDEntryRow *)[cv viewWithTag:kCLDRowTag];
+        CLDEntryRow *row = objc_getAssociatedObject(cv, &kCLDRowObjKey);
         BOOL fresh = row == nil;
-        if (fresh) { row = [CLDEntryRow new]; row.tag = kCLDRowTag; [cv addSubview:row]; }
-        if (row.superview != cv) [cv addSubview:row];
-        row.hidden = NO;
-        row.alpha = 1;
-        // Pick any visible TikTok settings cell ONLY for copying card/font/text colors.
-        Class rowCls = NSClassFromString(@"TTKSettingsCollectionViewCell");
-        UICollectionViewCell *sample = nil;
-        for (UICollectionViewCell *c in cv.visibleCells) {
-            if ((!rowCls || [c isKindOfClass:rowCls]) && !c.hidden) { sample = c; break; }
+        if (fresh) {
+            row = [CLDEntryRow new];
+            objc_setAssociatedObject(cv, &kCLDRowObjKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [cv addSubview:row];
         }
+        if (row.superview != cv) [cv addSubview:row];
         // Anchor strictly to the VERY FIRST item (first non-empty section, item 0) using layout attributes
         // (NOT cv.visibleCells!), so scrolling down never drags the row onto item 1/2 («Предпочитаемый контент»).
         NSIndexPath *firstIP = nil;
@@ -357,24 +245,37 @@ static void CLDAttachSettingsRow(UIViewController *vc) {
             if ([cv numberOfItemsInSection:s] > 0) { firstIP = [NSIndexPath indexPathForItem:0 inSection:s]; break; }
         }
         UICollectionViewLayoutAttributes *firstAttr = firstIP ? [cv layoutAttributesForItemAtIndexPath:firstIP] : nil;
+        if (!firstIP || !firstAttr || CGRectIsEmpty(firstAttr.frame)) {
+            // Collection view has not laid out sections yet — wait rather than prematurely inflating contentInset.top.
+            row.hidden = YES;
+            return;
+        }
+        row.hidden = NO;
+        row.alpha = 1;
+        // Only copy cell look on first attach or explicit trait change (avoids 80-node BFS on every scroll/layout pass).
+        if (forceLook || !row.lookCopied) {
+            Class rowCls = NSClassFromString(@"TTKSettingsCollectionViewCell");
+            for (UICollectionViewCell *c in cv.visibleCells) {
+                if ((!rowCls || [c isKindOfClass:rowCls]) && !c.hidden) { [row copyLookFrom:c]; break; }
+            }
+        }
         BOOL fallback = objc_getAssociatedObject(cv, &kCLDFallbackKey) != nil;
-        if (firstIP && firstAttr && !CGRectIsEmpty(firstAttr.frame) && !fallback) {
+        if (!fallback) {
             NSNumber *had = objc_getAssociatedObject(cv, &kCLDSectionKey);
             if (!had || had.integerValue != firstIP.section) {
                 objc_setAssociatedObject(cv, &kCLDSectionKey, @(firstIP.section), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [cv.collectionViewLayout invalidateLayout];
+                [cv layoutIfNeeded];
                 CLDLog(@"settings row: room above section %ld", (long)firstIP.section);
-                __weak UIViewController *wvc = vc;
-                dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
-                return;
+                firstAttr = [cv layoutAttributesForItemAtIndexPath:firstIP];
+                if (!firstAttr || CGRectIsEmpty(firstAttr.frame)) return;
             }
             CGFloat firstY = CGRectGetMinY(firstAttr.frame);
             CGFloat top = firstY - kCLDRowGap - kCLDRowH;
             BOOL clear = (top >= -2);
             if (clear) {
                 for (UIView *v in cv.subviews) {
-                    if (v == row || v.hidden || v.alpha < 0.01 || [v isKindOfClass:UIImageView.class]) continue;
-                    if (![v isKindOfClass:UICollectionViewCell.class]) continue;
+                    if (v == row || v.hidden || v.alpha < 0.01 || ![v isKindOfClass:UICollectionViewCell.class]) continue;
                     CGRect f = v.frame;
                     if (CGRectGetMaxY(f) > top + 2 && CGRectGetMinY(f) < firstY - 2) { clear = NO; break; }
                 }
@@ -384,14 +285,13 @@ static void CLDAttachSettingsRow(UIViewController *vc) {
                 [cv.collectionViewLayout invalidateLayout];
                 CLDLog(@"settings row: no clear room above (0,0), falling back to top inset");
                 __weak UIViewController *wvc = vc;
-                dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
-                return;
-            } else {
-                if (sample) [row copyLookFrom:sample];
-                row.frame = CGRectMake(0, top, cv.bounds.size.width, kCLDRowH);
-                [cv bringSubviewToFront:row];
+                dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc, NO); });
                 return;
             }
+            CGRect target = CGRectMake(0, top, cv.bounds.size.width, kCLDRowH);
+            if (!CGRectEqualToRect(row.frame, target)) row.frame = target;
+            if (cv.subviews.lastObject != row) [cv bringSubviewToFront:row];
+            return;
         }
         // Fallback: pinned cleanly above the entire collection view via contentInset.top (never overlaps any cell).
         UIEdgeInsets inset = cv.contentInset;
@@ -412,9 +312,9 @@ static void CLDAttachSettingsRow(UIViewController *vc) {
             objc_setAssociatedObject(cv, &kCLDBaseInsetKey, @(base), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (fresh) cv.contentOffset = CGPointMake(0, -cv.adjustedContentInset.top);
         }
-        if (sample) [row copyLookFrom:sample];
-        row.frame = CGRectMake(0, top - kCLDRowH - kCLDRowGap, cv.bounds.size.width, kCLDRowH);
-        [cv bringSubviewToFront:row];
+        CGRect target = CGRectMake(0, top - kCLDRowH - kCLDRowGap, cv.bounds.size.width, kCLDRowH);
+        if (!CGRectEqualToRect(row.frame, target)) row.frame = target;
+        if (cv.subviews.lastObject != row) [cv bringSubviewToFront:row];
     } @catch (NSException *e) {
         CLDLog(@"settings row failed: %@", e.reason);
     }
@@ -427,33 +327,33 @@ static void CLDAttachSettingsRow(UIViewController *vc) {
     UIViewController *vc = (UIViewController *)self;
     if (!previous || previous.userInterfaceStyle == vc.traitCollection.userInterfaceStyle) return;
     __weak UIViewController *wvc = vc;
-    dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc); });
+    dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc, YES); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CLDAttachSettingsRow(wvc);
+        CLDAttachSettingsRow(wvc, YES);
     });
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     __weak UIViewController *wvc = (UIViewController *)self;
-    CLDAttachSettingsRow(wvc);
+    CLDAttachSettingsRow(wvc, NO);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CLDAttachSettingsRow(wvc);
+        CLDAttachSettingsRow(wvc, NO);
     });
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     __weak UIViewController *wvc = (UIViewController *)self;
-    CLDAttachSettingsRow(wvc);
+    CLDAttachSettingsRow(wvc, NO);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CLDAttachSettingsRow(wvc);
+        CLDAttachSettingsRow(wvc, NO);
     });
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    CLDAttachSettingsRow((UIViewController *)self);
+    CLDAttachSettingsRow((UIViewController *)self, NO);
 }
 
 %end
@@ -488,17 +388,24 @@ static void CLDWatchKeyboard(void) {
 static void CLDTrackTwoFinger(UIEvent *event, UIWindow *w) {
     if (event.type != UIEventTypeTouches) return;
     CLDWatchKeyboard();
-    NSString *wc = NSStringFromClass(w.class);
-    if (gKeyboardUp || [wc containsString:@"Keyboard"] || [wc containsString:@"TextEffects"]) { gTapActive = NO; gLastTapAt = 0; return; }
+    if (gKeyboardUp) { gTapActive = NO; gLastTapAt = 0; return; }
+    static Class kbWin1, kbWin2;
+    static dispatch_once_t kbOnce;
+    dispatch_once(&kbOnce, ^{
+        kbWin1 = NSClassFromString(@"UIRemoteKeyboardWindow");
+        kbWin2 = NSClassFromString(@"UITextEffectsWindow");
+    });
+    if ((kbWin1 && [w isKindOfClass:kbWin1]) || (kbWin2 && [w isKindOfClass:kbWin2])) { gTapActive = NO; gLastTapAt = 0; return; }
     NSSet<UITouch *> *all = [event touchesForWindow:w];
     if (!all.count) return;
     // 0.68 (owner: «убери всё, что может мешать проводнику»): while Files / share is on screen the
     // touches are not looked at at all (checked once, when a gesture starts).
     if (!gTapActive) {
-        extern BOOL CLDSystemSheetUp(void);
         BOOL began = NO;
         for (UITouch *x in all) if (x.phase == UITouchPhaseBegan) { began = YES; break; }
-        if (!began || CLDSystemSheetUp()) { gLastTapAt = 0; return; }
+        if (!began) return;   // trailing Ended/Moved between Tap 1 and Tap 2 must NOT clear gLastTapAt
+        extern BOOL CLDSystemSheetUp(void);
+        if (CLDSystemSheetUp()) { gLastTapAt = 0; return; }
     }
     if (!gTapStarts) gTapStarts = [NSMapTable weakToStrongObjectsMapTable];
     NSTimeInterval now = event.timestamp;

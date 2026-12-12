@@ -160,25 +160,35 @@ static void CLDDrawArt(NSString *k, CLDArtInk c) {
         self.backgroundColor = UIColor.clearColor;
         self.userInteractionEnabled = NO;
         self.contentMode = UIViewContentModeRedraw;
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(themeChanged) name:CLDSettingsDidChangeNotification object:nil];
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        for (NSString *n in @[CLDSettingsDidChangeNotification, CLDDesignDidChangeNotification, @"CLDAdaptiveDidChangeNotification", @"CLDNewYearDidChangeNotification"])
+            [nc addObserver:self selector:@selector(themeChanged) name:n object:nil];
     }
     return self;
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
-- (void)themeChanged { [self setNeedsDisplay]; }
+- (void)themeChanged {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ [self themeChanged]; }); return; }
+    if (self.window) [self setNeedsDisplay];
+}
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self setNeedsDisplay];
+}
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
     [super traitCollectionDidChange:previous];
     [self setNeedsDisplay];
 }
 - (void)drawRect:(CGRect)rect {
+    CGFloat s = MIN(self.bounds.size.width, self.bounds.size.height) / 48.0;
+    if (s <= 0.01) return;
     CLDTheme *t = CLDTheme.shared;
     UITraitCollection *tc = self.traitCollection;
     UIColor *ink = [t.accentBright resolvedColorWithTraitCollection:tc];
     UIColor *muted = [t.textMuted resolvedColorWithTraitCollection:tc];
-    BOOL dark = tc.userInterfaceStyle == UIUserInterfaceStyleDark;
+    BOOL dark = !t.nothingLight;
     CLDArtInk c = { [ink colorWithAlphaComponent:dark ? 0.30 : 0.22], ink, [muted colorWithAlphaComponent:0.9] };
     CGContextRef cx = UIGraphicsGetCurrentContext();
-    CGFloat s = MIN(self.bounds.size.width, self.bounds.size.height) / 48.0;
     CGContextSaveGState(cx);
     CGContextTranslateCTM(cx, (self.bounds.size.width - 48 * s) / 2, (self.bounds.size.height - 48 * s) / 2);
     CGContextScaleCTM(cx, s, s);

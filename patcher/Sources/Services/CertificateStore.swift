@@ -109,14 +109,20 @@ enum CertificateStore {
         func wipe() { try? FileManager.default.removeItem(at: dir) }
     }
 
-    /// Validates everything up front so the user hears about a wrong password now, not after a 500 MB download.
-    static func validate(p12: Data, password: String, provision: Data, allowExpired: Bool = false) throws -> SigningIdentity {
-        let info = try ProvisionInfo.parse(provision)
-        if !allowExpired && info.expires < Date() { throw SigningError.expired(info.expires) }
+    enum P12Probe: Equatable {
+        case unlocked(name: String)
+        case needsPassword
+        case invalid(String)
+    }
 
-        guard !p12.isEmpty else { throw SigningError.badP12(T("это не файл .p12")) }
-        // OpenSSL, not SecPKCS12Import: iOS rejects AES-encrypted (OpenSSL 3) and password-less .p12 files
-        // with errSecDecode (-26275), although zsign signs with them fine.
+    private struct InspectResult {
+        let rc: Int32
+        let name: String
+        let certDER: Data
+    }
+
+    private static func inspectRaw(p12: Data, password: String) -> InspectResult {
+        guard !p12.isEmpty else { return InspectResult(rc: -1, name: "", certDER: Data()) }
         var cn = [CChar](repeating: 0, count: 256)
         var der = [UInt8](repeating: 0, count: 16 * 1024)
         var derLen: Int32 = 0
@@ -124,25 +130,73 @@ enum CertificateStore {
             guard let ptr = raw.baseAddress else { return -1 }
             return ct_p12_inspect(ptr, Int32(p12.count), password, &cn, Int32(cn.count), &der, Int32(der.count), &derLen)
         }
-        switch rc {
+        let clampedLen = max(0, min(Int(derLen), der.count))
+        let certDER = Data(der.prefix(clampedLen))
+        let name = String(cString: cn)
+        return InspectResult(rc: rc, name: name, certDER: certDER)
+    }
+
+    /// Probes a picked .p12 immediately so password-free certificates never show a password prompt.
+    static func probeP12(_ p12: Data) -> P12Probe {
+        let res = inspectRaw(p12: p12, password: "")
+        switch res.rc {
+        case 0: return .unlocked(name: res.name.isEmpty ? T("Сертификат") : res.name)
+        case -2: return .needsPassword
+        case -1: return .invalid(T("это не файл .p12"))
+        default: return .invalid(T("внутри нет пары «сертификат + закрытый ключ»"))
+        }
+    }
+
+    private static func inspectWithFallbacks(p12: Data, password: String) -> (InspectResult, String) {
+        var res = inspectRaw(p12: p12, password: password)
+        if res.rc == 0 { return (res, password) }
+        if res.rc == -2 {
+            // Handle accidental leading/trailing spaces or newlines when pasting a password from Telegram.
+            let trimmed = password.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != password {
+                res = inspectRaw(p12: p12, password: trimmed)
+                if res.rc == 0 { return (res, trimmed) }
+            }
+            // If the .p12 actually has no password, never reject it because of stale text in the field.
+            if !password.isEmpty {
+                let emptyRes = inspectRaw(p12: p12, password: "")
+                if emptyRes.rc == 0 { return (emptyRes, "") }
+            }
+        }
+        return (res, password)
+    }
+
+    /// Validates everything up front so the user hears about a wrong password now, not after a 500 MB download.
+    static func validate(p12: Data, password: String, provision: Data, allowExpired: Bool = false) throws -> SigningIdentity {
+        let (identity, _) = try validateAndResolve(p12: p12, password: password, provision: provision, allowExpired: allowExpired)
+        return identity
+    }
+
+    private static func validateAndResolve(p12: Data, password: String, provision: Data, allowExpired: Bool = false) throws -> (SigningIdentity, String) {
+        let info = try ProvisionInfo.parse(provision)
+        if !allowExpired && info.expires < Date() { throw SigningError.expired(info.expires) }
+
+        guard !p12.isEmpty else { throw SigningError.badP12(T("это не файл .p12")) }
+        // OpenSSL, not SecPKCS12Import: iOS rejects AES-encrypted (OpenSSL 3) and password-less .p12 files
+        // with errSecDecode (-26275), although zsign signs with them fine.
+        let (res, resolvedPassword) = inspectWithFallbacks(p12: p12, password: password)
+        switch res.rc {
         case 0: break
         case -1: throw SigningError.badP12(T("это не файл .p12"))
         case -2: throw SigningError.badPassword
         default: throw SigningError.badP12(T("внутри нет пары «сертификат + закрытый ключ»"))
         }
-        let clampedLen = max(0, min(Int(derLen), der.count))
-        let certDER = Data(der.prefix(clampedLen))
-        if !info.developerCertificates.isEmpty && !info.developerCertificates.contains(certDER) {
+        if !res.certDER.isEmpty && !info.developerCertificates.isEmpty && !info.developerCertificates.contains(res.certDER) {
             throw SigningError.certNotInProfile
         }
-        let name = String(cString: cn)
-        return SigningIdentity(certificateName: name.isEmpty ? T("Сертификат") : name, provision: info)
+        let identity = SigningIdentity(certificateName: res.name.isEmpty ? T("Сертификат") : res.name, provision: info)
+        return (identity, resolvedPassword)
     }
 
     static func save(p12: Data, password: String, provision: Data) throws -> SigningIdentity {
-        let identity = try validate(p12: p12, password: password, provision: provision)
+        let (identity, resolvedPassword) = try validateAndResolve(p12: p12, password: password, provision: provision)
         try write(.p12, p12)
-        try write(.password, Data(password.utf8))
+        try write(.password, Data(resolvedPassword.utf8))
         try write(.provision, provision)
         return identity
     }

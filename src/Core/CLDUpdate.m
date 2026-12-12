@@ -33,26 +33,46 @@ NSString *CLDUpdateAvailable(void) {
 }
 
 static void CLDAnnounce(void) {
+    extern BOOL CLDSystemSheetUp(void);
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || CLDSystemSheetUp()) return;
     NSString *v = CLDUpdateAvailable();
-    if (!v || [[CLDSettings.shared objectForKey:kNotifiedKey] isEqual:v]) return;
+    if (!v) return;
+    id b = [CLDSettings.shared objectForKey:kLatestBuildKey];
+    NSString *sig = ([b respondsToSelector:@selector(integerValue)] && [b integerValue] > 0)
+        ? [NSString stringWithFormat:@"%@#%@", v, b] : v;
+    if ([[CLDSettings.shared objectForKey:kNotifiedKey] isEqual:sig]) return;
     id on = [CLDSettings.shared objectForKey:@"update.notify"];
     if (on && ![on boolValue]) return;
     UIViewController *top = [CLDDownloader topViewController];
     if (!top) return;
-    [CLDSettings.shared setObject:v forKey:kNotifiedKey];
-    [CLDSheet showActionsFrom:top title:[NSString stringWithFormat:CLDL(@"Вышла MeowTok %@"), v]
+    [CLDSettings.shared setQuietObject:sig forKey:kNotifiedKey];
+    NSString *title = [NSString stringWithFormat:CLDL(@"Вышла meowtok %@"), v];
+    title = [title stringByReplacingOccurrencesOfString:@"meowtok" withString:@"MeowTok"];
+    [CLDSheet showActionsFrom:top title:title
                      subtitle:[NSString stringWithFormat:CLDL(@"У тебя %@. Обнови через Meow Patcher."), CLDVersionString()]
                       actions:@[CLDL(@"Понятно")] symbols:@[@"arrow.down.circle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
 }
 
 static void CLDUpdateCheck(void) {
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:CLDFeedURL()]
+    NSURL *url = [NSURL URLWithString:CLDFeedURL()];
+    if (!url) return;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
                                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
     [req setValue:@"MeowTok" forHTTPHeaderField:@"User-Agent"];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        id json = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        NSDictionary *first = [json isKindOfClass:NSArray.class] ? [(NSArray *)json firstObject] : nil;
-        NSString *v = [first isKindOfClass:NSDictionary.class] ? CLDCleanVersion(first[@"tag_name"]) : nil;
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        if (code != 200 || !d) { CLDLog(@"update: HTTP %ld (%@)", (long)code, e); return; }
+        id json = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        NSDictionary *first = nil;
+        if ([json isKindOfClass:NSArray.class]) {
+            for (id item in (NSArray *)json) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                if ([item[@"draft"] boolValue] || [item[@"prerelease"] boolValue]) continue;
+                first = item;
+                break;
+            }
+        }
+        NSString *v = first ? CLDCleanVersion(first[@"tag_name"]) : nil;
         if (!v.length) { CLDLog(@"update: feed not read (%@)", e); return; }
         id mb = first[@"mod_build"];
         NSNumber *build = [mb respondsToSelector:@selector(integerValue)] && [mb integerValue] > 0 ? @([mb integerValue]) : nil;

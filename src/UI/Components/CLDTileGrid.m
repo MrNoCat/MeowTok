@@ -14,23 +14,14 @@ static const CGFloat kGap = 10;
 static NSInteger CLDUnits(NSInteger size) { return size == 0 ? 2 : size == 2 ? 6 : 3; }
 static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 76 : 134; }
 
-// A rectangle with its own radius at each corner.
-static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl) {
-    CGFloat x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height, m = MIN(w, h) / 2;
-    tl = MIN(tl, m); tr = MIN(tr, m); br = MIN(br, m); bl = MIN(bl, m);
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:CGPointMake(x + tl, y)];
-    [p addLineToPoint:CGPointMake(x + w - tr, y)];
-    [p addArcWithCenter:CGPointMake(x + w - tr, y + tr) radius:tr startAngle:-M_PI_2 endAngle:0 clockwise:YES];
-    [p addLineToPoint:CGPointMake(x + w, y + h - br)];
-    [p addArcWithCenter:CGPointMake(x + w - br, y + h - br) radius:br startAngle:0 endAngle:M_PI_2 clockwise:YES];
-    [p addLineToPoint:CGPointMake(x + bl, y + h)];
-    [p addArcWithCenter:CGPointMake(x + bl, y + h - bl) radius:bl startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
-    [p addLineToPoint:CGPointMake(x, y + tl)];
-    [p addArcWithCenter:CGPointMake(x + tl, y + tl) radius:tl startAngle:M_PI endAngle:1.5 * M_PI clockwise:YES];
-    [p closePath];
-    return p;
+// Expanding hit area for the 26pt tile resize badge (HIG 44pt target).
+@interface CLDSizeBadgeButton : UIButton
+@end
+@implementation CLDSizeBadgeButton
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return CGRectContainsPoint(CGRectInset(self.bounds, -10, -10), point);
 }
+@end
 
 @implementation CLDTileGrid {
     NSMutableArray<NSString *> *_keys;
@@ -41,6 +32,25 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
     NSString *_dragKey;
     CGPoint _dragOffset;
     UILongPressGestureRecognizer *_press;
+    __weak UIScrollView *_lockedScroll;
+}
+
+- (void)willMoveToSuperview:(UIView *)newSuperview {
+    [super willMoveToSuperview:newSuperview];
+    if (!newSuperview && _lockedScroll) { _lockedScroll.scrollEnabled = YES; _lockedScroll = nil; }
+}
+- (void)dealloc {
+    if (_lockedScroll) { _lockedScroll.scrollEnabled = YES; _lockedScroll = nil; }
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (_editing && !self.hidden && self.alpha > 0.01) {
+        for (UIButton *b in _sizeButtons.allValues) {
+            if (!b.superview || b.hidden) continue;
+            CGPoint bp = [b convertPoint:point fromView:self];
+            if ([b pointInside:bp withEvent:event]) return b;
+        }
+    }
+    return [super hitTest:point withEvent:event];
 }
 
 + (BOOL)editingNow { return gEditing; }
@@ -95,18 +105,19 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
 - (UIButton *)sizeButtonFor:(NSString *)key {
     UIButton *b = _sizeButtons[key];
     if (!b) {
-        b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b = [CLDSizeBadgeButton buttonWithType:UIButtonTypeSystem];
         b.accessibilityIdentifier = key;
-        b.backgroundColor = CLDTheme.shared.controlOn;
-        b.tintColor = CLDTheme.shared.controlOnFg;
         b.layer.cornerRadius = 13;
         b.layer.shadowColor = UIColor.blackColor.CGColor;
         b.layer.shadowOpacity = 0.3;
         b.layer.shadowRadius = 3;
         b.layer.shadowOffset = CGSizeMake(0, 1);
+        b.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 26, 26) cornerRadius:13].CGPath;
         [b addTarget:self action:@selector(sizeTapped:) forControlEvents:UIControlEventTouchUpInside];
         _sizeButtons[key] = b;
     }
+    b.backgroundColor = CLDTheme.shared.controlOn;
+    b.tintColor = CLDTheme.shared.controlOnFg;
     NSInteger s = [self sizeOfKey:key];
     NSString *sym = s == 2 ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right";
     [b setImage:[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]
@@ -178,8 +189,10 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
             CGRect f = frames[k].CGRectValue;
             if ([k isEqualToString:self->_dragKey]) continue;   // under the finger
             if (!CGRectEqualToRect(t.frame, f)) t.frame = f;
-            UIButton *b = [self sizeButtonFor:k];
-            b.frame = CGRectMake(CGRectGetMaxX(f) - 22, CGRectGetMinY(f) - 6, 26, 26);
+            if (self->_editing) {
+                UIButton *b = [self sizeButtonFor:k];
+                b.frame = CGRectMake(CGRectGetMaxX(f) - 22, CGRectGetMinY(f) - 6, 26, 26);
+            }
         }
     };
     if (animated) [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.3
@@ -187,41 +200,29 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
                                   animations:apply completion:nil];
     else apply();
     for (NSString *k in _keys) {
-        UIButton *b = [self sizeButtonFor:k];
-        if (_editing) { if (b.superview != self) [self addSubview:b]; [self bringSubviewToFront:b]; }
-        else [b removeFromSuperview];
+        if (_editing) {
+            UIButton *b = [self sizeButtonFor:k];
+            if (b.superview != self) [self addSubview:b];
+            [self bringSubviewToFront:b];
+        } else {
+            [_sizeButtons[k] removeFromSuperview];
+        }
         [self jiggle:[self tileFor:k] on:_editing && ![k isEqualToString:_dragKey]];
     }
     if (_dragKey) [self bringSubviewToFront:[self tileFor:_dragKey]];
 }
 
-// The block's corners: a tile's corner is large where it is an outer corner of the whole block (the first row's top,
-// the last row's bottom, a row's end that sticks out past the row above / below it), small inside.
+// Fast native continuous corner radius (no offscreen CAShapeLayer mask per tile!).
 - (void)shapeTiles:(NSDictionary<NSString *, NSValue *> *)frames rows:(NSArray<NSArray<NSString *> *> *)rows {
-    CGFloat (^rowEnd)(NSInteger) = ^CGFloat(NSInteger r) {
-        if (r < 0 || r >= (NSInteger)rows.count) return -1;
-        return CGRectGetMaxX(frames[rows[(NSUInteger)r].lastObject].CGRectValue);
-    };
-    for (NSInteger r = 0; r < (NSInteger)rows.count; r++) {
-        NSArray<NSString *> *row = rows[(NSUInteger)r];
-        for (NSUInteger i = 0; i < row.count; i++) {
-            NSString *k = row[i];
-            UIView *t = [self tileFor:k];
-            CGRect f = frames[k].CGRectValue;
-            BOOL first = i == 0, last = i == row.count - 1;
-            CGFloat tl = kInnerR, tr = kInnerR, br = kInnerR, bl = kInnerR;
-            if (_editing || [k isEqualToString:_dragKey]) tl = tr = br = bl = 22;
-            else {
-                if (r == 0 && first) tl = kOuterR;
-                if (last && (r == 0 || rowEnd(r - 1) < CGRectGetMaxX(f) - 1)) tr = kOuterR;
-                if (last && (r == (NSInteger)rows.count - 1 || rowEnd(r + 1) < CGRectGetMaxX(f) - 1)) br = kOuterR;
-                if (r == (NSInteger)rows.count - 1 && first) bl = kOuterR;
-            }
-            CAShapeLayer *m = [t.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)t.layer.mask : [CAShapeLayer layer];
-            m.frame = CGRectMake(0, 0, f.size.width, f.size.height);
-            m.path = CLDCornerPath(m.frame, tl, tr, br, bl).CGPath;
-            t.layer.mask = m;
-        }
+    (void)frames; (void)rows;
+    CGFloat baseR = kOuterR;
+    for (NSString *k in _keys) {
+        UIView *t = [self tileFor:k];
+        CGFloat r = (_editing || [k isEqualToString:_dragKey]) ? 22.0 : baseR;
+        if (t.layer.mask) t.layer.mask = nil;
+        if (fabs(t.layer.cornerRadius - r) > 0.1) t.layer.cornerRadius = r;
+        t.layer.cornerCurve = kCACornerCurveContinuous;
+        if (!t.clipsToBounds) t.clipsToBounds = YES;
     }
 }
 
@@ -233,7 +234,9 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
     a.values = @[@(-r), @(r), @(-r)];
     a.duration = 0.26 + (arc4random_uniform(60) / 1000.0);
     a.repeatCount = HUGE_VALF;
+    a.removedOnCompletion = NO;
     a.beginTime = CACurrentMediaTime() + arc4random_uniform(100) / 1000.0;
+    if (@available(iOS 15.0, *)) a.preferredFrameRateRange = CAFrameRateRangeMake(24, 30, 30);
     [v.layer addAnimation:a forKey:@"cld.jiggle"];
 }
 
@@ -304,15 +307,14 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
             [t.layer removeAnimationForKey:@"cld.jiggle"];
             [self bringSubviewToFront:t];
             scroll.scrollEnabled = NO;
+            _lockedScroll = scroll;
             [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
             [UIView animateWithDuration:0.2 animations:^{
                 t.transform = CGAffineTransformMakeScale(1.06, 1.06);
-                t.alpha = 0.92;
+                t.alpha = 0.94;
             }];
-            t.layer.shadowColor = UIColor.blackColor.CGColor;
-            t.layer.shadowOpacity = 0.35;
-            t.layer.shadowRadius = 14;
-            t.layer.shadowOffset = CGSizeMake(0, 8);
+            t.layer.borderWidth = 1.5;
+            t.layer.borderColor = [CLDTheme.shared.accentBright colorWithAlphaComponent:0.7].CGColor;
             UIButton *own = [self sizeButtonFor:k];
             [self bringSubviewToFront:own];   // rides on the picked-up tile (0.71)
             break;
@@ -356,6 +358,7 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
             UIView *t = [self tileFor:k];
             _dragKey = nil;
             scroll.scrollEnabled = YES;
+            if (_lockedScroll) { _lockedScroll.scrollEnabled = YES; _lockedScroll = nil; }
             [CLDSettings.shared setObject:[_keys copy] forKey:kOrderKey];
             CGFloat h = 0;
             CGRect f = [self framesForWidth:self.bounds.size.width height:&h][k].CGRectValue;
@@ -366,7 +369,7 @@ static UIBezierPath *CLDCornerPath(CGRect r, CGFloat tl, CGFloat tr, CGFloat br,
                 t.alpha = 1;
                 own.frame = CGRectMake(CGRectGetMaxX(f) - 22, CGRectGetMinY(f) - 6, 26, 26);
             } completion:^(__unused BOOL done) {
-                t.layer.shadowOpacity = 0;
+                t.layer.borderWidth = 0;
                 [self place:NO];
             }];
             break;

@@ -6,6 +6,7 @@
 #import <UIKit/UIKit.h>
 #import "CLDTheme.h"
 #import "CLDLoc.h"
+#import "CLDPickerHost.h"
 
 @interface CLDScrollAnimPicker : UIViewController <UIScrollViewDelegate>
 + (void)showFrom:(UIViewController *)host selected:(NSInteger)mode onPick:(void (^)(NSInteger mode))onPick;
@@ -19,7 +20,9 @@
     NSMutableArray<UIView *> *_pages;
     NSMutableArray<UIView *> *_shades;
     NSMutableArray<UIButton *> *_chips;
-    UILabel *_caption;
+    UILabel *_titleLbl, *_hintLbl, *_caption;
+    UIButton *_doneBtn;
+    CGFloat _lastPageH;
 }
 
 + (void)showFrom:(UIViewController *)host selected:(NSInteger)mode onPick:(void (^)(NSInteger))onPick {
@@ -28,7 +31,7 @@
     p->_mode = mode >= 0 && mode <= 2 ? mode : 0;
     p->_onPick = [onPick copy];
     p.modalPresentationStyle = UIModalPresentationPageSheet;
-    [host presentViewController:p animated:YES completion:nil];
+    [CLDPickerHost present:p from:host];
 }
 
 static NSArray<NSString *> *CLDModeNames(void) { return @[CLDL(@"Обычная"), CLDL(@"Стопка"), CLDL(@"Куб")]; }
@@ -41,20 +44,18 @@ static NSArray<NSString *> *CLDModeHints(void) {
     [super viewDidLoad];
     CLDTheme *t = CLDTheme.shared;
     self.view.backgroundColor = t.bg;
-    UILabel *title = [UILabel new];
-    title.text = CLDL(@"Анимация листания");
-    title.font = [t displayFontOfSize:22 weight:UIFontWeightBold];
-    title.textColor = t.textPrimary;
-    title.textAlignment = NSTextAlignmentCenter;
-    title.tag = 1;
-    [self.view addSubview:title];
-    UILabel *hint = [UILabel new];
-    hint.text = CLDL(@"Полистай пальцем, чтобы посмотреть");
-    hint.font = [t bodyFontOfSize:14 weight:UIFontWeightRegular];
-    hint.textColor = t.textMuted;
-    hint.textAlignment = NSTextAlignmentCenter;
-    hint.tag = 2;
-    [self.view addSubview:hint];
+    _titleLbl = [UILabel new];
+    _titleLbl.text = CLDL(@"Анимация листания");
+    _titleLbl.font = [t displayFontOfSize:22 weight:UIFontWeightBold];
+    _titleLbl.textColor = t.textPrimary;
+    _titleLbl.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:_titleLbl];
+    _hintLbl = [UILabel new];
+    _hintLbl.text = CLDL(@"Полистай пальцем, чтобы посмотреть");
+    _hintLbl.font = [t bodyFontOfSize:14 weight:UIFontWeightRegular];
+    _hintLbl.textColor = t.textMuted;
+    _hintLbl.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:_hintLbl];
 
     _phone = [UIView new];
     _phone.backgroundColor = UIColor.blackColor;
@@ -115,15 +116,14 @@ static NSArray<NSString *> *CLDModeHints(void) {
     _caption.textAlignment = NSTextAlignmentCenter;
     _caption.numberOfLines = 2;
     [self.view addSubview:_caption];
-    UIButton *done = [UIButton buttonWithType:UIButtonTypeSystem];
-    [done setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
-    done.titleLabel.font = [t bodyFontOfSize:17 weight:UIFontWeightSemibold];
-    done.backgroundColor = t.controlOn ?: t.accentBright;
-    [done setTitleColor:t.controlOnFg ?: UIColor.whiteColor forState:UIControlStateNormal];
-    done.layer.cornerCurve = kCACornerCurveContinuous;
-    done.tag = 99;
-    [done addTarget:self action:@selector(done) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:done];
+    _doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_doneBtn setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
+    _doneBtn.titleLabel.font = [t bodyFontOfSize:17 weight:UIFontWeightSemibold];
+    _doneBtn.backgroundColor = t.controlOn ?: t.accentBright;
+    [_doneBtn setTitleColor:t.controlOnFg ?: UIColor.whiteColor forState:UIControlStateNormal];
+    _doneBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    [_doneBtn addTarget:self action:@selector(done) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_doneBtn];
     [self refreshChips];
 }
 
@@ -131,12 +131,11 @@ static NSArray<NSString *> *CLDModeHints(void) {
     [super viewDidLayoutSubviews];
     CGRect b = self.view.bounds;
     CGFloat W = b.size.width, top = self.view.safeAreaInsets.top + 22, bottom = self.view.safeAreaInsets.bottom;
-    [self.view viewWithTag:1].frame = CGRectMake(16, top, W - 32, 28);
-    [self.view viewWithTag:2].frame = CGRectMake(16, top + 32, W - 32, 20);
-    UIView *done = [self.view viewWithTag:99];
-    done.frame = CGRectMake(16, b.size.height - bottom - 16 - 52, W - 32, 52);
-    done.layer.cornerRadius = 26;
-    CGFloat chipsY = CGRectGetMinY(done.frame) - 16 - 40 - 44;
+    _titleLbl.frame = CGRectMake(16, top, W - 32, 28);
+    _hintLbl.frame = CGRectMake(16, top + 32, W - 32, 20);
+    _doneBtn.frame = CGRectMake(16, b.size.height - bottom - 16 - 52, W - 32, 52);
+    _doneBtn.layer.cornerRadius = 26;
+    CGFloat chipsY = CGRectGetMinY(_doneBtn.frame) - 16 - 40 - 44;
     _caption.frame = CGRectMake(16, chipsY + 48, W - 32, 40);
     CGFloat gap = 8, cw = floor((W - 32 - gap * 2) / 3);
     for (NSUInteger i = 0; i < _chips.count; i++) {
@@ -149,6 +148,8 @@ static NSArray<NSString *> *CLDModeHints(void) {
     _feed.frame = _phone.bounds;
     CGSize ps = _phone.bounds.size;
     if (!CGSizeEqualToSize(_feed.contentSize, CGSizeMake(ps.width, ps.height * _pages.count))) {
+        NSInteger curPage = _lastPageH > 10 ? (NSInteger)round(_feed.contentOffset.y / _lastPageH) : 0;
+        curPage = MAX(0, MIN(curPage, (NSInteger)_pages.count - 1));
         _feed.contentSize = CGSizeMake(ps.width, ps.height * _pages.count);
         for (NSUInteger i = 0; i < _pages.count; i++) {
             UIView *pg = _pages[i];
@@ -158,6 +159,8 @@ static NSArray<NSString *> *CLDModeHints(void) {
             [pg viewWithTag:7].center = CGPointMake(ps.width / 2, ps.height / 2);
             _shades[i].frame = pg.bounds;
         }
+        _lastPageH = ps.height;
+        _feed.contentOffset = CGPointMake(0, curPage * ps.height);
     }
     [self apply];
 }

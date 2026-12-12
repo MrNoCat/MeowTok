@@ -25,6 +25,7 @@ static BOOL CLDFXAllowed(void) {
     return !NSProcessInfo.processInfo.isLowPowerModeEnabled && !NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
 }
 static BOOL CLDFXKey(NSString *k) {
+    if (CLDPerfMode()) return NO;
     id v = [CLDSettings.shared objectForKey:k];
     return v ? [v boolValue] : YES;
 }

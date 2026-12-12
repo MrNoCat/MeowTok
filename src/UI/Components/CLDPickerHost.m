@@ -20,10 +20,13 @@
     while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
     if (!top.isViewLoaded || !top.view.window || picker.presentingViewController) return;
     BOOL closingSheet = [top isKindOfClass:CLDSheet.class] && ((CLDSheet *)top).isClosing;   // 0.84: never onto a sheet on its way out
-    if ((closingSheet || top.isBeingDismissed || top.isBeingPresented || top.transitionCoordinator || top.presentedViewController) && attempt < 30) {
+    BOOL busy = closingSheet || top.isBeingDismissed || top.isBeingPresented || top.transitionCoordinator != nil || top.presentedViewController != nil;
+    if (busy) {
+        if (attempt >= 30) return;
         __weak UIViewController *wh = host;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self present:picker from:wh attempt:attempt + 1];
+            UIViewController *h = wh;
+            if (h) [self present:picker from:h attempt:attempt + 1];
         });
         return;
     }
@@ -49,24 +52,36 @@ static void CLDCollectFiles(NSURL *dir, NSArray<NSString *> *exts, NSMutableArra
 
 void CLDPickLocalFile(UIViewController *host, NSString *title, NSArray<NSString *> *exts,
                       void (^done)(NSURL *url), void (^system)(void)) {
-    // 0.58 layout: files to import go to meowtok/import (the rest of meowtok is searched too).
-    CLDFilesDir(@"import");
-    NSMutableArray<NSURL *> *files = [NSMutableArray array];
-    CLDCollectFiles(CLDFilesDir(nil), exts, files, 2);
-    [files sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) { return [a.lastPathComponent compare:b.lastPathComponent]; }];
-    NSMutableArray *names = [NSMutableArray array];
-    for (NSURL *u in files) [names addObject:u.lastPathComponent];
-    if (system) [names addObject:CLDL(@"Системное окно «Файлы»…")];
-    NSString *app = NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"TikTok";
-    NSString *hint = [NSString stringWithFormat:CLDL(@"Положи файл (%@) в приложении «Файлы» → На iPhone → %@ → meowtok → import, и он появится здесь."),
-                      [@"." stringByAppendingString:[exts componentsJoinedByString:@", ."]], app];
-    if (!names.count) {
-        [CLDSheet showActionsFrom:host title:title subtitle:hint actions:@[CLDL(@"Понятно")] symbols:@[@"folder"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-        return;
-    }
-    [CLDSheet showActionsFrom:host title:title subtitle:files.count ? hint : hint actions:names symbols:nil destructive:-1 onPick:^(NSInteger i) {
-        if (i < 0) return;
-        if (i < (NSInteger)files.count) { if (done) done(files[(NSUInteger)i]); return; }
-        if (system) system();
-    }];
+    __weak UIViewController *wh = host;
+    NSArray<NSString *> *extsCopy = [exts copy];
+    NSString *titleCopy = [title copy];
+    void (^doneCopy)(NSURL *) = [done copy];
+    void (^sysCopy)(void) = [system copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // 0.58 layout: files to import go to meowtok/import (the rest of meowtok is searched too).
+        CLDFilesDir(@"import");
+        NSMutableArray<NSURL *> *files = [NSMutableArray array];
+        CLDCollectFiles(CLDFilesDir(nil), extsCopy, files, 2);
+        [files sortUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) { return [a.lastPathComponent compare:b.lastPathComponent]; }];
+        NSMutableArray *names = [NSMutableArray arrayWithCapacity:files.count + 1];
+        for (NSURL *u in files) [names addObject:u.lastPathComponent];
+        if (sysCopy) [names addObject:CLDL(@"Системное окно «Файлы»…")];
+        NSString *app = NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"TikTok";
+        NSString *extStr = extsCopy.count ? [@"." stringByAppendingString:[extsCopy componentsJoinedByString:@", ."]] : @"*";
+        NSString *hint = [NSString stringWithFormat:CLDL(@"Положи файл (%@) в приложении «Файлы» → На iPhone → %@ → meowtok → import, и он появится здесь."),
+                          extStr, app];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *h = wh;
+            if (!h) return;
+            if (!names.count) {
+                [CLDSheet showActionsFrom:h title:titleCopy subtitle:hint actions:@[CLDL(@"Понятно")] symbols:@[@"folder"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+                return;
+            }
+            [CLDSheet showActionsFrom:h title:titleCopy subtitle:hint actions:names symbols:nil destructive:-1 onPick:^(NSInteger i) {
+                if (i < 0) return;
+                if (i < (NSInteger)files.count) { if (doneCopy) doneCopy(files[(NSUInteger)i]); return; }
+                if (sysCopy) sysCopy();
+            }];
+        });
+    });
 }

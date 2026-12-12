@@ -2,6 +2,8 @@
 #import "CLDLoc.h"
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
+#import <os/lock.h>
+#import <stdatomic.h>
 #import "CLDSettings.h"
 #include "CLDLocTable.h"   // static const char *kCLDLocRows[][4] = {{ru, en, uk, be}, …}
 
@@ -13,16 +15,31 @@ static NSString *CLDMapLang(NSString *code) {
     for (NSString *k in @[@"ru", @"uk", @"be"]) if ([c hasPrefix:k]) return k;
     return @"en";
 }
+static BOOL CLDHasActiveWindow(void) {
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (s.activationState == UISceneActivationStateForegroundActive && [s isKindOfClass:UIWindowScene.class]) {
+            if (((UIWindowScene *)s).windows.count > 0) return YES;
+        }
+    }
+    return NO;
+}
+static os_unfair_lock gLangLock = OS_UNFAIR_LOCK_INIT;
 static NSString *CLDTikTokLang(void) {
     static NSString *cached;
     static CFAbsoluteTime at;
     static BOOL appUp;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (cached && (now - at < 20 || !NSThread.isMainThread)) return cached;
+    os_unfair_lock_lock(&gLangLock);
+    NSString *hit = cached;
+    BOOL ready = appUp;
+    CFAbsoluteTime age = now - at;
+    os_unfair_lock_unlock(&gLangLock);
+    if (hit && ((ready && age < 20) || (!ready && age < 2) || !NSThread.isMainThread)) return hit;
     NSString *code = nil;
+    BOOL nowUp = ready;
     if (NSThread.isMainThread) {
-        if (!appUp) appUp = UIApplication.sharedApplication.applicationState != UIApplicationStateBackground && UIApplication.sharedApplication.keyWindow != nil;
-        if (appUp) {
+        if (!nowUp) nowUp = UIApplication.sharedApplication.applicationState != UIApplicationStateBackground && CLDHasActiveWindow();
+        if (nowUp) {
             @try {
                 Class c = NSClassFromString(@"AWELanguageManager");
                 SEL sh = NSSelectorFromString(@"sharedInstance"), cur = NSSelectorFromString(@"currentLanguage");
@@ -33,14 +50,39 @@ static NSString *CLDTikTokLang(void) {
         }
     }
     if (!code.length) code = NSBundle.mainBundle.preferredLocalizations.firstObject ?: NSLocale.preferredLanguages.firstObject;
-    cached = CLDMapLang(code);
-    if (appUp) at = now;
-    return cached;
+    NSString *mapped = CLDMapLang(code);
+    os_unfair_lock_lock(&gLangLock);
+    cached = mapped;
+    appUp = nowUp;
+    at = now;
+    os_unfair_lock_unlock(&gLangLock);
+    return mapped;
 }
 
+static _Atomic int gOverrideLang = -1; // -1 = unread, 0 = auto, 1 = ru, 2 = en, 3 = uk, 4 = be
+static NSString * const kLangCodes[5] = { nil, @"ru", @"en", @"uk", @"be" };
+
 NSString *CLDLang(void) {
-    NSString *l = [CLDSettings.shared objectForKey:@"app.language"];
-    if ([l isKindOfClass:NSString.class] && ([l isEqualToString:@"ru"] || [l isEqualToString:@"uk"] || [l isEqualToString:@"be"] || [l isEqualToString:@"en"])) return l;
+    static dispatch_once_t obsOnce;
+    dispatch_once(&obsOnce, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:nil
+                                                    usingBlock:^(__unused NSNotification *n) {
+            atomic_store_explicit(&gOverrideLang, -1, memory_order_relaxed);
+        }];
+    });
+    int ov = atomic_load_explicit(&gOverrideLang, memory_order_relaxed);
+    if (ov < 0) {
+        NSString *l = [CLDSettings.shared objectForKey:@"app.language"];
+        ov = 0;
+        if ([l isKindOfClass:NSString.class]) {
+            if ([l isEqualToString:@"ru"]) ov = 1;
+            else if ([l isEqualToString:@"en"]) ov = 2;
+            else if ([l isEqualToString:@"uk"]) ov = 3;
+            else if ([l isEqualToString:@"be"]) ov = 4;
+        }
+        atomic_store_explicit(&gOverrideLang, ov, memory_order_relaxed);
+    }
+    if (ov >= 1 && ov <= 4) return kLangCodes[ov];
     return CLDTikTokLang();
 }
 

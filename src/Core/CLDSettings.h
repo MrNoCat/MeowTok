@@ -38,6 +38,7 @@ BOOL CLDPerfMode(void);   // 2.1.40: «Режим производительно
 - (BOOL)perfMode;                           // 2.1.40: «Режим производительности» is on
 - (void)setBool:(BOOL)value forKey:(NSString *)key;
 - (NSInteger)integerForKey:(NSString *)key;
+- (NSInteger)storedIntegerForKey:(NSString *)key;   // what the user chose, ignoring «Режим производительности»
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key;
 - (id)objectForKey:(NSString *)key;                  // plist types (string, dict, array); may be nil
 - (void)setObject:(id)value forKey:(NSString *)key;  // nil removes

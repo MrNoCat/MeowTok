@@ -902,13 +902,20 @@ bool ZSignAsset::Init(
 				BIO_reset(bioPKey);
 				static bool s_legacyLoaded = false;
 				if (!s_legacyLoaded) {
+					OSSL_PROVIDER_load(NULL, "default");
 					OSSL_PROVIDER_load(NULL, "legacy");
 					s_legacyLoaded = true;
 				}
+				ERR_clear_error();
 				PKCS12* p12 = d2i_PKCS12_bio(bioPKey, NULL);
 				if (NULL != p12) {
 					STACK_OF(X509)* caCerts = NULL;
-					if (0 == PKCS12_parse(p12, strPassword.c_str(), &evpPKey, &x509Cert, &caCerts)) {
+					int p12ok = PKCS12_parse(p12, strPassword.c_str(), &evpPKey, &x509Cert, &caCerts);
+					if (0 == p12ok && strPassword.empty()) {
+						ERR_clear_error();
+						p12ok = PKCS12_parse(p12, NULL, &evpPKey, &x509Cert, &caCerts);
+					}
+					if (0 == p12ok) {
 						CMSError();
 					}
 					// Keep the p12's own CA chain so GenerateCMS can embed the exact

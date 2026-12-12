@@ -45,7 +45,7 @@ static void CLDRGBtoHSV(CGFloat r, CGFloat g, CGFloat b, CGFloat *h, CGFloat *s,
 @end
 
 @implementation CLDColorPickerView {
-    UIView *_dim, *_card, *_sample, *_square, *_squareMark, *_hueMark;
+    UIView *_dim, *_card, *_sample, *_square, *_squareMark, *_hueTouch, *_hueStrip, *_hueMark;
     CAGradientLayer *_white, *_black, *_hue;
     UILabel *_title, *_hex;
     UIButton *_ok, *_cancel;
@@ -62,9 +62,10 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         CGFloat r = 1, g = 0, b = 0, a = 1;
         if (initial) {
-            const CGFloat *c = CGColorGetComponents(initial.CGColor);
-            size_t n = CGColorGetNumberOfComponents(initial.CGColor);
-            if (n >= 3) { r = c[0]; g = c[1]; b = c[2]; } else if (n >= 1) { r = g = b = c[0]; }
+            CGFloat w = 0;
+            if (![initial getRed:&r green:&g blue:&b alpha:&a]) {
+                if ([initial getWhite:&w alpha:&a]) { r = g = b = w; }
+            }
         }
         CLDRGBtoHSV(MIN(MAX(r, 0), 1), MIN(MAX(g, 0), 1), MIN(MAX(b, 0), 1), &_h, &_s, &_v);
         (void)a;
@@ -74,9 +75,11 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cancel)]];
         [self addSubview:_dim];
         _card = [UIView new];
-        _card.backgroundColor = lightCard ? [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1];
+        _card.layer.name = @"cld.cpCard";
+        _card.backgroundColor = lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1];
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
+        _card.clipsToBounds = YES;
         [self addSubview:_card];
         _title = [UILabel new];
         _title.text = title.length ? title : CLDL(@"Цвет");
@@ -98,8 +101,10 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         _square.layer.cornerRadius = 12;
         _square.clipsToBounds = YES;
         _white = [CAGradientLayer layer];
+        _white.name = @"cld.cpWhite";
         _white.startPoint = CGPointMake(0, 0.5); _white.endPoint = CGPointMake(1, 0.5);
         _black = [CAGradientLayer layer];
+        _black.name = @"cld.cpBlack";
         _black.colors = @[ (id)[UIColor colorWithWhite:0 alpha:0].CGColor, (id)[UIColor colorWithWhite:0 alpha:1].CGColor ];
         [_square.layer addSublayer:_white];
         [_square.layer addSublayer:_black];
@@ -107,20 +112,24 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         _squareMark = [self ring:16 inner:YES];
         _squareMark.layer.name = @"cld.swatch";
         [_card addSubview:_squareMark];
-        UIView *hueBox = [UIView new];
-        hueBox.tag = 77;
-        hueBox.layer.cornerRadius = 11;
-        hueBox.clipsToBounds = YES;
+        _hueTouch = [UIView new];
+        _hueTouch.backgroundColor = UIColor.clearColor;
+        [_card addSubview:_hueTouch];
+        _hueStrip = [UIView new];
+        _hueStrip.userInteractionEnabled = NO;
+        _hueStrip.layer.cornerRadius = 11;
+        _hueStrip.clipsToBounds = YES;
         _hue = [CAGradientLayer layer];
+        _hue.name = @"cld.cpHue";
         _hue.startPoint = CGPointMake(0, 0.5); _hue.endPoint = CGPointMake(1, 0.5);
         NSMutableArray *rainbow = [NSMutableArray array];
         for (int i = 0; i <= 6; i++) { CGFloat rr, gg, bb; CLDHSVtoRGB(i / 6.0, 1, 1, &rr, &gg, &bb); [rainbow addObject:(__bridge id)CLDRGB(rr, gg, bb)]; }
         _hue.colors = rainbow;
-        [hueBox.layer addSublayer:_hue];
-        [_card addSubview:hueBox];
+        [_hueStrip.layer addSublayer:_hue];
+        [_hueTouch addSubview:_hueStrip];
         _hueMark = [self ring:18 inner:NO];
         [_card addSubview:_hueMark];
-        for (UIView *v in @[_square, hueBox]) {
+        for (UIView *v in @[_square, _hueTouch]) {
             [v addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
             [v addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
         }
@@ -143,7 +152,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         _ok.backgroundColor = acc;
         CGFloat ar = 0, ag = 0, ab = 0, aa = 1;
         [acc getRed:&ar green:&ag blue:&ab alpha:&aa];
-        [_ok setTitleColor:(ar * 299 + ag * 587 + ab * 114) / 1000 > 0.59 ? [UIColor colorWithRed:0.11 green:0.17 blue:0.14 alpha:1] : UIColor.whiteColor forState:UIControlStateNormal];
+        [_ok setTitleColor:(ar * 299 + ag * 587 + ab * 114) / 1000 > 0.59 ? [[UIColor alloc] initWithRed:0.11 green:0.17 blue:0.14 alpha:1] : UIColor.whiteColor forState:UIControlStateNormal];
         _ok.layer.cornerRadius = 20;
         [_ok addTarget:self action:@selector(done) forControlEvents:UIControlEventTouchUpInside];
         [_card addSubview:_ok];
@@ -195,23 +204,31 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     [self placeMarks];
 }
 - (void)placeMarks {
-    CGRect sq = _square.frame, hb = [_card viewWithTag:77].frame;
+    CGRect sq = _square.frame, hb = _hueTouch.frame;
     _squareMark.center = CGPointMake(CGRectGetMinX(sq) + _s * sq.size.width, CGRectGetMinY(sq) + (1 - _v) * sq.size.height);
     _hueMark.center = CGPointMake(CGRectGetMinX(hb) + _h * hb.size.width, CGRectGetMidY(hb));
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat W = MIN(340, self.bounds.size.width * 0.9), pad = 24, inner = W - pad * 2, y = pad;
+    UIEdgeInsets sa = self.safeAreaInsets;
+    CGFloat H = self.bounds.size.height - sa.top - sa.bottom;
+    CGFloat maxCardH = MAX(260, H - 24);
+    CGFloat W = MIN(340, self.bounds.size.width * 0.9), pad = 24, inner = MAX(180, W - pad * 2);
     CGFloat th = ceil([_title sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)].height);
+    CGFloat dsz = MIN(34, floor((inner - 24) / 7.0));
+    CGFloat fixedH = pad + th + 16 + 28 + 14 + 14 + 22 + 16 + dsz + 20 + 40 + 20;
+    CGFloat sqH = MAX(72, MIN(180, maxCardH - fixedH));
+    CGFloat y = pad;
     _title.frame = CGRectMake(pad, y, inner, th); y += th + 16;
     _sample.frame = CGRectMake(pad, y, 56, 28);
     _hex.frame = CGRectMake(pad + 56 + 12, y, inner - 68, 28); y += 28 + 14;
-    _square.frame = CGRectMake(pad, y, inner, 180); y += 180 + 14;
+    _square.frame = CGRectMake(pad, y, inner, sqH); y += sqH + 14;
     _white.frame = _square.bounds; _black.frame = _square.bounds;
-    UIView *hb = [_card viewWithTag:77];
-    hb.frame = CGRectMake(pad, y, inner, 22); y += 22 + 16;
-    _hue.frame = hb.bounds;
-    CGFloat dsz = 34, gap = (inner - dsz * 7) / 6;
+    _hueTouch.frame = CGRectMake(pad, y - 8, inner, 38);
+    _hueStrip.frame = CGRectMake(0, 8, inner, 22);
+    _hue.frame = _hueStrip.bounds;
+    y += 22 + 16;
+    CGFloat gap = (inner - dsz * 7) / 6;
     for (UIView *d in _dots) d.frame = CGRectMake(pad + d.tag * (dsz + gap), y, dsz, dsz);
     y += dsz + 20;
     CGFloat okW = MAX(96, ceil([_ok sizeThatFits:CGSizeMake(200, 40)].width) + 32);
@@ -219,9 +236,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     CGFloat cw = ceil([_cancel sizeThatFits:CGSizeMake(200, 40)].width) + 24;
     _cancel.frame = CGRectMake(CGRectGetMinX(_ok.frame) - 8 - cw, y, cw, 40);
     y += 40 + 20;
-    UIEdgeInsets sa = self.safeAreaInsets;
-    CGFloat H = self.bounds.size.height - sa.top - sa.bottom;
-    _card.bounds = CGRectMake(0, 0, W, MIN(y, H - 24));
+    _card.bounds = CGRectMake(0, 0, W, MIN(y, maxCardH));
     _card.center = CGPointMake(self.bounds.size.width / 2, sa.top + H / 2);
     [self paint];
 }

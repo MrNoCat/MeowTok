@@ -14,6 +14,7 @@
 @end
 @implementation CLDInfoCardView {
     UIView *_dim, *_card;
+    UIScrollView *_scroll;
     UIImageView *_picture;
     UILabel *_title, *_body, *_details;
     UIButton *_ok;
@@ -22,7 +23,7 @@
 static UIColor *CLDOnAccent(UIColor *a) {
     CGFloat r = 0, g = 0, b = 0, al = 1;
     [a getRed:&r green:&g blue:&b alpha:&al];
-    return (r * 299 + g * 587 + b * 114) / 1000 > 0.59 ? [UIColor colorWithRed:0x1C / 255.0 green:0x2C / 255.0 blue:0x24 / 255.0 alpha:1] : UIColor.whiteColor;
+    return (r * 299 + g * 587 + b * 114) / 1000 > 0.59 ? [[UIColor alloc] initWithRed:0x1C / 255.0 green:0x2C / 255.0 blue:0x24 / 255.0 alpha:1] : UIColor.whiteColor;
 }
 - (instancetype)initWithFrame:(CGRect)f icon:(UIImage *)icon tint:(UIColor *)tint title:(NSString *)title body:(NSString *)body details:(NSArray<NSString *> *)details {
     if ((self = [super initWithFrame:f])) {
@@ -35,10 +36,15 @@ static UIColor *CLDOnAccent(UIColor *a) {
         [_dim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismiss)]];
         [self addSubview:_dim];
         _card = [UIView new];
-        _card.backgroundColor = lightCard ? [UIColor colorWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [UIColor colorWithRed:0.17 green:0.16 blue:0.19 alpha:1];
+        _card.layer.name = @"cld.infoCard";
+        _card.backgroundColor = lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1];
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
+        _card.clipsToBounds = YES;
         [self addSubview:_card];
+        _scroll = [UIScrollView new];
+        _scroll.alwaysBounceVertical = NO;
+        [_card addSubview:_scroll];
         _title = [UILabel new];
         _title.text = title;
         _title.font = [t displayFontOfSize:24 weight:UIFontWeightRegular];
@@ -66,7 +72,8 @@ static UIColor *CLDOnAccent(UIColor *a) {
         _ok.backgroundColor = acc;
         _ok.layer.cornerCurve = kCACornerCurveContinuous;
         [_ok addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
-        for (UIView *v in @[_title, _body, _details, _picture, _ok]) [_card addSubview:v];
+        for (UIView *v in @[_title, _body, _details, _picture]) [_scroll addSubview:v];
+        [_card addSubview:_ok];
     }
     return self;
 }
@@ -89,15 +96,20 @@ static UIColor *CLDOnAccent(UIColor *a) {
         _picture.frame = CGRectMake((W - 96) / 2, y, 96, 96);
         y += 96;
     }
-    y += 16;
-    _ok.frame = CGRectMake(pad, y, inner, 44);
-    _ok.layer.cornerRadius = 22;
-    y += 44 + 20;
+    CGFloat contentH = y + 8;
+    CGFloat footerH = 12 + 44 + 20;
     // placed by bounds and centre (the card is scaled while it opens and closes)
     UIEdgeInsets sa = self.safeAreaInsets;
     CGFloat H = self.bounds.size.height - sa.top - sa.bottom;
-    _card.bounds = CGRectMake(0, 0, W, MIN(y, H - 24));
+    CGFloat cardH = MAX(140, MIN(contentH + footerH, H - 24));
+    _card.bounds = CGRectMake(0, 0, W, cardH);
     _card.center = CGPointMake(self.bounds.size.width / 2, sa.top + H / 2);
+    CGFloat scrollH = MAX(20, cardH - footerH);
+    _scroll.frame = CGRectMake(0, 0, W, scrollH);
+    _scroll.contentSize = CGSizeMake(W, contentH);
+    _scroll.scrollEnabled = contentH > scrollH + 1;
+    _ok.frame = CGRectMake(pad, cardH - 20 - 44, inner, 44);
+    _ok.layer.cornerRadius = 22;
 }
 - (void)present {
     [self layoutIfNeeded];
@@ -134,6 +146,9 @@ static UIColor *CLDOnAccent(UIColor *a) {
         for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
     }
     if (!win) return;
+    for (UIView *sub in [win.subviews copy]) {
+        if ([sub isKindOfClass:CLDInfoCardView.class]) [sub removeFromSuperview];
+    }
     CLDInfoCardView *v = [[CLDInfoCardView alloc] initWithFrame:win.bounds icon:icon tint:tint title:title body:body details:details];
     [win addSubview:v];
     [v present];

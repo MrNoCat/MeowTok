@@ -15,9 +15,10 @@
     UIVisualEffectView *_glass;
     CAGradientLayer *_glassFill;   // 2.1.9: the light card's veil (no backdrop)
     CAGradientLayer *_nySheen;     // New Year: subtle frosted diagonal winter gradient
-    CAGradientLayer *_rim;
-    CAShapeLayer *_rimMask;
     NSInteger _builtFor;
+    CGRect _lastBounds;
+    CGFloat _lastRadius;
+    BOOL _lastHasShadow;
 }
 @synthesize contentView = _content;
 
@@ -25,6 +26,8 @@
     if ((self = [super initWithFrame:CGRectZero])) {
         _radius = radius;
         _builtFor = -1;
+        _lastRadius = -1;
+        self.layer.name = @"cld.surface";
         _content = [[UIView alloc] init];
         _content.backgroundColor = UIColor.clearColor;
         _content.translatesAutoresizingMaskIntoConstraints = NO;
@@ -50,7 +53,6 @@
     [_glassFill removeFromSuperlayer]; _glassFill = nil;
     [_nySheen removeFromSuperlayer]; _nySheen = nil;
     [_glass removeFromSuperview]; _glass = nil;
-    [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
 }
 
 // 2.1.19: glass cards are rounder than the other styles' (as round as the card allows).
@@ -80,6 +82,7 @@
         self.layer.shadowOpacity = 0;
         if (!_glassFill) {
             _glassFill = [CAGradientLayer layer];
+            _glassFill.name = @"cld.glassFill";
             _glassFill.startPoint = CGPointMake(0, 0);
             _glassFill.endPoint = CGPointMake(1, 1);
             [self.layer insertSublayer:_glassFill atIndex:0];
@@ -92,9 +95,6 @@
             : @[ (id)[UIColor colorWithWhite:1 alpha:0.09].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.09].CGColor ];
         _glassFill.cornerRadius = [self shownRadius];
         _glassFill.cornerCurve = kCACornerCurveContinuous;
-        // 2.1.19 (owner: «убери блики на разделах в меню мода ликвид глас, сделай их более скругленными»): no rim of light,
-        // an even veil, rounder corners.
-        [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
 
     } else if (d == CLDDesignGlass) {
         [_glassFill removeFromSuperlayer]; _glassFill = nil;
@@ -107,7 +107,6 @@
             _glass.layer.cornerCurve = kCACornerCurveContinuous;
             [self insertSubview:_glass atIndex:0];
         }
-        [_rim removeFromSuperlayer]; _rim = nil; _rimMask = nil;
         _glass.layer.cornerRadius = [self shownRadius];
         self.layer.shadowOpacity = _elevated ? 0.22 : 0.0;
         if (_elevated) {
@@ -133,6 +132,7 @@
         self.backgroundColor = s1;
         if (!_nySheen) {
             _nySheen = [CAGradientLayer layer];
+            _nySheen.name = @"cld.nySheen";
             _nySheen.cornerCurve = kCACornerCurveContinuous;
             _nySheen.startPoint = CGPointMake(0.0, 0.0);
             _nySheen.endPoint = CGPointMake(1.0, 1.0);
@@ -173,38 +173,38 @@
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (_builtFor != CLDTheme.shared.design) [self applyTheme];   // the style changed while we were off screen
+    CLDDesign d = CLDTheme.shared.design;
+    if (_builtFor != d) [self applyTheme];   // the style changed while we were off screen
     CGFloat R = [self shownRadius];
-    if (fabs(self.layer.cornerRadius - R) > 0.1) { self.layer.cornerRadius = R; _glass.layer.cornerRadius = R; _glassFill.cornerRadius = R; _nySheen.cornerRadius = R; }
-    if (_nySheen) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _nySheen.frame = self.bounds;
-        _nySheen.cornerRadius = R;
-        [CATransaction commit];
+    BOOL hasShadow = self.layer.shadowOpacity > 0;
+    BOOL geomChanged = !CGRectEqualToRect(_lastBounds, self.bounds) || fabs(_lastRadius - R) > 0.1 || _lastHasShadow != hasShadow;
+    if (geomChanged) {
+        _lastBounds = self.bounds;
+        _lastRadius = R;
+        _lastHasShadow = hasShadow;
+        if (fabs(self.layer.cornerRadius - R) > 0.1) {
+            self.layer.cornerRadius = R;
+            _glass.layer.cornerRadius = R;
+            _glassFill.cornerRadius = R;
+            _nySheen.cornerRadius = R;
+        }
+        if (_nySheen || _glassFill) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            if (_nySheen) { _nySheen.frame = self.bounds; _nySheen.cornerRadius = R; }
+            if (_glassFill) { _glassFill.frame = self.bounds; _glassFill.cornerRadius = R; }
+            [CATransaction commit];
+        }
+        if (hasShadow)   // 2.1.9: from the outline (no offscreen pass per frame)
+            self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:R].CGPath;
+        else
+            self.layer.shadowPath = nil;
+        if (_glass) {
+            _glass.frame = self.bounds;
+            if (self.subviews.firstObject != _glass) [self sendSubviewToBack:_glass];
+        }
+        if (self.subviews.lastObject != _content) [self bringSubviewToFront:_content];
     }
-    if (self.layer.shadowOpacity > 0)   // 2.1.9: from the outline (no offscreen pass per frame)
-        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:R].CGPath;
-    if (_glassFill) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _glassFill.frame = self.bounds;
-        _rim.frame = self.bounds;
-        _rimMask.frame = self.bounds;
-        _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.6, 0.6) cornerRadius:MAX(0, R - 0.6)].CGPath;
-        [CATransaction commit];
-    }
-    if (_glass) {
-        _glass.frame = self.bounds;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        _rim.frame = self.bounds;
-        _rimMask.frame = self.bounds;
-        _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.6, 0.6) cornerRadius:MAX(0, R - 0.6)].CGPath;
-        [CATransaction commit];
-        [self sendSubviewToBack:_glass];
-    }
-    [self bringSubviewToFront:_content];
-    CLDNewYearApplySnowCap(self, R, 7.5, CLDTheme.shared.design == CLDDesignNewYear && !_bare);
+    CLDNewYearApplySnowCap(self, R, 7.5, d == CLDDesignNewYear && !_bare);
 }
 @end

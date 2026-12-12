@@ -15,6 +15,7 @@
 #include "third-party/minizip/unzip.h"
 #include "third-party/minizip/zip.h"
 
+#include <openssl/err.h>
 #include <openssl/pkcs12.h>
 #include <openssl/provider.h>
 #include <openssl/x509.h>
@@ -277,38 +278,59 @@ extern "C" int ct_p12_inspect(const void *data, int len, const char *password,
         OSSL_PROVIDER_load(NULL, "default");
         OSSL_PROVIDER_load(NULL, "legacy");
     });
+    ERR_clear_error();
     const unsigned char *p = (const unsigned char *)data;
     PKCS12 *p12 = d2i_PKCS12(NULL, &p, len);
     if (!p12) return -1;
     const char *pass = password ? password : "";
-    // PKCS12_parse treats "" and NULL as the two encodings of "no password" and tries both.
-    if (PKCS12_mac_present(p12)) {
-        bool macOK = PKCS12_verify_mac(p12, pass, -1) || (*pass == 0 && PKCS12_verify_mac(p12, NULL, 0));
-        if (!macOK) {
-            PKCS12_free(p12);
-            return -2;
-        }
-    }
     EVP_PKEY *key = NULL;
     X509 *cert = NULL;
     STACK_OF(X509) *ca = NULL;
-    int ok = PKCS12_parse(p12, pass, &key, &cert, &ca);
+    auto tryParse = [&](const char *pw) -> bool {
+        if (key) { EVP_PKEY_free(key); key = NULL; }
+        if (cert) { X509_free(cert); cert = NULL; }
+        if (ca) { sk_X509_pop_free(ca, X509_free); ca = NULL; }
+        ERR_clear_error();
+        return PKCS12_parse(p12, pw, &key, &cert, &ca) == 1;
+    };
+    // Try parsing directly without rejecting early on MAC quirks; for empty passwords try both "" and NULL
+    // (macless .p12 files created by Apple/Windows/Go tools may use either empty encoding).
+    bool ok = tryParse(pass);
+    if (!ok && *pass == 0) {
+        ok = tryParse(NULL);
+    }
     PKCS12_free(p12);
     int rc = 0;
     if (!ok) {
         rc = -2;
-    } else if (!key || !cert || !X509_check_private_key(cert, key)) {
+    } else if (!key) {
         rc = -3;
     } else {
-        X509_NAME *subj = X509_get_subject_name(cert);
-        if (subj && cnBuf && cnBufLen > 0) {
-            X509_NAME_get_text_by_NID(subj, NID_commonName, cnBuf, cnBufLen);
+        // If the leaf cert ended up in the CA stack (missing localKeyID bag attribute), match it to the private key.
+        if (cert && !X509_check_private_key(cert, key)) {
+            X509_free(cert);
+            cert = NULL;
         }
-        int n = i2d_X509(cert, NULL);
-        if (derLen) *derLen = n > 0 ? n : 0;
-        if (der && n > 0 && n <= derCap) {
-            unsigned char *q = der;
-            i2d_X509(cert, &q);
+        if (!cert && ca) {
+            for (int i = 0; i < sk_X509_num(ca); i++) {
+                X509 *cand = sk_X509_value(ca, i);
+                if (cand && X509_check_private_key(cand, key)) {
+                    cert = X509_dup(cand);
+                    break;
+                }
+            }
+        }
+        if (cert) {
+            X509_NAME *subj = X509_get_subject_name(cert);
+            if (subj && cnBuf && cnBufLen > 0) {
+                X509_NAME_get_text_by_NID(subj, NID_commonName, cnBuf, cnBufLen);
+            }
+            int n = i2d_X509(cert, NULL);
+            if (derLen) *derLen = n > 0 ? n : 0;
+            if (der && n > 0 && n <= derCap) {
+                unsigned char *q = der;
+                i2d_X509(cert, &q);
+            }
         }
     }
     EVP_PKEY_free(key);

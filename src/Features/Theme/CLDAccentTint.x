@@ -631,6 +631,7 @@ static NSArray *CLDTintGradientColors(NSArray *colors) {
 
 %hook CAGradientLayer
 - (void)setColors:(NSArray *)colors {
+    if (CLDOwnLayer((CALayer *)self)) { %orig; return; }
     NSArray *dark = nil;
     @try { dark = CLDDarkGradientColors(colors, (CALayer *)self); } @catch (__unused NSException *e) {}
     %orig(dark ?: CLDTintGradientColors(colors));

@@ -134,6 +134,7 @@
     if (!l) return;
     CABasicAnimation *cur = (CABasicAnimation *)[l animationForKey:@"cld.spin"];
     if (!on) { if (cur) [l removeAnimationForKey:@"cld.spin"]; return; }
+    if (secs <= 0.01) secs = 8.0;
     CALayer *clock = base ?: (l.superlayer ? l : nil);
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval local = clock ? [clock convertTime:now fromLayer:nil] : now;
