@@ -77,7 +77,6 @@ static NSArray<NSString *> *CLDChatKeys(id model) {
     }
     return out;
 }
-static NSString *CLDChatKey(id model) { return CLDChatKeys(model).firstObject; }
 static BOOL CLDFolderHolds(NSString *fid, NSArray<NSString *> *keys) {
     NSArray *m = CLDMembers(fid);
     for (NSString *k in keys) if ([m containsObject:k]) return YES;
