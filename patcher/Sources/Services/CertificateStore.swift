@@ -1,0 +1,209 @@
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+import Foundation
+import Security
+
+/// TikTok's own bundle id. Keeping it preserves the Keychain session (login) and lets the patched app
+/// update over the installed one; any other id logs out on every launch (PROJECT_CONTEXT §7b).
+let tiktokBundleID = "com.zhiliaoapp.musically"
+
+struct ProvisionInfo: Equatable {
+    let name: String
+    let teamID: String
+    let teamName: String
+    let appID: String            // e.g. "ABCDE12345.*" or "ABCDE12345.com.zhiliaoapp.musically"
+    let expires: Date
+    let deviceCount: Int?        // nil = ProvisionsAllDevices (enterprise)
+    let isDevelopment: Bool
+    let developerCertificates: [Data]
+
+    /// Bundle-id part of application-identifier.
+    var appIDPattern: String {
+        guard let dot = appID.firstIndex(of: ".") else { return appID }
+        return String(appID[appID.index(after: dot)...])
+    }
+
+    func allows(bundleID: String) -> Bool {
+        let p = appIDPattern
+        if p == "*" { return true }
+        if p.hasSuffix(".*") { return bundleID.hasPrefix(String(p.dropLast(1))) }
+        return p == bundleID
+    }
+
+    static func parse(_ data: Data) throws -> ProvisionInfo {
+        // A .mobileprovision is a CMS envelope around an XML plist; the plist bytes are stored verbatim.
+        guard let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex)
+        else { throw SigningError.badProvision(T("Это не .mobileprovision (не найден plist внутри).")) }
+        let plistData = data.subdata(in: start.lowerBound..<end.upperBound)
+        guard let dict = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
+        else { throw SigningError.badProvision(T("Профиль повреждён.")) }
+        let ent = dict["Entitlements"] as? [String: Any] ?? [:]
+        guard let appID = ent["application-identifier"] as? String,
+              let team = (dict["TeamIdentifier"] as? [String])?.first,
+              let exp = dict["ExpirationDate"] as? Date
+        else { throw SigningError.badProvision(T("В профиле нет application-identifier / TeamIdentifier / срока.")) }
+        let all = dict["ProvisionsAllDevices"] as? Bool ?? false
+        return ProvisionInfo(
+            name: dict["Name"] as? String ?? T("Профиль"),
+            teamID: team,
+            teamName: dict["TeamName"] as? String ?? team,
+            appID: appID,
+            expires: exp,
+            deviceCount: all ? nil : (dict["ProvisionedDevices"] as? [String])?.count ?? 0,
+            isDevelopment: ent["get-task-allow"] as? Bool ?? false,
+            developerCertificates: dict["DeveloperCertificates"] as? [Data] ?? []
+        )
+    }
+}
+
+struct SigningIdentity: Equatable {
+    let certificateName: String
+    let provision: ProvisionInfo
+
+    var isExpired: Bool { provision.expires < Date() }
+
+    var daysLeft: Int {
+        max(0, Calendar.current.dateComponents([.day], from: Date(), to: provision.expires).day ?? 0)
+    }
+}
+
+enum SigningError: LocalizedError {
+    case badPassword, badP12(String), badProvision(String), certNotInProfile, expired(Date),
+         bundleNotAllowed(String, String), keychain(OSStatus), notConfigured, signFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .badPassword:
+            return T("Неверный пароль от .p12. Если пароля нет — оставь поле пустым.")
+        case .badP12(let s):
+            return T("Не удалось открыть .p12: %@. Нужен файл с сертификатом и закрытым ключом.", s)
+        case .badProvision(let why):
+            return why
+        case .certNotInProfile:
+            return T("Сертификат из .p12 не входит в этот профиль. Нужна пара из одного аккаунта разработчика.")
+        case .expired(let d):
+            return T("Профиль истёк %@. Выпусти новый и импортируй снова.", Format.date(d))
+        case .bundleNotAllowed(let pattern, let wanted):
+            return T("Профиль выписан на «%@», а приложение собирается с bundle ID %@. Нужен wildcard-профиль (TEAM.*) или профиль именно на %@ — либо поменяй bundle ID в параметрах патча.", pattern, wanted, wanted)
+        case .keychain(let s):
+            return T("Keychain отказал (код %@).", String(s))
+        case .notConfigured:
+            return T("Сначала добавь сертификат: вкладка «Сертификат».")
+        case .signFailed(let why):
+            return T("Подпись не удалась: %@", why)
+        }
+    }
+}
+
+/// Keeps the .p12, its password and the .mobileprovision in this device's Keychain only
+/// (WhenUnlockedThisDeviceOnly: not in backups, not synced). Nothing here ever touches the network.
+enum CertificateStore {
+    private static let service = "com.m3owmeres.meowpatcher.signing"
+    private enum Item: String { case p12, password, provision }
+
+    struct Materialized {
+        let dir: URL
+        let p12: URL
+        let provision: URL
+        let password: String
+        func wipe() { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    /// Validates everything up front so the user hears about a wrong password now, not after a 500 MB download.
+    static func validate(p12: Data, password: String, provision: Data, allowExpired: Bool = false) throws -> SigningIdentity {
+        let info = try ProvisionInfo.parse(provision)
+        if !allowExpired && info.expires < Date() { throw SigningError.expired(info.expires) }
+
+        guard !p12.isEmpty else { throw SigningError.badP12(T("это не файл .p12")) }
+        // OpenSSL, not SecPKCS12Import: iOS rejects AES-encrypted (OpenSSL 3) and password-less .p12 files
+        // with errSecDecode (-26275), although zsign signs with them fine.
+        var cn = [CChar](repeating: 0, count: 256)
+        var der = [UInt8](repeating: 0, count: 16 * 1024)
+        var derLen: Int32 = 0
+        let rc = p12.withUnsafeBytes { raw -> Int32 in
+            guard let ptr = raw.baseAddress else { return -1 }
+            return ct_p12_inspect(ptr, Int32(p12.count), password, &cn, Int32(cn.count), &der, Int32(der.count), &derLen)
+        }
+        switch rc {
+        case 0: break
+        case -1: throw SigningError.badP12(T("это не файл .p12"))
+        case -2: throw SigningError.badPassword
+        default: throw SigningError.badP12(T("внутри нет пары «сертификат + закрытый ключ»"))
+        }
+        let clampedLen = max(0, min(Int(derLen), der.count))
+        let certDER = Data(der.prefix(clampedLen))
+        if !info.developerCertificates.isEmpty && !info.developerCertificates.contains(certDER) {
+            throw SigningError.certNotInProfile
+        }
+        let name = String(cString: cn)
+        return SigningIdentity(certificateName: name.isEmpty ? T("Сертификат") : name, provision: info)
+    }
+
+    static func save(p12: Data, password: String, provision: Data) throws -> SigningIdentity {
+        let identity = try validate(p12: p12, password: password, provision: provision)
+        try write(.p12, p12)
+        try write(.password, Data(password.utf8))
+        try write(.provision, provision)
+        return identity
+    }
+
+    static func load() -> SigningIdentity? {
+        guard let p12 = read(.p12), let pw = read(.password), let prov = read(.provision) else { return nil }
+        // An expired profile is still shown (with a warning) instead of pretending nothing is stored.
+        return try? validate(p12: p12, password: String(decoding: pw, as: UTF8.self), provision: prov, allowExpired: true)
+    }
+
+    static func remove() {
+        for item in [Item.p12, .password, .provision] {
+            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: item.rawValue]
+            SecItemDelete(q as CFDictionary)
+        }
+    }
+
+    /// Writes the credentials to a private temp folder with complete file protection for zsign,
+    /// which reads files by path. The caller must call `wipe()` right after signing.
+    static func materialize() throws -> Materialized {
+        guard let p12 = read(.p12), let pw = read(.password), let prov = read(.provision) else {
+            throw SigningError.notConfigured
+        }
+        _ = try validate(p12: p12, password: String(decoding: pw, as: UTF8.self), provision: prov)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sign-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.complete])
+        let p12URL = dir.appendingPathComponent("cert.p12")
+        let provURL = dir.appendingPathComponent("embedded.mobileprovision")
+        do {
+            try p12.write(to: p12URL, options: [.completeFileProtection, .atomic])
+            try prov.write(to: provURL, options: [.completeFileProtection, .atomic])
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw error
+        }
+        return Materialized(dir: dir, p12: p12URL, provision: provURL, password: String(decoding: pw, as: UTF8.self))
+    }
+
+    private static func write(_ item: Item, _ data: Data) throws {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: item.rawValue]
+        SecItemDelete(q as CFDictionary)
+        var add = q
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let s = SecItemAdd(add as CFDictionary, nil)
+        if s != errSecSuccess { throw SigningError.keychain(s) }
+    }
+
+    private static func read(_ item: Item) -> Data? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: item.rawValue,
+                                kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? Data
+    }
+}

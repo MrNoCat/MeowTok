@@ -1,3 +1,4 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #pragma once
 #include "openssl.h"
 
@@ -48,6 +49,10 @@ public:
 	static void _DERLength(string& strBlob, uint64_t uLength);
 
 	static bool ParseCodeSignature(uint8_t* pCSBase);
+	// SkyTok: pull the raw CSSLOT_ENTITLEMENTS plist out of an existing signature (empty if none).
+	// Used by the on-device TrollStore export to preserve each binary's own entitlements, the way the
+	// owner's ldid re-sign script does, instead of wiping them in ad-hoc mode.
+	static bool ExtractEntitlements(uint8_t* pCSBase, string& strOut);
 	static bool SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi);
 	static bool SlotParseDerEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi);
 	static bool SlotParseCodeDirectory(uint8_t* pSlotBase, CS_BlobIndex* pbi);

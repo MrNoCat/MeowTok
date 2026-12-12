@@ -1,4 +1,5 @@
-# MeowPatcher 2.0 — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
+# Meow Patcher — SwiftUI app built with Theos on Linux/WSL.
+# Toolchain + OpenSSL: scripts/setup-toolchain.sh (once). Build: scripts/build-patcher.sh.
 PATCHER_DEPS ?= $(HOME)/patcher-deps
 SDKBINPATH := $(PATCHER_DEPS)/swift-tc/linux/iphone/bin
 SWIFTBINPATH := $(SDKBINPATH)
@@ -17,18 +18,21 @@ MINIZIP = $(ZSIGN)/third-party/minizip
 APPLICATION_NAME = MeowPatcher
 
 MeowPatcher_FILES = $(shell find Sources -name '*.swift') \
-	Bridge/MeowZSignBridge.cpp \
+	Bridge/ObjCTry.m \
+	Bridge/ZSignBridge.cpp \
 	$(filter-out $(ZSIGN)/zsign.cpp,$(wildcard $(ZSIGN)/*.cpp)) \
 	$(wildcard $(ZSIGN)/common/*.cpp) \
 	$(MINIZIP)/ioapi.c $(MINIZIP)/unzip.c $(MINIZIP)/zip.c
 
 MeowPatcher_SWIFT_BRIDGING_HEADER = Bridge/MeowPatcher-Bridging-Header.h
 MeowPatcher_SWIFTFLAGS = -IBridge
+# Third-party C/C++ is built as-is; its warnings are not ours to fix.
 MeowPatcher_CFLAGS = -IBridge -I$(ZSIGN) -I$(ZSIGN)/common -I$(MINIZIP) -I$(OPENSSL_DIR)/include \
 	-DNOCRYPT -DNOUNCRYPT -Wno-everything
-MeowPatcher_CCFLAGS =
+# No -std here: Theos forwards CCFLAGS to swiftc via -Xcc and the ObjC bridging-header PCH rejects it.
+MeowPatcher_CCFLAGS = 
 MeowPatcher_LDFLAGS = $(OPENSSL_DIR)/lib/libcrypto.a -lz -lc++
-MeowPatcher_FRAMEWORKS = UIKit SwiftUI Security UniformTypeIdentifiers PhotosUI
+MeowPatcher_FRAMEWORKS = UIKit SwiftUI Security Network CryptoKit UniformTypeIdentifiers PhotosUI BackgroundTasks UserNotifications
 MeowPatcher_CODESIGN_FLAGS = -Sentitlements.plist
 
 include $(THEOS_MAKE_PATH)/application.mk

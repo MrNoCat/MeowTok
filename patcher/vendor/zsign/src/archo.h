@@ -1,3 +1,4 @@
+// SkyTok — © 2025-2026 @nebeesny («небесный»). GNU GPL v3 with additional terms, see LICENSE. Keep this notice; credit @nebeesny if you reuse this code.
 #pragma once
 #include "mach-o.h"
 #include "openssl.h"
@@ -45,6 +46,7 @@ public:
 	uint8_t*		m_pSignBase;
 	uint32_t		m_uSignLength;
 	string			m_strInfoPlist;
+	string			m_strExistEntitlements;	// SkyTok: this binary's own entitlements, if already signed
 	bool			m_bEncrypted;
 	bool			m_b64Bit;
 	bool			m_bBigEndian;
