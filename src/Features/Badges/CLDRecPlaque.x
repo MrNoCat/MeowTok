@@ -936,7 +936,6 @@ static void CLDLayoutCapsules(UIView *header) {
     for (NSUInteger i = 0; i < kinds.count; i++) {
         CLDProfileCapsule *c = caps[i];
         c.kind = kinds[i]; c.uid = uid;
-        NSString *fid = [CLDRegistry.shared frameIDForUID:uid];
         BOOL frame = [kinds[i] isEqualToString:@"frame"];
         // 2.1.13 (owner: «рамка должна показываться не смайликом, а её картинкой»): the frame's own picture, then its name.
         BOOL bad = [kinds[i] isEqualToString:@"bad"];
