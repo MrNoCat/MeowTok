@@ -435,9 +435,7 @@ final class PatcherModel: ObservableObject {
     /// A newer MeowPatcher in the latest release than this running build.
     var patcherUpdate: GHRelease? {
         let mine = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        guard let latest = releases.first(where: { $0.patcherVersion != nil }),
-              let ver = latest.patcherVersion,
-              VersionOrder.isNewer(ver, than: mine) else { return nil }
+        guard let latest = releases.first, let pv = latest.patcherVersion, VersionOrder.isNewer(pv, than: mine) else { return nil }
         return latest
     }
 

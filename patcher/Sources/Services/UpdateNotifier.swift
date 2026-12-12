@@ -74,7 +74,7 @@ enum UpdateNotifier {
     }
 
     private static func newestPatcher(_ releases: [GHRelease]) -> String? {
-        releases.first(where: { $0.patcherVersion != nil })?.patcherVersion
+        releases.first?.patcherVersion
     }
 
     private static func tagVersion(_ tag: String) -> String { tag.hasPrefix("v") ? String(tag.dropFirst()) : tag }
