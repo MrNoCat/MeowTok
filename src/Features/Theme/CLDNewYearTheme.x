@@ -1667,9 +1667,9 @@ void CLDNewYearRefreshGlobalOverlay(void) {
             gOverlayVC = [CLDNewYearOverlayVC new];
             gOverlayWin.rootViewController = gOverlayVC;
         }
-        BOOL active = (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground);
-        gOverlayWin.hidden = !active;
-        if (active) [gOverlayVC syncDecorations];
+        BOOL fg = (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground);
+        gOverlayWin.hidden = !fg;
+        if (fg) [gOverlayVC syncDecorations];
     });
 }
 
