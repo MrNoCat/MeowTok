@@ -441,8 +441,19 @@ final class PatcherModel: ObservableObject {
 
     var keepsTikTokID: Bool { options.bundleID == tiktokBundleID }
 
-    /// TikTok version the selected mod was built for.
-    var modTarget: String { selectedRelease?.tiktokVersion ?? "48.0.0" }
+    /// Extracts version from a TikTok IPA asset filename like "TikTok-48.1.0.ipa".
+    private func versionFromAssetName(_ name: String?) -> String? {
+        guard let name else { return nil }
+        let re = try? NSRegularExpression(pattern: "(\\d+\\.\\d+(?:\\.\\d+)?)")
+        guard let m = re?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+              let r = Range(m.range(at: 1), in: name) else { return nil }
+        return String(name[r])
+    }
+
+    /// TikTok version the selected mod / server IPA targets.
+    var modTarget: String {
+        versionFromAssetName(tiktokAsset?.name) ?? selectedRelease?.tiktokVersion ?? "48.1.0"
+    }
 
     /// True when the user picked a local decrypted TikTok.ipa via Files.
     var hasLocalTikTok: Bool {
@@ -871,7 +882,7 @@ final class PatcherModel: ObservableObject {
     private func hasServerTikTok(for release: GHRelease, asset: GHAsset) -> Bool {
         guard let t = tiktok, FileManager.default.fileExists(atPath: Self.tiktokURL.path) else { return false }
         if t.name != asset.name { return false }
-        if let want = release.tiktokVersion, let have = t.version, want != have { return false }
+        if let want = versionFromAssetName(asset.name) ?? release.tiktokVersion, let have = t.version, want != have { return false }
         return true
     }
 

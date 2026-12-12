@@ -190,7 +190,9 @@ struct StoreView: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text("TikTok IPA").font(Font2.rounded(15, .bold)).foregroundColor(Palette.text).lineLimit(1)
-                        Text(model.tiktok.map { $0.version ?? $0.name } ?? (model.tiktokAsset != nil ? model.modTarget : T("Выбрать")))
+                        Text(model.hasTikTokForSelected
+                             ? (model.tiktok?.version ?? model.modTarget)
+                             : (model.tiktokAsset != nil ? model.modTarget : (model.tiktok.map { $0.version ?? $0.name } ?? T("Выбрать"))))
                             .font(Font2.rounded(12.5, .medium))
                             .foregroundColor(model.tiktok != nil ? Palette.success : Palette.muted)
                             .lineLimit(1)
