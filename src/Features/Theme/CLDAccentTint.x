@@ -56,8 +56,8 @@ static BOOL CLDMapNeutral(CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
     // (0.57, owner: «цвета акцента на чёрной теме не работают»).
     if (s > (v <= 0.30 ? 0.30 : 0.07)) return NO;
     CGFloat ns, nv = v;
-    if (v >= 0.86 && v <= 0.985 && *a > 0.3) ns = 0.11;
-    else if (v <= 0.03 && *a >= 0.03 && *a <= 0.12) { ns = MIN(0.85, MAX(0.5, gSat)); nv = 0.6; *a = MIN(0.2, *a * 2.2); }
+    if (v >= 0.86 && v <= 0.985 && *a > 0.3) ns = 0.08;
+    else if (v <= 0.03 && *a >= 0.03 && *a <= 0.12) { ns = MIN(0.85, MAX(0.5, gSat)); nv = 0.6; *a = MIN(0.16, *a * 1.65); }
     else if (v >= 0.07 && v <= 0.30 && *a > 0.5) ns = 0.26;
     else return NO;
     UIColor *c = [UIColor colorWithHue:gHue1 saturation:ns brightness:nv alpha:1];
@@ -536,7 +536,7 @@ static CGColorRef CLDTintSurfaceCG(CGColorRef cg) {
             os_unfair_lock_unlock(&gCacheLock);
             if (!ws) {
                 gInTint = YES;
-                ws = [UIColor colorWithHue:gHue1 saturation:0.14 brightness:1.0 alpha:1];
+                ws = [UIColor colorWithHue:gHue1 saturation:0.045 brightness:0.995 alpha:1];
                 gInTint = NO;
                 os_unfair_lock_lock(&gCacheLock);
                 gWhiteSurface = ws;
@@ -623,7 +623,7 @@ static NSArray *CLDTintGradientColors(NSArray *colors) {
         if (!(p[0] > 0.985 && p[1] > 0.985 && p[2] > 0.985)) continue;
         if (!out) out = [colors mutableCopy];
         gInTint = YES;
-        out[i] = (__bridge id)[UIColor colorWithHue:gHue1 saturation:0.14 brightness:1.0 alpha:p[3]].CGColor;
+        out[i] = (__bridge id)[UIColor colorWithHue:gHue1 saturation:0.045 brightness:0.995 alpha:p[3]].CGColor;
         gInTint = NO;
     }
     return out ?: colors;
@@ -883,6 +883,13 @@ static void CLDBannerFadeToPage(UIView *banner) {
         CGFloat h0 = 0, s0 = 0, v0 = 0, a0 = 1;
         if (!page || ([page getHue:&h0 saturation:&s0 brightness:&v0 alpha:&a0] && v0 < 0.2 && s0 < 0.3))
             page = CLDDarkSurface([UIColor colorWithRed:0 green:0 blue:0 alpha:1]);
+    } else if (!seen && !dark && gTint && gSurf && gSat != 0) {
+        CGFloat h0 = 0, s0 = 0, v0 = 0, a0 = 1;
+        if (!page || ([page getHue:&h0 saturation:&s0 brightness:&v0 alpha:&a0] && v0 > 0.96 && s0 < 0.03)) {
+            gInTint = YES;
+            page = [UIColor colorWithHue:gHue1 saturation:0.045 brightness:0.995 alpha:1];
+            gInTint = NO;
+        }
     }
     if (!page) return;
     CGFloat pr = 0, pg = 0, pb = 0, pa = 1;
@@ -938,7 +945,7 @@ static void CLDBannerFadeToPage(UIView *banner) {
     NSMutableArray<CAGradientLayer *> *grads = [NSMutableArray array];
     for (NSUInteger i = 0; i < todo.count && i < 200; i++) {
         CALayer *l = todo[i];
-        if (l != banner.layer && [l isKindOfClass:CAGradientLayer.class] && l.superlayer) [grads addObject:(CAGradientLayer *)l];
+        if (l != banner.layer && [l isKindOfClass:CAGradientLayer.class] && l.superlayer && !CLDOwnLayer(l)) [grads addObject:(CAGradientLayer *)l];
         if (l.sublayers.count && todo.count < 200) [todo addObjectsFromArray:l.sublayers];
     }
     for (CAGradientLayer *g in grads) {

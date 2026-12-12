@@ -1211,6 +1211,12 @@ static void CLDCopyLabel(UILabel *to, UILabel *from) {
     } else [self placeLens];
     [self didMoveToWindowForWorth];
 }
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if (previous && previous.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+        [self sync:NO];
+    }
+}
 // The tab under the drop is lit; the colour follows the drop as it slides (the reference's «lift»).
 - (void)paintGlyphs {
     if (!_quietC || !_litC) return;
@@ -1586,13 +1592,15 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     NSInteger sel = _selected;
     NSInteger design = CLDBarDesign();
     [self buildStyle];
+    if (!self.layer.name.length) self.layer.name = @"cld.m3bar";
     CLDTheme *th = CLDTheme.shared;
+    NSInteger selRole = sel >= 0 && sel < (NSInteger)btns.count ? CLDTabRole(CLDTabTitle(btns[sel])) : 0;
+    BOOL m3Light = (design == 0 && selRole != 0 && selRole != 1 && self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
     UIColor *iconC = CLDTone(0.06, 0.82), *labelC = CLDTone(0.05, 0.95), *selIconC = labelC, *pillC = CLDTone(0.22, 0.32);
     if (design == 1) {
         // Liquid Glass (2.1.6, owner: «к нему не должен применяться акцент», «в светлой теме в профиле просто не видно
         // текст»): no accent anywhere. Over the video feeds the glass is dark with white glyphs; on the other tabs it
         // follows TikTok's theme, so a light profile gets light glass with dark glyphs.
-        NSInteger selRole = sel >= 0 && sel < (NSInteger)btns.count ? CLDTabRole(CLDTabTitle(btns[sel])) : 0;
         BOOL light = selRole != 0 && selRole != 1 && self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
         if (light != _glassLight || !_selPill.backgroundColor) {
             _glassLight = light;
@@ -1646,6 +1654,17 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         labelC = [CLDTheme colorFromHex:pal.pillFg];
         selIconC = [CLDTheme colorFromHex:pal.pillFg];
         pillC = [CLDTheme colorFromHex:pal.pillBg];
+    } else if (m3Light) {
+        // Material 3 on light non-video tabs (Profile, Inbox, Shop): elevated light tonal capsule with dark ink.
+        self.layer.borderWidth = 0.85;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.12;
+        self.backgroundColor = [CLDTone(0.07, 0.98) colorWithAlphaComponent:0.96];
+        self.layer.borderColor = [CLDTone(0.22, 0.86) colorWithAlphaComponent:0.80].CGColor;
+        iconC = [CLDTone(0.24, 0.28) colorWithAlphaComponent:0.82];
+        labelC = CLDTone(0.55, 0.18);
+        selIconC = labelC;
+        pillC = [th.accentBright colorWithAlphaComponent:0.24];
     } else {
         self.layer.borderWidth = 1;
         self.layer.shadowColor = UIColor.blackColor.CGColor;
@@ -1656,8 +1675,8 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     CLDNewYearApplySnowCap(self, self.layer.cornerRadius > 0 ? self.layer.cornerRadius : 24, 5.8, design == CLDDesignNewYear);
     NSArray *outline = @[@"house", @"person.2", @"envelope", @"person", @"bag", @"magnifyingglass"];
     NSArray *filled = @[@"house.fill", @"person.2.fill", @"envelope.fill", @"person.fill", @"bag.fill", @"magnifyingglass"];
-    NSMutableString *sig = [NSMutableString stringWithFormat:@"%ld|%d|%.3f|%@|d%ld%d%d|ny%ld%d",
-                            (long)sel, gAvatar != nil, CLDAccentHue(), CLDAdaptiveColor(), (long)design, th.nothingLight, _glassLight,
+    NSMutableString *sig = [NSMutableString stringWithFormat:@"%ld|%d|%.3f|%@|d%ld%d%d%d|ny%ld%d",
+                            (long)sel, gAvatar != nil, CLDAccentHue(), CLDAdaptiveColor(), (long)design, th.nothingLight, _glassLight, m3Light,
                             (long)(design == CLDDesignNewYear ? CLDNewYearPaletteIndex() : -1),
                             (int)(design == CLDDesignNewYear ? CLDNewYearFrostEnabled() : 0)];
     for (NSUInteger i = 0; i < btns.count && i < _items.count; i++) {
@@ -1675,6 +1694,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         // 2.1.1: while a re-tap settles, TikTok's momentary title («Обновить» / a spinner state) is not taken.
         if (CACurrentMediaTime() < _freezeUntil && it.label.text.length) title = it.label.text;
         it.label.text = it.plus ? nil : (title.length ? title : it.label.text);
+        if (!it.pill.layer.name.length) it.pill.layer.name = @"cld.m3pill";
         if (!it.plus) it.pill.backgroundColor = pillC;
         it.label.textColor = design == 1 ? (on ? selIconC : iconC) : labelC;
         // Liquid Glass: every tab keeps a small title under its icon (iOS 26 / the owner's video 1).
@@ -1709,9 +1729,12 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
                 it.pill.layer.borderColor = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.82].CGColor;
             } else {
                 it.pill.layer.borderWidth = 0;
-                it.icon.tintColor = design == 1 ? (_glassLight ? UIColor.whiteColor : UIColor.blackColor) : design == 2 ? th.bg : CLDTone(0.60, 0.16);
+                it.icon.tintColor = design == 1 ? (_glassLight ? UIColor.whiteColor : UIColor.blackColor)
+                                  : design == 2 ? th.bg
+                                  : m3Light ? UIColor.whiteColor : CLDTone(0.60, 0.16);
                 it.pill.backgroundColor = design == 1 ? (_glassLight ? [UIColor colorWithWhite:0.08 alpha:0.92] : [UIColor colorWithWhite:1 alpha:0.94])
-                                        : design == 2 ? th.textPrimary : CLDTone(0.12, 0.94);
+                                        : design == 2 ? th.textPrimary
+                                        : m3Light ? CLDTone(0.32, 0.18) : CLDTone(0.12, 0.94);
             }
             // 2.1.24: Liquid Glass — the reference's «+»: the key in the glyphs' ink with the accent showing at its two sides
             CALayer *edge = nil;
@@ -2512,6 +2535,7 @@ static void CLDProfilePlate(UIViewController *vc) {
     if (!plate) {
         plate = [UIView new];
         plate.userInteractionEnabled = NO;
+        plate.layer.name = @"cld.profilePlate";
         plate.layer.cornerCurve = kCACornerCurveContinuous;
         objc_setAssociatedObject(vc, kPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -2675,8 +2699,8 @@ static void CLDBannerToTop(UIView *banner) {
             seen++;
             if (v.hidden || v == banner || [v isDescendantOfView:banner]) continue;
             CGRect r = [v convertRect:v.bounds toView:nil];
-            CGFloat a = 0;
-            [v.backgroundColor getWhite:NULL alpha:&a];
+            // Use CGColorGetAlpha instead of -getWhite:alpha: which fails on RGB accent-tinted strips.
+            CGFloat a = v.backgroundColor ? CGColorGetAlpha(v.backgroundColor.CGColor) : 0;
             if (![banner isDescendantOfView:v] && CGRectGetMinY(r) <= 1 && CGRectGetMaxY(r) <= gap + 2 && r.size.height >= 10
                 && r.size.width >= win.bounds.size.width * 0.9 && a >= 0.9 && v.alpha > 0.01 && ![hid containsObject:v]) {
                 v.alpha = 0;
@@ -2750,18 +2774,24 @@ static CGFloat CLDPxDist(const uint8_t *a, const uint8_t *b) {
 // The page's colour under the banner and how tall the band between them is (0: none).
 static UIColor *CLDBannerPageUnder(UIWindow *win, CGRect pic, CGFloat bottom, CGFloat *strip) {
     enum { N = 56 };
-    uint8_t L[N * 4], R[N * 4];
-    memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+    uint8_t L[N * 4], M[N * 4];
+    memset(L, 0, sizeof L); memset(M, 0, sizeof M);
     if (bottom + N > win.bounds.size.height - 2) return nil;
-    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.03, bottom, N, L)) return nil;
-    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.97, bottom, N, R)) return nil;
+    // Sample left edge (0.04) and center-left (0.42) so a right-side profile avatar never corrupts the right column.
+    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.04, bottom, N, L)) return nil;
+    if (!CLDScreenColumn(win, CGRectGetMinX(pic) + pic.size.width * 0.42, bottom, N, M)) return nil;
     // the page: the deepest rows where both columns agree and are opaque
     const uint8_t *g = NULL;
     for (int i = N - 1; i >= N / 2 && !g; i--)
-        if (L[i * 4 + 3] > 200 && R[i * 4 + 3] > 200 && CLDPxDist(L + i * 4, R + i * 4) < 0.05) g = L + i * 4;
+        if (L[i * 4 + 3] > 200 && M[i * 4 + 3] > 200 && CLDPxDist(L + i * 4, M + i * 4) < 0.05) g = L + i * 4;
+    if (!g) {
+        // Fallback: stable opaque pixel on the far-left margin (free of counters/avatar).
+        for (int i = N - 1; i >= N / 2 && !g; i--)
+            if (L[i * 4 + 3] > 200 && CLDPxDist(L + i * 4, L + (i - 2) * 4) < 0.03) g = L + i * 4;
+    }
     if (!g) return nil;
     int band = 0;
-    while (band < N / 2 && (CLDPxDist(L + band * 4, g) > 0.06 || CLDPxDist(R + band * 4, g) > 0.06)) band++;
+    while (band < N / 2 && (CLDPxDist(L + band * 4, g) > 0.06 || CLDPxDist(M + band * 4, g) > 0.06)) band++;
     if (strip) *strip = band;
     return [UIColor colorWithRed:g[0] / 255.0 green:g[1] / 255.0 blue:g[2] / 255.0 alpha:1];
 }
@@ -2837,12 +2867,16 @@ static void CLDBannerFade(UIView *banner, UIImageView *pic) {
     fill.hidden = fillWas;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    CGRect b = pic.frame;
-    // over the picture's lower 55 %, and on down over the banner's own part under it (solid there)
-    CGFloat top = CGRectGetMaxY(b) - b.size.height * 0.55, low = MAX(CGRectGetMaxY(b), MIN(CGRectGetMaxY(banner.bounds), CGRectGetMaxY(b) + 80));
+    CGRect b = [banner convertRect:pic.bounds fromView:pic];
+    // Smooth eased fade over the picture's lower 62% into the profile background (crisp text contrast, zero hard cut).
+    CGFloat top = CGRectGetMaxY(b) - b.size.height * 0.62, low = MAX(CGRectGetMaxY(b), MIN(CGRectGetMaxY(banner.bounds), CGRectGetMaxY(b) + 80));
     CGFloat H = MAX(1, low - top + 1), k = (CGRectGetMaxY(b) - top) / H;
-    g.colors = @[(id)[ground colorWithAlphaComponent:0].CGColor, (id)[ground colorWithAlphaComponent:0.62].CGColor, (id)ground.CGColor, (id)ground.CGColor];
-    g.locations = @[@0, @(0.55 * k), @(k), @1];
+    g.colors = @[(id)[ground colorWithAlphaComponent:0].CGColor,
+                 (id)[ground colorWithAlphaComponent:0.34].CGColor,
+                 (id)[ground colorWithAlphaComponent:0.84].CGColor,
+                 (id)ground.CGColor,
+                 (id)ground.CGColor];
+    g.locations = @[@0, @(0.40 * k), @(0.82 * k), @(k), @1];
     g.frame = CGRectMake(b.origin.x, top, b.size.width, H);
     if (g.superlayer != banner.layer) [banner.layer addSublayer:g];
     else if (banner.layer.sublayers.lastObject != g) { [g removeFromSuperlayer]; [banner.layer addSublayer:g]; }
@@ -2866,14 +2900,21 @@ static void CLDBannerFade(UIView *banner, UIImageView *pic) {
     }
     [CATransaction commit];
 }
-static void CLDBannerRevealImage(UIView *banner) {
+static BOOL CLDBannerRevealImage(UIView *banner) {
     UIImageView *pic = nil;
     UIView *overlay = nil;
-    for (UIView *v in banner.subviews) {
-        if ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image && v.bounds.size.width >= banner.bounds.size.width * 0.8)
-            pic = (UIImageView *)v;
-        if ([v isKindOfClass:UIVisualEffectView.class] && v.bounds.size.width >= banner.bounds.size.width * 0.8 && !v.hidden)
-            overlay = v;
+    // BFS up to depth 4 so nested TikTok 48.0.0 banner image containers are always found.
+    NSMutableArray<UIView *> *lvl = [NSMutableArray arrayWithArray:banner.subviews];
+    for (int d = 0; d < 4 && lvl.count && (!pic || !overlay); d++) {
+        NSMutableArray<UIView *> *nx = [NSMutableArray array];
+        for (UIView *v in lvl) {
+            if (!pic && [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image && v.bounds.size.width >= banner.bounds.size.width * 0.8)
+                pic = (UIImageView *)v;
+            if (!overlay && [v isKindOfClass:UIVisualEffectView.class] && v.bounds.size.width >= banner.bounds.size.width * 0.8 && !v.hidden)
+                overlay = v;
+            if (v.subviews.count) [nx addObjectsFromArray:v.subviews];
+        }
+        lvl = nx;
     }
     // iOS 26+ fades the top of every scroll view under the status bar into the system
     // background (UIKit.ScrollEdgeEffectView, 393x99 in the owner's profile dump): over a
@@ -2890,7 +2931,7 @@ static void CLDBannerRevealImage(UIView *banner) {
         }
     }
     CLDBannerFade(banner, pic);
-    if (!overlay) return;
+    if (!overlay) return pic != nil;
     NSNumber *saved = objc_getAssociatedObject(overlay, kBannerOverlayKey);
     if (pic) {
         if (!saved) objc_setAssociatedObject(overlay, kBannerOverlayKey, @(overlay.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2899,6 +2940,7 @@ static void CLDBannerRevealImage(UIView *banner) {
         overlay.alpha = saved.floatValue;
         objc_setAssociatedObject(overlay, kBannerOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    return pic != nil;
 }
 
 // A video banner plays only after a tap on it. The decision (BackgroundBizData.autoPlay) is
@@ -2948,14 +2990,41 @@ __attribute__((unused)) static void CLDBannerAutoPlay(UIView *banner) {
     CLDLog(@"banner: auto-tap sent (%lu recognizers)", (unsigned long)taps.count);
 }
 
+static const void *kBannerRetryKey = &kBannerRetryKey;
+static void CLDBannerRefresh(UIView *b, BOOL allowRetry) {
+    if (!b || !b.window) return;
+    @try {
+        CLDBannerToTop(b);
+        BOOL hasPic = CLDBannerRevealImage(b);
+        if (!hasPic && allowRetry && !objc_getAssociatedObject(b, kBannerRetryKey)) {
+            objc_setAssociatedObject(b, kBannerRetryKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIView *wb = b;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (wb) CLDBannerRefresh(wb, NO);
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!wb) return;
+                objc_setAssociatedObject(wb, kBannerRetryKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                CLDBannerRefresh(wb, NO);
+            });
+        }
+    } @catch (__unused NSException *e) {}
+}
+
 %group ProfileBanner
 %hook _TtC25TikTokProfilePlatformImpl24TTKProfileBackgroundView
-- (void)layoutSubviews {
+- (void)didMoveToWindow {
     %orig;
     UIView *b = (UIView *)self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @try { CLDBannerRevealImage(b); CLDBannerToTop(b); } @catch (__unused NSException *e) {}
-    });
+    if (b.window) {
+        __weak UIView *wb = b;
+        dispatch_async(dispatch_get_main_queue(), ^{ CLDBannerRefresh(wb, YES); });
+    }
+}
+- (void)layoutSubviews {
+    %orig;
+    __weak UIView *wb = (UIView *)self;
+    dispatch_async(dispatch_get_main_queue(), ^{ CLDBannerRefresh(wb, YES); });
     // 2.1.7 (owner: «видео-баннеры не должны нажиматься при заходе на профиль»): no auto-tap any more. The tap
     // started TikTok's own banner player as if the user had pressed the banner; the muted preview of
     // CLDProfileBannerPlay.x plays inside the banner instead.

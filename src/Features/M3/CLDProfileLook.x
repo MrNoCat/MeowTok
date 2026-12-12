@@ -194,6 +194,7 @@ static void CLDBioPlate(id comp, UIView *header) {
     if (!plate) {
         plate = [UIView new];
         plate.userInteractionEnabled = NO;
+        plate.layer.name = @"cld.bioPlate";
         plate.layer.cornerCurve = kCACornerCurveContinuous;
         objc_setAssociatedObject(header, kBioPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -218,12 +219,14 @@ static void CLDBioPlate(id comp, UIView *header) {
         plate.frame = f;
     }
     plate.layer.cornerRadius = 24;
-    // A Material 3 surface: a little lighter than the page (darker in the light theme), a breath of the accent.
+    // A Material 3 surface: crisp tonal card with subtle accent rim.
     UIColor *acc = CLDTheme.shared.accentBright;
     CGFloat r = 0, g = 0, b = 0, a = 1;
     [acc getRed:&r green:&g blue:&b alpha:&a];
     plate.backgroundColor = dark ? [UIColor colorWithRed:0.12 + r * 0.06 green:0.12 + g * 0.06 blue:0.14 + b * 0.06 alpha:0.9]
-                                 : [UIColor colorWithRed:0.93 + r * 0.03 green:0.93 + g * 0.03 blue:0.95 + b * 0.03 alpha:1];
+                                 : [UIColor colorWithRed:0.92 + r * 0.05 green:0.92 + g * 0.05 blue:0.935 + b * 0.05 alpha:0.96];
+    plate.layer.borderWidth = 0.5;
+    plate.layer.borderColor = (dark ? [acc colorWithAlphaComponent:0.16] : [acc colorWithAlphaComponent:0.18]).CGColor;
     plate.hidden = NO;
 }
 

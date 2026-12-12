@@ -60,10 +60,12 @@ static void CLDStyleProfileTabs(UIView *bar) {
         if (!capsule) {
             capsule = [UIView new];
             capsule.userInteractionEnabled = NO;
+            capsule.layer.name = @"cld.tabCapsule";
             capsule.layer.cornerCurve = kCACornerCurveContinuous;
             objc_setAssociatedObject(bar, kCapsuleKey, capsule, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             pill = [UIView new];
             pill.userInteractionEnabled = NO;
+            pill.layer.name = @"cld.tabPill";
             pill.layer.cornerCurve = kCACornerCurveContinuous;
             objc_setAssociatedObject(bar, kPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
