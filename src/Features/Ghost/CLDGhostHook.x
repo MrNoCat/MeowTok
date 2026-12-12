@@ -471,10 +471,16 @@ static UIView *CLDDeletedMainBubble(UIView *cell) {
     return [b isKindOfClass:UIView.class] ? (UIView *)b : nil;
 }
 
+@interface CLDGhostWeakBox : NSObject
+@property (nonatomic, weak) UIView *view;
+@end
+@implementation CLDGhostWeakBox @end
+
 static void CLDClearKeptDecor(UIView *cell) {
-    UIView *oldBubble = objc_getAssociatedObject(cell, kDelBubbleKey);
-    if ([oldBubble isKindOfClass:UIView.class]) oldBubble.alpha = 1.0;
-    objc_setAssociatedObject(cell, kDelBubbleKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    CLDGhostWeakBox *box = objc_getAssociatedObject(cell, kDelBubbleKey);
+    UIView *oldBubble = [box isKindOfClass:CLDGhostWeakBox.class] ? box.view : nil;
+    if (oldBubble) oldBubble.alpha = 1.0;
+    objc_setAssociatedObject(cell, kDelBubbleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     CAShapeLayer *oldLayer = objc_getAssociatedObject(cell, kDelLayerKey);
     if ([oldLayer isKindOfClass:CALayer.class]) [oldLayer removeFromSuperlayer];
@@ -502,15 +508,19 @@ static void CLDDimKept(UIView *cell) {
     BOOL showBadge = CLDDeletedBadgeEnabled();
 
     UIView *bubble = CLDDeletedMainBubble(cell);
-    UIView *prevBubble = objc_getAssociatedObject(cell, kDelBubbleKey);
-    if (prevBubble && prevBubble != bubble && [prevBubble isKindOfClass:UIView.class]) {
+    CLDGhostWeakBox *prevBox = objc_getAssociatedObject(cell, kDelBubbleKey);
+    UIView *prevBubble = [prevBox isKindOfClass:CLDGhostWeakBox.class] ? prevBox.view : nil;
+    if (prevBubble && prevBubble != bubble) {
         prevBubble.alpha = 1.0;
     }
     if (bubble) {
         cell.alpha = 1.0;
         if (fabs(bubble.alpha - targetAlpha) > 0.01) bubble.alpha = targetAlpha;
-        objc_setAssociatedObject(cell, kDelBubbleKey, bubble, OBJC_ASSOCIATION_ASSIGN);
+        CLDGhostWeakBox *nb = [CLDGhostWeakBox new];
+        nb.view = bubble;
+        objc_setAssociatedObject(cell, kDelBubbleKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
+        objc_setAssociatedObject(cell, kDelBubbleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (fabs(cell.alpha - targetAlpha) > 0.01) cell.alpha = targetAlpha;
     }
     if (!dimmed) objc_setAssociatedObject(cell, kDimmedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

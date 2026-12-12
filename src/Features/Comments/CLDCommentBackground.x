@@ -73,6 +73,7 @@ static NSURL *CLDCommentBGURL(void) {
         return;
     }
     // Pictures and GIFs off the main thread (a long GIF is many frames), downscaled to the panel.
+    NSString *key = u.lastPathComponent;
     CGFloat maxSide = MAX(UIScreen.mainScreen.bounds.size.width, UIScreen.mainScreen.bounds.size.height) * UIScreen.mainScreen.scale;
     __weak typeof(self) ws = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -103,7 +104,11 @@ static NSURL *CLDCommentBGURL(void) {
             }
             CFRelease(src);
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ ws.image.image = img; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(ws) ss = ws;
+            if (!ss || ![ss.loaded isEqualToString:key]) return;
+            ss.image.image = img;
+        });
     });
 }
 - (void)didMoveToWindow {

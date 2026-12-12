@@ -393,10 +393,19 @@ static void CLDAmbientTick(void) {
         [gHosts addObject:host];
     }
     // Right above the branch that holds the video view: under everything else TikTok draws on the page.
-    UIView *branch = pv;
-    while (branch.superview && branch.superview != host) branch = branch.superview;
-    if (g.superview != host) [host insertSubview:g aboveSubview:branch];
-    else if ([host.subviews indexOfObject:g] != [host.subviews indexOfObject:branch] + 1) [host insertSubview:g aboveSubview:branch];
+    if (pv == host) {
+        if (g.superview != host) [host insertSubview:g atIndex:0];
+    } else {
+        UIView *branch = pv;
+        while (branch.superview && branch.superview != host) branch = branch.superview;
+        if (branch.superview == host) {
+            NSUInteger bIdx = [host.subviews indexOfObject:branch];
+            if (g.superview != host || [host.subviews indexOfObject:g] != bIdx + 1)
+                [host insertSubview:g aboveSubview:branch];
+        } else if (g.superview != host) {
+            [host insertSubview:g atIndex:0];
+        }
+    }
     if (!CGRectEqualToRect(g.frame, hb)) g.frame = hb;
     [g setBand:band];
     [g offer:CLDSceneColor(img) engine:e];

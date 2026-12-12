@@ -56,6 +56,8 @@ __attribute__((unused)) static BOOL CLDFXIsFollow(UIControl *c) {
     return NO;
 }
 
+static const void *kFXPressedKey = &kFXPressedKey;   // on a control: our press-in is on it
+
 static void CLDFXPressIn(CALayer *l) {
     [l removeAnimationForKey:@"cld.fx.out"];
     CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
@@ -75,6 +77,7 @@ static void CLDFXPressIn(CALayer *l) {
         UIView *v = [sl.delegate isKindOfClass:UIView.class] ? (UIView *)sl.delegate : nil;
         if ([v isKindOfClass:UIControl.class] && ((UIControl *)v).isTracking) return;
         [sl removeAnimationForKey:@"cld.fx.in"];
+        if (v) objc_setAssociatedObject(v, kFXPressedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     });
 }
 
@@ -136,8 +139,6 @@ static void CLDFXPop(CALayer *l) {
     a.duration = 0.5;
     [l addAnimation:a forKey:@"cld.fx.pop"];
 }
-
-static const void *kFXPressedKey = &kFXPressedKey;   // on a control: our press-in is on it
 
 static BOOL CLDFXInDraggingScroll(UIView *v) {
     for (UIView *p = v.superview; p; p = p.superview) {

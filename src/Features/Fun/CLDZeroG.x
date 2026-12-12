@@ -261,7 +261,7 @@ static CFTimeInterval gShakePeakAt;
 static void CLDShakeMeter(BOOL on) {
     if (on && !gShakeMeter) {
         gShakeMeter = [CMMotionManager new];
-        if (!gShakeMeter.accelerometerAvailable) return;
+        if (!gShakeMeter.accelerometerAvailable) { gShakeMeter = nil; return; }
         gShakeMeter.accelerometerUpdateInterval = 1.0 / 30;
         [gShakeMeter startAccelerometerUpdatesToQueue:NSOperationQueue.mainQueue withHandler:^(CMAccelerometerData *d, __unused NSError *e) {
             if (!d) return;

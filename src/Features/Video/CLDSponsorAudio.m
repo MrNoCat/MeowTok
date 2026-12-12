@@ -44,16 +44,24 @@ static _Atomic bool gWanted;       // a listener runs (otherwise the audio threa
 static _Atomic bool gSrcEngine;    // 2.1.7: the current writer is the player's own processor (it wins over outputs)
 static bool gWantSponsor, gWantBeat;
 
+static os_unfair_lock gRingLock = OS_UNFAIR_LOCK_INIT;
+
+static inline uint64_t CLDMachToNS(uint64_t ticks) {
+    static mach_timebase_info_data_t gTB;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mach_timebase_info(&gTB); });
+    return gTB.denom ? (ticks * gTB.numer / gTB.denom) : ticks;
+}
+
 static void CLDRingPush(uintptr_t source, const AudioStreamBasicDescription *f, const AudioBufferList *abl, uint32_t frames) {
     if (!atomic_load_explicit(&gWanted, memory_order_relaxed) || !f || !abl || !frames || f->mFormatID != kAudioFormatLinearPCM) return;
+    if (!os_unfair_lock_trylock(&gRingLock)) return;
     uint64_t now = mach_absolute_time();
     uintptr_t cur = atomic_load_explicit(&gSource, memory_order_relaxed);
     if (cur != source) {
         // Another output took over only when the current one has been silent for a while (about half a second).
-        static mach_timebase_info_data_t tb;
-        if (!tb.denom) mach_timebase_info(&tb);
-        uint64_t idle = (now - atomic_load_explicit(&gSourceAt, memory_order_relaxed)) * tb.numer / tb.denom;
-        if (cur && idle < 500000000ull) return;
+        uint64_t idle = CLDMachToNS(now - atomic_load_explicit(&gSourceAt, memory_order_relaxed));
+        if (cur && idle < 500000000ull) { os_unfair_lock_unlock(&gRingLock); return; }
         atomic_store(&gSource, source);
         atomic_store(&gSrcEngine, false);
     }
@@ -81,23 +89,23 @@ static void CLDRingPush(uintptr_t source, const AudioStreamBasicDescription *f, 
                 const int16_t *p = (const int16_t *)abl->mBuffers[0].mData + i * ch;
                 s = (ch >= 2 ? (p[0] + p[1]) * 0.5f : p[0]) / 32768.0f;
             }
-        } else return;   // a format the fingerprint does not read
+        } else { os_unfair_lock_unlock(&gRingLock); return; }   // a format the fingerprint does not read
         gRing[(w + i) & (RING - 1)] = s;
     }
     atomic_store_explicit(&gWritten, w + frames, memory_order_release);
+    os_unfair_lock_unlock(&gRingLock);
 }
 
 // 2.1.7: planar float samples from TikTok's own player audio processor (below). Same arbitration as above.
 static void CLDRingPushPlanar(uintptr_t source, float *const *data, int channels, int frames, int rate) {
     if (!atomic_load_explicit(&gWanted, memory_order_relaxed) || !data || !data[0] || frames <= 0 || rate < 8000 || rate > 192000) return;
+    if (!os_unfair_lock_trylock(&gRingLock)) return;
     uint64_t now = mach_absolute_time();
     uintptr_t cur = atomic_load_explicit(&gSource, memory_order_relaxed);
     if (cur != source) {
-        static mach_timebase_info_data_t tb;
-        if (!tb.denom) mach_timebase_info(&tb);
-        uint64_t idle = (now - atomic_load_explicit(&gSourceAt, memory_order_relaxed)) * tb.numer / tb.denom;
+        uint64_t idle = CLDMachToNS(now - atomic_load_explicit(&gSourceAt, memory_order_relaxed));
         // The decoded track of the video wins over a speaker output at once; quick 150ms handoff between swiped videos.
-        if (cur && idle < 150000000ull && atomic_load_explicit(&gSrcEngine, memory_order_relaxed)) return;
+        if (cur && idle < 150000000ull && atomic_load_explicit(&gSrcEngine, memory_order_relaxed)) { os_unfair_lock_unlock(&gRingLock); return; }
         atomic_store(&gSource, source);
         atomic_store(&gSrcEngine, true);
     }
@@ -107,6 +115,7 @@ static void CLDRingPushPlanar(uintptr_t source, float *const *data, int channels
     uint64_t w = atomic_load_explicit(&gWritten, memory_order_relaxed);
     for (int i = 0; i < frames; i++) gRing[(w + i) & (RING - 1)] = r ? (l[i] + r[i]) * 0.5f : l[i];
     atomic_store_explicit(&gWritten, w + (uint64_t)frames, memory_order_release);
+    os_unfair_lock_unlock(&gRingLock);
 }
 
 #pragma mark - TikTok's player audio processor (2.1.7)
@@ -528,7 +537,8 @@ static void CLDAnalyse(void) {
                         CLDLog(@"sponsor sound: %s fast-matched (BER %.2f) %.1f s in, %.1f s left", gRefs[r].sid, ber72, into, left);
                         gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.5, left + 1.0);
                         CLDFPReset(&gLive, rate);
-                        if (gOnHit) dispatch_async(dispatch_get_main_queue(), ^{ gOnHit(sid, left, into); });
+                        void (^hit)(NSString *, double, double) = gOnHit;
+                        if (hit) dispatch_async(dispatch_get_main_queue(), ^{ hit(sid, left, into); });
                         return;
                     }
                 }
@@ -585,7 +595,8 @@ static void CLDAnalyse(void) {
             CLDLog(@"sponsor sound: %s matched (BER %.2f) %.1f s in, %.1f s left", refSid, ber, into, left);
             gQuietUntil = CFAbsoluteTimeGetCurrent() + MAX(2.5, left + 1.0);
             CLDFPReset(&gLive, rate);
-            if (gOnHit) dispatch_async(dispatch_get_main_queue(), ^{ gOnHit(sid, left, into); });
+            void (^hit)(NSString *, double, double) = gOnHit;
+            if (hit) dispatch_async(dispatch_get_main_queue(), ^{ hit(sid, left, into); });
             return;
         }
     }
@@ -763,6 +774,7 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
 
     CLDFP trackFP = {0};
     CLDFPReset(&trackFP, FP_SR);
+    NSMutableData *pcmScratch = nil;
     // Cap at 4 minutes (15000 frames) to keep memory & CPU tiny
     while (reader.status == AVAssetReaderStatusReading && trackFP.fpN < 15000) {
         if (atomic_load(&gScanGen) != myGen) { [reader cancelReading]; free(trackFP.fp); return @[]; }
@@ -770,10 +782,21 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
         if (!sb) break;
         CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
         if (bb) {
-            size_t len = 0;
-            char *ptr = NULL;
-            if (CMBlockBufferGetDataPointer(bb, 0, NULL, &len, &ptr) == kCMBlockBufferNoErr && ptr && len >= sizeof(float)) {
-                CLDFPFeed(&trackFP, (const float *)ptr, len / sizeof(float));
+            size_t totalLen = CMBlockBufferGetDataLength(bb);
+            if (totalLen >= sizeof(float)) {
+                size_t chunkLen = 0;
+                char *ptr = NULL;
+                if (CMBlockBufferIsRangeContiguous(bb, 0, totalLen) &&
+                    CMBlockBufferGetDataPointer(bb, 0, &chunkLen, NULL, &ptr) == kCMBlockBufferNoErr &&
+                    ptr && chunkLen >= totalLen) {
+                    CLDFPFeed(&trackFP, (const float *)ptr, totalLen / sizeof(float));
+                } else {
+                    if (!pcmScratch) pcmScratch = [NSMutableData dataWithLength:totalLen];
+                    else if (pcmScratch.length < totalLen) pcmScratch.length = totalLen;
+                    if (CMBlockBufferCopyDataBytes(bb, 0, totalLen, pcmScratch.mutableBytes) == kCMBlockBufferNoErr) {
+                        CLDFPFeed(&trackFP, (const float *)pcmScratch.bytes, totalLen / sizeof(float));
+                    }
+                }
             }
         }
         CFRelease(sb);

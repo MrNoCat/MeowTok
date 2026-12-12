@@ -69,8 +69,8 @@ static void CLDApplyRate(id self, CLDSpeedHook *h) {
 
 static void cld_play(id self, SEL _cmd) {
     CLDSpeedHook *h = CLDHookFor(self);
-    if (h) ((void (*)(id, SEL))h->origPlay)(self, _cmd);
     objc_setAssociatedObject(self, kStartedKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (h) ((void (*)(id, SEL))h->origPlay)(self, _cmd);
     if (h) CLDApplyRate(self, h);
 }
 

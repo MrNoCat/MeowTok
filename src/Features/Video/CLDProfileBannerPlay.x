@@ -9,6 +9,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <malloc/malloc.h>
 #import <AVFoundation/AVFoundation.h>
 #import "CLDLogger.h"
 #import "CLDDownloader.h"
@@ -17,10 +18,10 @@ static id CLDIvarObject(id obj, const char *name) {
     Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
     if (!iv) return nil;
     const char *type = ivar_getTypeEncoding(iv);
-    if (type && type[0] != '@' && type[0] != '\0') {
+    if (!type || type[0] != '@') {
         // Swift reference ivars often carry no ObjC type: read the pointer slot, keep it only if it is an object.
         void *p = *(void **)((uint8_t *)(__bridge void *)obj + ivar_getOffset(iv));
-        if ((uintptr_t)p < 0x100000 || ((uintptr_t)p & 7)) return nil;   // empty / not-yet-built Swift storage
+        if ((uintptr_t)p < 0x100000 || ((uintptr_t)p & 7) || !malloc_zone_from_ptr(p)) return nil;
         return [(__bridge id)p isKindOfClass:NSObject.class] ? (__bridge id)p : nil;
     }
     return object_getIvar(obj, iv);
@@ -176,11 +177,12 @@ static void CLDBannerTrimCache(void) {
 static NSMutableDictionary<NSString *, NSMutableArray *> *gBannerLoads;   // aid → waiting completions
 static void CLDBannerFetch(NSString *aid, NSString *url, void (^done)(NSString *path)) {
     NSString *dest = CLDBannerFile(aid);
-    if (!dest || ![url hasPrefix:@"http"]) { done(nil); return; }
+    NSURL *reqURL = [url hasPrefix:@"http"] ? [NSURL URLWithString:url] : nil;
+    if (!dest || !reqURL) { if (done) done(nil); return; }
     if (!gBannerLoads) gBannerLoads = [NSMutableDictionary dictionary];
     NSMutableArray *waiting = gBannerLoads[aid];
-    if (waiting) { [waiting addObject:[done copy]]; return; }
-    gBannerLoads[aid] = [NSMutableArray arrayWithObject:[done copy]];
+    if (waiting) { if (done) [waiting addObject:[done copy]]; return; }
+    gBannerLoads[aid] = done ? [NSMutableArray arrayWithObject:[done copy]] : [NSMutableArray array];
     static NSURLSession *session;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -191,7 +193,7 @@ static void CLDBannerFetch(NSString *aid, NSString *url, void (^done)(NSString *
         session = [NSURLSession sessionWithConfiguration:c];
     });
     CFTimeInterval started = CACurrentMediaTime();
-    NSURLSessionDownloadTask *t = [session downloadTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSURL *tmp, NSURLResponse *r, NSError *e) {
+    NSURLSessionDownloadTask *t = [session downloadTaskWithURL:reqURL completionHandler:^(NSURL *tmp, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
         NSString *got = nil;
         if (tmp && !e && code >= 200 && code < 300) {

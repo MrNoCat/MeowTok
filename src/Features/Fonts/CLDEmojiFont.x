@@ -382,6 +382,14 @@ static void CLDLearnEmojiURL(NSURL *u, NSString *emoji) {
     if (snap) [NSUserDefaults.standardUserDefaults setObject:snap forKey:@"cld.emoji.urlMap"];
 }
 
+static NSString *CLDLookupEmojiURL(NSURL *u) {
+    NSString *k = CLDEmojiURLKey(u);
+    if (!k) return nil;
+    @synchronized(CLDSettings.class) {
+        return [CLDEmojiURLMap()[k] copy];
+    }
+}
+
 static BOOL CLDPlainLabel(UILabel *l) {
     static CFMutableDictionaryRef cache;
     static dispatch_once_t once;
@@ -634,7 +642,7 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
 // 0.76: a reaction chip set from the official picture's URL — drawn as text with our font when the
 // emoji behind that URL is known.
 - (void)configureWithStaticURL:(NSURL *)url {
-    NSString *e = CLDEmojiURLMap()[CLDEmojiURLKey(url) ?: @""];
+    NSString *e = CLDLookupEmojiURL(url);
     if (!e.length) e = CLDEmojiFromURLName(url);
     if (e.length) {
         CGFloat h = ((UIView *)self).bounds.size.height;
@@ -645,7 +653,7 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
     %orig;
 }
 - (void)configureWithAnimatedURL:(NSURL *)url onAnimationStart:(id)start {
-    NSString *e = CLDEmojiURLMap()[CLDEmojiURLKey(url) ?: @""];
+    NSString *e = CLDLookupEmojiURL(url);
     if (!e.length) e = CLDEmojiFromURLName(url);
     if (e.length) {
         CGFloat h = ((UIView *)self).bounds.size.height;

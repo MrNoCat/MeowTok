@@ -168,6 +168,7 @@
         }
     }
     _builtFor = d;
+    _lastBounds = CGRectZero;
     [self setNeedsLayout];
 }
 

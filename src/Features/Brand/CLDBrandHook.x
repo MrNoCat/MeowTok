@@ -513,14 +513,14 @@ static NSInteger CLDLaunchSloganContext(UIView *v) {
         }
     } else if (isNotch) {
         // Notched iPhones (X / XS / XR / 11 / 12 / 12 mini / 13 / 13 mini / 14 / 14 Plus / 16e):
-        // Narrowest notch (13/14/16e) is ~162x31 pt flush at y=0; 132x27 pt hugs the top edge cleanly.
-        pillY = 0.0;
-        pillW = 132.0;
-        pillH = 27.0;
-        iconSz = 17.0;
+        // Rounded pill ("таблетка") matching Dynamic Island style, tucked strictly inside the notch.
+        pillY = 2.0;
+        pillW = 124.0;
+        pillH = 26.0;
+        iconSz = 16.5;
         fontSz = 11.5;
     } else {
-        // Classic Home-button iPhones (SE / 8 / 7): compact top-center badge.
+        // Classic Home-button iPhones (SE / 8 / 7): compact top-center pill.
         pillY = 1.0;
         pillW = 98.0;
         pillH = 18.0;
@@ -529,13 +529,8 @@ static NSInteger CLDLaunchSloganContext(UIView *v) {
     }
 
     self.pill.frame = CGRectMake(round((b.size.width - pillW) * 0.5), pillY, pillW, pillH);
-    if (isNotch) {
-        self.pill.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-        self.pill.layer.cornerRadius = 13.5;
-    } else {
-        self.pill.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-        self.pill.layer.cornerRadius = pillH * 0.5;
-    }
+    self.pill.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    self.pill.layer.cornerRadius = pillH * 0.5;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.sheenLayer.frame = self.pill.bounds;
@@ -550,14 +545,13 @@ static NSInteger CLDLaunchSloganContext(UIView *v) {
     textSz.width = MIN(textSz.width, MAX(20.0, maxTextW));
     CGFloat contentW = iconSz + gap1 + textSz.width + (showSpark ? (gap2 + sparkSz) : 0.0);
     CGFloat startX = round((pillW - contentW) * 0.5);
-    CGFloat yBias = isNotch ? 1.0 : 0.0;
 
-    self.iconView.frame = CGRectMake(startX, round((pillH - iconSz) * 0.5 + yBias), iconSz, iconSz);
+    self.iconView.frame = CGRectMake(startX, round((pillH - iconSz) * 0.5), iconSz, iconSz);
     self.iconView.layer.cornerRadius = iconSz * 0.30;
-    self.titleLabel.frame = CGRectMake(startX + iconSz + gap1, round((pillH - textSz.height) * 0.5 + yBias), textSz.width, textSz.height);
+    self.titleLabel.frame = CGRectMake(startX + iconSz + gap1, round((pillH - textSz.height) * 0.5), textSz.width, textSz.height);
     self.sparkView.hidden = !showSpark;
     if (showSpark) {
-        self.sparkView.frame = CGRectMake(CGRectGetMaxX(self.titleLabel.frame) + gap2, round((pillH - sparkSz) * 0.5 + yBias), sparkSz, sparkSz);
+        self.sparkView.frame = CGRectMake(CGRectGetMaxX(self.titleLabel.frame) + gap2, round((pillH - sparkSz) * 0.5), sparkSz, sparkSz);
     }
 }
 

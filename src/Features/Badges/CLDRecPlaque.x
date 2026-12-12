@@ -322,9 +322,12 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
         if (by.length) [lines addObject:[CLDL(@"Кто выдал: @") stringByAppendingString:by]];
     } else {
         NSDictionary *fi = [CLDRegistry.shared frameInfoForUID:self.uid];
-        title = CLDL(@"Рамка «Ангельское свечение»");
-        [lines addObject:CLDL(@"Тёплое сияние и золотые лучи вокруг аватарки. Повторяют её форму и вращаются вместе с ней.")];
-        [lines addObject:CLDL(@"Идёт вместе с бейджем Саппортера.")];
+        NSString *ft = [fi[@"title"] isKindOfClass:NSString.class] && [fi[@"title"] length] ? fi[@"title"] : nil;
+        if (!ft.length || [ft hasPrefix:@"_"]) ft = CLDL(@"Ангельское свечение");
+        title = [NSString stringWithFormat:CLDL(@"Рамка «%@»"), ft];
+        [lines addObject:CLDL(@"Рамка аватара MeowTok. Повторяет форму аватарки и видна всем пользователям мода.")];
+        if ([fi[@"own"] boolValue]) [lines addObject:CLDL(@"Личная кастомная рамка пользователя.")];
+        else if ([fi[@"frame"] isEqualToString:@"rays"]) [lines addObject:CLDL(@"Идёт вместе с бейджем Саппортера.")];
         double at = [fi[@"at"] respondsToSelector:@selector(doubleValue)] ? [fi[@"at"] doubleValue] : 0;
         if (at > 1e9) [lines addObject:[CLDL(@"Выдана: ") stringByAppendingString:[f stringFromDate:[NSDate dateWithTimeIntervalSince1970:at]]]];
     }
@@ -770,11 +773,17 @@ static NSArray<NSString *> *CLDPlateKinds(NSString *uid) {
     if ([CLDRegistry.shared frameIDForUID:uid].length) [k addObject:@"frame"];
     return k;
 }
-static NSString *CLDFrameName(NSString *fid) {
-    return [fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid;
+static NSString *CLDFrameDisplayNameForUID(NSString *uid) {
+    NSDictionary *fi = uid.length ? [CLDRegistry.shared frameInfoForUID:uid] : nil;
+    NSString *t = [fi[@"title"] isKindOfClass:NSString.class] ? fi[@"title"] : nil;
+    if (t.length && ![t hasPrefix:@"_"]) return t;
+    NSString *fid = [fi[@"frame"] isKindOfClass:NSString.class] ? fi[@"frame"] : [CLDRegistry.shared frameIDForUID:uid];
+    if ([fid isEqualToString:@"_own"]) return CLDL(@"Своя рамка");
+    if ([fid isEqualToString:@"rays"] || !fid.length || [fid hasPrefix:@"_"]) return CLDL(@"Ангельское свечение");
+    return fid;
 }
 static NSString *CLDPlateTitle(NSString *kind, NSString *uid) {
-    if ([kind isEqualToString:@"frame"]) return CLDFrameName([CLDRegistry.shared frameIDForUID:uid]);
+    if ([kind isEqualToString:@"frame"]) return CLDFrameDisplayNameForUID(uid);
     return [kind isEqualToString:@"bad"] ? CLDL(@"Не рекомендуемый") : CLDL(@"Рекомендуемый");
 }
 static NSString *CLDPlateBody(NSString *kind, NSString *uid) {
@@ -844,7 +853,8 @@ static UIColor *CLDHexColor(uint32_t c, CGFloat a) {
     self.backgroundColor = CLDHexColor(tone, 0.16);
     self.layer.borderColor = CLDHexColor(tone, 0.38).CGColor;
     BOOL frame = [kind isEqualToString:@"frame"];
-    _pic.image = frame ? CLDAvatarFramePreview(200) : nil;
+    NSDictionary *fi = frame ? [CLDRegistry.shared frameInfoForUID:uid] : nil;
+    _pic.image = frame ? (fi ? CLDCustomFramePreview(fi[@"style"], fi[@"c1"], fi[@"c2"], 60) : CLDAvatarFramePreview(200)) : nil;
     _pic.hidden = !frame || !_pic.image;
     NSString *t = CLDPlateTitle(kind, uid);
     _title.text = frame ? t : [([kind isEqualToString:@"bad"] ? @"⛔ " : @"✅ ") stringByAppendingString:t];
@@ -940,14 +950,14 @@ static void CLDLayoutCapsules(UIView *header) {
             c.backgroundColor = [tgBlue colorWithAlphaComponent:0.16];
             continue;
         }
-        NSDictionary *fdef = frame && fid.length ? [CLDRegistry.shared frameDefForID:fid] : nil;
+        NSDictionary *fdef = frame ? [CLDRegistry.shared frameInfoForUID:uid] : nil;
         UIImage *pic = frame
             ? (fdef ? CLDCustomFramePreview(fdef[@"style"], fdef[@"c1"], fdef[@"c2"], 44) : CLDAvatarFramePreview(200))
             : [UIImage systemImageNamed:bad ? @"minus.circle.fill" : @"checkmark.seal.fill"];
         c.icon.image = pic;
         c.icon.hidden = pic == nil;
         c.icon.tintColor = bad ? UIColor.systemRedColor : acc;
-        NSString *frameName = fdef[@"title"] ?: ([fid isEqualToString:@"rays"] || !fid.length ? CLDL(@"Ангельское свечение") : fid);
+        NSString *frameName = frame ? CLDFrameDisplayNameForUID(uid) : @"";
         c.label.text = frame ? (pic ? frameName : [@"🖼 " stringByAppendingString:frameName])
                      : bad ? CLDL(@"Не рекомендовано") : (pic ? CLDL(@"Рекомендовано") : CLDL(@"✅ Рекомендовано"));
         c.label.textColor = UIColor.labelColor;

@@ -659,9 +659,10 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
     NSString *nowAccount = [self currentAccountUID];
     if (_lastKnownAccountUID && ![_lastKnownAccountUID isEqualToString:nowAccount]) {
         _queueGeneration++;
+        _isSendingQueueActive = NO;
         NSUInteger dropped = _sendQueue.count;
         [_sendQueue removeAllObjects];
-        [_queuedCIDs removeAllObjects];
+        @synchronized(self) { [_queuedCIDs removeAllObjects]; }
         [_cachedEntries removeAllObjects];
         [self journal:@"Смена аккаунта (%@ → %@): очередь предыдущего аккаунта отменена (%lu шт.)",
          _lastKnownAccountUID, nowAccount, (unsigned long)dropped];
@@ -772,10 +773,11 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
                   forCID:(NSString *)cid
                  account:(NSString *)accountUID {
     if (!cid.length || !record) return;
-    NSMutableDictionary *all = [[self ledgerForAccount:accountUID] mutableCopy];
-    all[cid] = record;
-    [_db setObject:all forKey:[self scopedKey:@"streak.ledger" forAccount:accountUID]];
-    [_db synchronize];
+    @synchronized(self) {
+        NSMutableDictionary *all = [[self ledgerForAccount:accountUID] mutableCopy];
+        all[cid] = record;
+        [_db setObject:all forKey:[self scopedKey:@"streak.ledger" forAccount:accountUID]];
+    }
 }
 
 #pragma mark - Real TikTok Sticker Discovery & Construction
@@ -859,12 +861,15 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 static NSString * const kOwnStickersKey = @"streak.stickers.own";   // [{id, name, data: archived model}]
 - (void)captureOwnStickerFromObject:(id)obj {
     if (!obj || !NSThread.isMainThread) return;
-    NSUInteger before = _runtimeStickers.count;
+    NSUInteger before = 0;
+    @synchronized(self) { before = _runtimeStickers.count; }
     [self captureStickerCandidateFromObject:obj];
     // The candidate just captured (the model or the model inside it).
     CLDStreakStickerCandidate *cand = nil;
-    for (CLDStreakStickerCandidate *c in _runtimeStickers.allValues)
-        if (c.rawEmoticonModel == obj || ([obj respondsToSelector:NSSelectorFromString(@"emoticonModel")] && c.rawEmoticonModel == [obj valueForKey:@"emoticonModel"])) { cand = c; break; }
+    @synchronized(self) {
+        for (CLDStreakStickerCandidate *c in _runtimeStickers.allValues)
+            if (c.rawEmoticonModel == obj || ([obj respondsToSelector:NSSelectorFromString(@"emoticonModel")] && c.rawEmoticonModel == [obj valueForKey:@"emoticonModel"])) { cand = c; break; }
+    }
     if (!cand) return;
     BOOL wasOwn = cand.isOwn;
     cand.isOwn = YES;
@@ -881,7 +886,9 @@ static NSString * const kOwnStickersKey = @"streak.stickers.own";   // [{id, nam
     [list insertObject:e atIndex:0];
     if (list.count > 24) [list removeObjectsInRange:NSMakeRange(24, list.count - 24)];
     [_db setObject:list forKey:kOwnStickersKey];
-    if (!wasOwn || _runtimeStickers.count != before)
+    NSUInteger afterCount = 0;
+    @synchronized(self) { afterCount = _runtimeStickers.count; }
+    if (!wasOwn || afterCount != before)
         [self journal:@"Свой стикер запомнен: %@ (%@)%@", name, cand.stickerID, data ? @"" : @" — только до перезапуска"];
 }
 
@@ -910,15 +917,18 @@ static NSString *CLDFirstURL(id list) {
         NSString *thumb = CLDFirstURL(CLDKVP(item, @"base.thumbnail.urlList")) ?: CLDFirstURL(CLDKVP(item, @"base.image.urlList"));
         NSString *anim = CLDFirstURL(CLDKVP(item, @"base.image.urlList")) ?: thumb;
         id title = CLDKVP(item, @"base.title");
-        CLDStreakStickerCandidate *c = _runtimeStickers[sid] ?: [CLDStreakStickerCandidate new];
-        c.stickerID = sid;
-        c.staticURL = thumb;
-        c.animateURL = anim;
-        c.displayName = [title isKindOfClass:NSString.class] && [title length] ? title : @"";
-        c.width = c.height = 180;
-        c.rawEmoticonModel = item;
-        c.isOwn = YES;
-        _runtimeStickers[sid] = c;
+        CLDStreakStickerCandidate *c = nil;
+        @synchronized(self) {
+            c = _runtimeStickers[sid] ?: [CLDStreakStickerCandidate new];
+            c.stickerID = sid;
+            c.staticURL = thumb;
+            c.animateURL = anim;
+            c.displayName = [title isKindOfClass:NSString.class] && [title length] ? title : @"";
+            c.width = c.height = 180;
+            c.rawEmoticonModel = item;
+            c.isOwn = YES;
+            _runtimeStickers[sid] = c;
+        }
         NSData *data = nil;
         @try { data = [NSKeyedArchiver archivedDataWithRootObject:item requiringSecureCoding:NO error:nil]; } @catch (__unused NSException *e) {}
         NSMutableDictionary *e = [@{ @"id": sid, @"name": c.displayName, @"stat": thumb ?: @"", @"fav": @YES } mutableCopy];
@@ -945,10 +955,12 @@ __weak id gCLDFavPresenter;
 
 // Own stickers from earlier launches come back with their TikTok model (unarchived), so they can be sent again.
 - (void)restoreOwnStickers {
-    for (NSDictionary *d in [_db arrayForKey:kOwnStickersKey] ?: @[]) {
+    NSArray *saved = [_db arrayForKey:kOwnStickersKey] ?: @[];
+    for (NSDictionary *d in saved) {
         if (![d isKindOfClass:NSDictionary.class] || ![d[@"id"] isKindOfClass:NSString.class]) continue;
-        CLDStreakStickerCandidate *c = _runtimeStickers[d[@"id"]];
-        if (c.rawEmoticonModel && c.isOwn) continue;
+        CLDStreakStickerCandidate *existing = nil;
+        @synchronized(self) { existing = _runtimeStickers[d[@"id"]]; }
+        if (existing.rawEmoticonModel && existing.isOwn) continue;
         id model = nil;
         if ([d[@"data"] isKindOfClass:NSData.class]) {
             @try {
@@ -958,20 +970,26 @@ __weak id gCLDFavPresenter;
                 [u finishDecoding];
             } @catch (__unused NSException *e) {}
         }
-        if (!c) { c = [CLDStreakStickerCandidate new]; c.stickerID = d[@"id"]; c.width = 180; c.height = 180; _runtimeStickers[d[@"id"]] = c; }
-        c.isOwn = YES;
-        c.displayName = [d[@"name"] isKindOfClass:NSString.class] ? d[@"name"] : @"Мой стикер";
-        if ([d[@"stat"] isKindOfClass:NSString.class] && [d[@"stat"] length]) c.staticURL = d[@"stat"];
-        if (model) c.rawEmoticonModel = model;
+        @synchronized(self) {
+            CLDStreakStickerCandidate *c = _runtimeStickers[d[@"id"]];
+            if (!c) { c = [CLDStreakStickerCandidate new]; c.stickerID = d[@"id"]; c.width = 180; c.height = 180; _runtimeStickers[d[@"id"]] = c; }
+            c.isOwn = YES;
+            c.displayName = [d[@"name"] isKindOfClass:NSString.class] ? d[@"name"] : @"Мой стикер";
+            if ([d[@"stat"] isKindOfClass:NSString.class] && [d[@"stat"] length]) c.staticURL = d[@"stat"];
+            if (model) c.rawEmoticonModel = model;
+        }
     }
 }
 
 - (NSArray<CLDStreakStickerCandidate *> *)ownStickers {
     [self restoreOwnStickers];
     NSMutableArray *out = [NSMutableArray array];
-    for (NSDictionary *d in [_db arrayForKey:kOwnStickersKey] ?: @[]) {
-        CLDStreakStickerCandidate *c = [d isKindOfClass:NSDictionary.class] ? _runtimeStickers[d[@"id"]] : nil;
-        if (c.isOwn && c.rawEmoticonModel) [out addObject:c];
+    NSArray *saved = [_db arrayForKey:kOwnStickersKey] ?: @[];
+    @synchronized(self) {
+        for (NSDictionary *d in saved) {
+            CLDStreakStickerCandidate *c = [d isKindOfClass:NSDictionary.class] ? _runtimeStickers[d[@"id"]] : nil;
+            if (c.isOwn && c.rawEmoticonModel) [out addObject:c];
+        }
     }
     return out;
 }
@@ -1015,23 +1033,28 @@ __weak id gCLDFavPresenter;
                         ? [legacyURL componentsSeparatedByString:@"|"] : @[];
         for (NSUInteger i = 0; i < ids.count; i++) {
             NSString *sid = [ids[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (!sid.length || _runtimeStickers[sid]) continue;
-            CLDStreakStickerCandidate *c = [CLDStreakStickerCandidate new];
-            c.stickerID = sid;
-            c.displayName = @"Стикер «Огонь» (TikTok)";
-            c.animateURL = (i < urls.count) ? [urls[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
-            c.staticURL = c.animateURL;
-            c.width = 180.0;
-            c.height = 180.0;
-            c.isFireDefault = (i == 0);
-            _runtimeStickers[sid] = c;
+            if (!sid.length) continue;
+            @synchronized(self) {
+                if (_runtimeStickers[sid]) continue;
+                CLDStreakStickerCandidate *c = [CLDStreakStickerCandidate new];
+                c.stickerID = sid;
+                c.displayName = @"Стикер «Огонь» (TikTok)";
+                c.animateURL = (i < urls.count) ? [urls[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+                c.staticURL = c.animateURL;
+                c.width = 180.0;
+                c.height = 180.0;
+                c.isFireDefault = (i == 0);
+                _runtimeStickers[sid] = c;
+            }
         }
     }
 }
 
 - (NSArray<CLDStreakStickerCandidate *> *)availableStickers {
     [self scanEmoticonManagersForRealStickers];
-    return [_runtimeStickers.allValues sortedArrayUsingComparator:^NSComparisonResult(CLDStreakStickerCandidate *a, CLDStreakStickerCandidate *b) {
+    NSArray<CLDStreakStickerCandidate *> *vals = nil;
+    @synchronized(self) { vals = _runtimeStickers.allValues; }
+    return [vals sortedArrayUsingComparator:^NSComparisonResult(CLDStreakStickerCandidate *a, CLDStreakStickerCandidate *b) {
         if (a.isOwn != b.isOwn) return a.isOwn ? NSOrderedAscending : NSOrderedDescending;
         if (a.isFireDefault != b.isFireDefault) return a.isFireDefault ? NSOrderedAscending : NSOrderedDescending;
         return [a.displayName compare:b.displayName];
@@ -1042,8 +1065,10 @@ __weak id gCLDFavPresenter;
     NSArray<CLDStreakStickerCandidate *> *all = [self availableStickers];
     if (!all.count) return nil;
     NSString *selID = self.selectedStickerID;
-    if (selID.length && _runtimeStickers[selID]) {
-        return _runtimeStickers[selID];
+    if (selID.length) {
+        CLDStreakStickerCandidate *hit = nil;
+        @synchronized(self) { hit = _runtimeStickers[selID]; }
+        if (hit) return hit;
     }
     for (CLDStreakStickerCandidate *c in all) {
         if (c.isFireDefault) return c;
@@ -1722,7 +1747,9 @@ static NSString *CLDConfiguredText(NSString *raw) {
     }
     if ([ledgerState isEqualToString:@"inflight"]) {
         NSTimeInterval age = now - [ledger[@"ts"] doubleValue];
-        if ([_queuedCIDs containsObject:cid] || age < 120.0) {
+        BOOL queued = NO;
+        @synchronized(self) { queued = [_queuedCIDs containsObject:cid]; }
+        if (queued || age < 120.0) {
             entry.status = CLDStreakDialogStatusInFlight;
             entry.statusTitle = CLDStatusTitleForEnum(entry.status);
             entry.statusDetail = @"Сообщение находится в процессе отправки";
@@ -1848,15 +1875,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
             for (id m in d.allValues.copy) add(CLDStr(m, @"conversationID"));
         } @catch (__unused NSException *e) {}
     }
-    @try {
-        id mem = [mgr valueForKey:@"modelMemoryCache"];
-        id lru = mem ? [mem valueForKey:@"_lru"] : nil;
-        Ivar iv = lru ? class_getInstanceVariable([lru class], "_dic") : NULL;
-        CFDictionaryRef dic = iv ? *(CFDictionaryRef *)((uint8_t *)(__bridge void *)lru + ivar_getOffset(iv)) : NULL;
-        if (dic && CFGetTypeID(dic) == CFDictionaryGetTypeID()) {
-            for (id k in [(__bridge NSDictionary *)dic allKeys]) add(k);
-        }
-    } @catch (__unused NSException *e) {}
+    // Do NOT read YYMemoryCache's internal _lru->_dic without its pthread lock (causes EXC_BAD_ACCESS under concurrent IM writes).
     nCache = all.count - before;
 
     before = all.count;
@@ -2077,8 +2096,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
 
 - (void)enqueueSendTask:(NSDictionary *)task {
     NSString *cid = task[@"cid"];
-    if (!cid.length || [_queuedCIDs containsObject:cid]) return;
-    [_queuedCIDs addObject:cid];
+    if (!cid.length) return;
+    @synchronized(self) {
+        if ([_queuedCIDs containsObject:cid]) return;
+        [_queuedCIDs addObject:cid];
+    }
     [_sendQueue addObject:task];
     [self pumpSendQueue];
 }
@@ -2086,7 +2108,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
 - (void)pumpSendQueue {
     if (_isSendingQueueActive) return;
     if (!_sendQueue.count) {
-        [_queuedCIDs removeAllObjects];
+        @synchronized(self) { [_queuedCIDs removeAllObjects]; }
         return;
     }
 
@@ -2100,7 +2122,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSString *name = task[@"name"] ?: uid;
 
     if (!self.isEnabled || taskGen != _queueGeneration || ![taskAccount isEqualToString:[self currentAccountUID]]) {
-        [_queuedCIDs removeObject:cid];
+        @synchronized(self) { [_queuedCIDs removeObject:cid]; }
         [self pumpSendQueue];
         return;
     }
@@ -2108,7 +2130,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     if (!self.isNetworkReachable) {
         _waitingForNetworkToRun = YES;
         [_sendQueue removeAllObjects];
-        [_queuedCIDs removeAllObjects];
+        @synchronized(self) { [_queuedCIDs removeAllObjects]; }
         [self journal:@"Отправка приостановлена: пропало подключение к сети"];
         return;
     }
@@ -2120,8 +2142,8 @@ static NSString *CLDConfiguredText(NSString *raw) {
         CLDStreakContactEntry *fresh = [self evaluateConversationID:cid accountUID:taskAccount allowRefresh:YES];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!self.isEnabled || taskGen != self->_queueGeneration) {
-                self->_isSendingQueueActive = NO;
-                [self->_queuedCIDs removeObject:cid];
+                if (taskGen == self->_queueGeneration) self->_isSendingQueueActive = NO;
+                @synchronized(self) { [self->_queuedCIDs removeObject:cid]; }
                 return;
             }
 
@@ -2129,7 +2151,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 [self journal:@"Повторная проверка перед отправкой %@: пропуск (%@)",
                  name, fresh ? fresh.statusTitle : @"диалог недоступен"];
                 self->_isSendingQueueActive = NO;
-                [self->_queuedCIDs removeObject:cid];
+                @synchronized(self) { [self->_queuedCIDs removeObject:cid]; }
                 [self pumpSendQueue];
                 return;
             }
@@ -2138,7 +2160,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 [self journal:@"[ТЕСТ] Сообщение для %@ (дн=%ld) прошло все проверки (отправка отключена тестовым режимом)",
                  name, (long)fresh.days];
                 self->_isSendingQueueActive = NO;
-                [self->_queuedCIDs removeObject:cid];
+                @synchronized(self) { [self->_queuedCIDs removeObject:cid]; }
                 [self pumpSendQueue];
                 return;
             }
@@ -2149,7 +2171,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
                                dispatch_get_main_queue(), ^{
                     if (taskGen != self->_queueGeneration) return;
                     self->_isSendingQueueActive = NO;
-                    [self->_queuedCIDs removeObject:cid];
+                    @synchronized(self) { [self->_queuedCIDs removeObject:cid]; }
                     [self pumpSendQueue];
                 });
             }];
@@ -2878,10 +2900,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
     BOOL on = [self isEnabled];
     if (!on) {
         _queueGeneration++;
+        _isSendingQueueActive = NO;
         if (_sendQueue.count > 0) {
             [self journal:@"Функция выключена — отмена очереди отправки (%lu шт.)", (unsigned long)_sendQueue.count];
             [_sendQueue removeAllObjects];
-            [_queuedCIDs removeAllObjects];
+            @synchronized(self) { [_queuedCIDs removeAllObjects]; }
         }
         if (_scheduleTimer) {
             dispatch_source_cancel(_scheduleTimer);
@@ -2960,23 +2983,25 @@ static NSString *CLDConfiguredText(NSString *raw) {
     if (!uid.length) return;
     NSString *acc = [self currentAccountUID];
     NSString *key = [self scopedKey:@"streak.contacts" forAccount:acc];
-    NSMutableDictionary *all = [[_db dictionaryForKey:key] mutableCopy] ?: [NSMutableDictionary dictionary];
-    NSDictionary *prev = [all[uid] isKindOfClass:NSDictionary.class] ? all[uid] : nil;
+    @synchronized(self) {
+        NSMutableDictionary *all = [[_db dictionaryForKey:key] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSDictionary *prev = [all[uid] isKindOfClass:NSDictionary.class] ? all[uid] : nil;
 
-    NSString *finalCID = cid.length ? cid : (prev[@"cid"] ?: @"");
-    NSString *finalAvatar = avatar.length ? avatar : (prev[@"avatar"] ?: @"");
-    NSString *finalUname = username.length ? username : (prev[@"username"] ?: @"");
+        NSString *finalCID = cid.length ? cid : (prev[@"cid"] ?: @"");
+        NSString *finalAvatar = avatar.length ? avatar : (prev[@"avatar"] ?: @"");
+        NSString *finalUname = username.length ? username : (prev[@"username"] ?: @"");
 
-    all[uid] = @{
-        @"name": name ?: uid,
-        @"days": @(days),
-        @"cid": finalCID,
-        @"avatar": finalAvatar,
-        @"username": finalUname,
-        @"seen": NSDate.date
-    };
-    [_db setObject:all forKey:key];
-    [_db setObject:all forKey:@"streak.contacts"];
+        all[uid] = @{
+            @"name": name ?: uid,
+            @"days": @(days),
+            @"cid": finalCID,
+            @"avatar": finalAvatar,
+            @"username": finalUname,
+            @"seen": NSDate.date
+        };
+        [_db setObject:all forKey:key];
+        [_db setObject:all forKey:@"streak.contacts"];
+    }
 }
 
 - (NSArray<NSString *> *)knownUIDs {
@@ -3162,12 +3187,14 @@ static NSString *CLDConfiguredText(NSString *raw) {
     va_end(args);
     CLDLog(@"streak: %@", msg);
 
-    NSMutableArray *j = [[_db arrayForKey:kJournalKey] mutableCopy] ?: [NSMutableArray array];
-    [j addObject:@{ @"t": NSDate.date, @"msg": msg }];
-    if (j.count > kJournalCap) {
-        [j removeObjectsInRange:NSMakeRange(0, j.count - kJournalCap)];
+    @synchronized(self) {
+        NSMutableArray *j = [[_db arrayForKey:kJournalKey] mutableCopy] ?: [NSMutableArray array];
+        [j addObject:@{ @"t": NSDate.date, @"msg": msg }];
+        if (j.count > kJournalCap) {
+            [j removeObjectsInRange:NSMakeRange(0, j.count - kJournalCap)];
+        }
+        [_db setObject:j forKey:kJournalKey];
     }
-    [_db setObject:j forKey:kJournalKey];
 }
 
 - (NSArray<NSString *> *)journalLines {

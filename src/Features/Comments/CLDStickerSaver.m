@@ -135,7 +135,7 @@ static CVPixelBufferRef CLDPixelBuffer(UIImage *img, CGSize size) {
     if (ctx) {
         CGContextSetFillColorWithColor(ctx, UIColor.whiteColor.CGColor);   // stickers are transparent: a white card
         CGContextFillRect(ctx, CGRectMake(0, 0, size.width, size.height));
-        CGContextDrawImage(ctx, CGRectMake(0, 0, size.width, size.height), img.CGImage);
+        if (img.CGImage) CGContextDrawImage(ctx, CGRectMake(0, 0, size.width, size.height), img.CGImage);
         CGContextRelease(ctx);
     }
     CVPixelBufferUnlockBaseAddress(pb, 0);
@@ -144,19 +144,20 @@ static CVPixelBufferRef CLDPixelBuffer(UIImage *img, CGSize size) {
 
 // Image frames → MP4 (even dimensions, ≤ 720 px; a still picture becomes a 3 s clip).
 static void CLDFramesToMP4(NSArray<UIImage *> *frames, NSArray<NSNumber *> *delays, void (^done)(NSURL *)) {
-    if (!frames.count) { done(nil); return; }
+    if (!frames.count) { if (done) done(nil); return; }
     CGSize s = frames.firstObject.size;
+    if (s.width <= 0 || s.height <= 0) { if (done) done(nil); return; }
     CGFloat k = MIN(1.0, 720.0 / MAX(s.width, s.height));
     CGSize size = CGSizeMake(MAX(16, floor(s.width * k / 2) * 2), MAX(16, floor(s.height * k / 2) * 2));
     NSURL *out = CLDTmp(@"mp4");
     NSError *err = nil;
     AVAssetWriter *w = [AVAssetWriter assetWriterWithURL:out fileType:AVFileTypeMPEG4 error:&err];
-    if (!w) { done(nil); return; }
+    if (!w) { if (done) done(nil); return; }
     AVAssetWriterInput *in = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:@{
         AVVideoCodecKey: AVVideoCodecTypeH264, AVVideoWidthKey: @(size.width), AVVideoHeightKey: @(size.height) }];
     AVAssetWriterInputPixelBufferAdaptor *ad = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:in sourcePixelBufferAttributes:nil];
     [w addInput:in];
-    if (![w startWriting]) { done(nil); return; }
+    if (![w startWriting]) { [NSFileManager.defaultManager removeItemAtURL:out error:nil]; if (done) done(nil); return; }
     [w startSessionAtSourceTime:kCMTimeZero];
     double t = 0;
     NSArray *useFrames = frames.count == 1 ? @[frames[0], frames[0]] : frames;
@@ -179,7 +180,11 @@ static void CLDFramesToMP4(NSArray<UIImage *> *frames, NSArray<NSNumber *> *dela
     }
     [in markAsFinished];
     [w endSessionAtSourceTime:CMTimeMakeWithSeconds(t, 600)];
-    [w finishWritingWithCompletionHandler:^{ done(w.status == AVAssetWriterStatusCompleted ? out : nil); }];
+    [w finishWritingWithCompletionHandler:^{
+        BOOL ok = (w.status == AVAssetWriterStatusCompleted);
+        if (!ok) [NSFileManager.defaultManager removeItemAtURL:out error:nil];
+        if (done) done(ok ? out : nil);
+    }];
 }
 
 // Video → GIF (≤ 15 fps, ≤ 480 px, ≤ 10 s).
@@ -208,6 +213,7 @@ static NSURL *CLDVideoToGIF(NSURL *video) {
     }
     BOOL ok = added && CGImageDestinationFinalize(dst);
     CFRelease(dst);
+    if (!ok) [NSFileManager.defaultManager removeItemAtURL:out error:nil];
     return ok ? out : nil;
 }
 
@@ -218,31 +224,41 @@ static NSURL *CLDFramesToGIF(NSArray<UIImage *> *frames, NSArray<NSNumber *> *de
     CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)out, (__bridge CFStringRef)UTTypeGIF.identifier, frames.count, NULL);
     if (!dst) return nil;
     CGImageDestinationSetProperties(dst, (__bridge CFDictionaryRef)@{(id)kCGImagePropertyGIFDictionary: @{(id)kCGImagePropertyGIFLoopCount: @0}});
+    size_t added = 0;
     for (NSUInteger i = 0; i < frames.count; i++) {
+        CGImageRef cg = frames[i].CGImage;
+        if (!cg) continue;
         double d = i < delays.count ? delays[i].doubleValue : 0.1;
-        CGImageDestinationAddImage(dst, frames[i].CGImage, (__bridge CFDictionaryRef)@{(id)kCGImagePropertyGIFDictionary: @{(id)kCGImagePropertyGIFDelayTime: @(d)}});
+        CGImageDestinationAddImage(dst, cg, (__bridge CFDictionaryRef)@{(id)kCGImagePropertyGIFDictionary: @{(id)kCGImagePropertyGIFDelayTime: @(d)}});
+        added++;
     }
-    BOOL ok = CGImageDestinationFinalize(dst);
+    BOOL ok = added && CGImageDestinationFinalize(dst);
     CFRelease(dst);
+    if (!ok) [NSFileManager.defaultManager removeItemAtURL:out error:nil];
     return ok ? out : nil;
 }
 
 static void CLDToPhotos(NSURL *file, BOOL video, void (^done)(BOOL)) {
     [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus st) {
-        if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) { done(NO); return; }
+        if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) {
+            [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+            if (done) done(NO);
+            return;
+        }
         [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
             PHAssetCreationRequest *r = [PHAssetCreationRequest creationRequestForAsset];
             [r addResourceWithType:video ? PHAssetResourceTypeVideo : PHAssetResourceTypePhoto fileURL:file options:nil];
         } completionHandler:^(BOOL ok, NSError *e) {
+            [NSFileManager.defaultManager removeItemAtURL:file error:nil];
             if (!ok) CLDLog(@"sticker save: %@", e);
-            done(ok);
+            if (done) done(ok);
         }];
     }];
 }
 
 // asVideo: MP4 to Photos; else a GIF (Photos keeps it animated).
 void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok)) {
-    void (^finish)(BOOL) = ^(BOOL ok) { dispatch_async(dispatch_get_main_queue(), ^{ done(ok); }); };
+    void (^finish)(BOOL) = ^(BOOL ok) { dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(ok); }); };
     void (^handle)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *r, NSError *e) {
         @autoreleasepool {
             CLDStickerKind kind = CLDSniff(data);
@@ -253,6 +269,7 @@ void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok)) {
                 if (![data writeToURL:mp4 atomically:YES]) { finish(NO); return; }
                 if (asVideo) { CLDToPhotos(mp4, YES, finish); return; }
                 NSURL *gif = CLDVideoToGIF(mp4);
+                [NSFileManager.defaultManager removeItemAtURL:mp4 error:nil];
                 if (!gif) { finish(NO); return; }
                 CLDToPhotos(gif, NO, finish);
                 return;
@@ -296,7 +313,7 @@ void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok)) {
 // animated-image view (BDImageView + BDImage, its own decoder) — no AVPlayer, and the model's file is
 // often only the still. The frames the view is ANIMATING are saved instead, as a video or a GIF.
 void CLDStickerSaveFrames(NSArray<UIImage *> *frames, NSArray<NSNumber *> *delays, BOOL asVideo, void (^done)(BOOL ok)) {
-    void (^finish)(BOOL) = ^(BOOL ok) { dispatch_async(dispatch_get_main_queue(), ^{ done(ok); }); };
+    void (^finish)(BOOL) = ^(BOOL ok) { dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(ok); }); };
     if (frames.count < 2) { finish(NO); return; }
     CLDLog(@"sticker save: %lu animated frames from the view, as %@", (unsigned long)frames.count, asVideo ? @"video" : @"gif");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

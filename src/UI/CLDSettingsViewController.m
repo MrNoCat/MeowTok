@@ -3787,8 +3787,11 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             NSString *meUID = [CLDRegistry.shared currentUID];
             NSDictionary *fi = meUID ? [CLDRegistry.shared frameInfoForUID:meUID] : nil;
             NSArray<NSDictionary *> *avail = meUID ? [CLDRegistry.shared availableFramesForUID:meUID] : @[];
-            NSString *fTitle = [fi[@"title"] isKindOfClass:NSString.class] && [fi[@"title"] length] ? fi[@"title"] : fi[@"frame"];
-            NSString *val = fTitle.length ? fTitle : (avail.count ? CLDL(@"выключена") : CLDL(@"нет"));
+            NSString *fTitle = [fi[@"title"] isKindOfClass:NSString.class] && [fi[@"title"] length] ? fi[@"title"] : nil;
+            if (!fTitle.length && [fi[@"frame"] isKindOfClass:NSString.class] && ![(NSString *)fi[@"frame"] hasPrefix:@"_"]) {
+                fTitle = fi[@"frame"];
+            }
+            NSString *val = fTitle.length ? fTitle : (fi ? CLDL(@"Своя рамка") : (avail.count ? CLDL(@"выключена") : CLDL(@"нет")));
             [self valueRow:@"sparkles" title:CLDL(@"Рамка") value:val tap:^{ [ws pickMyFrame]; }];
         }),
     ]];
@@ -5035,7 +5038,7 @@ extern UIViewController *CLDMakePersonalFrameEditor(NSDictionary *existing, void
         CLDSocialPublishMe(@{@"framePick": pick ?: @"_none"}, ^(BOOL ok, NSString *msg) {
             if (!ok && ![msg isEqualToString:@"bad framePick"]) [ws socialDone:ok msg:msg];
         });
-        [ws setNeedsRebuild];
+        [ws rebuild];
     }];
 }
 

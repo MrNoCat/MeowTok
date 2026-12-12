@@ -298,9 +298,10 @@ static void CLDLoadAvatar(void (^done)(void)) {
     id user = [CLDRegistry.shared currentUserModel];
     NSArray *urls = CLDKV(CLDKV(user, @"avatarThumb"), @"originURLList");
     NSString *u = [urls isKindOfClass:NSArray.class] ? urls.firstObject : nil;
-    if (![u isKindOfClass:NSString.class]) return;
+    NSURL *url = ([u isKindOfClass:NSString.class] && u.length) ? [NSURL URLWithString:u] : nil;
+    if (!url) return;
     loading = YES;
-    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:u] completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         UIImage *img = d ? [UIImage imageWithData:d] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             loading = NO;
@@ -821,6 +822,7 @@ static CGFloat CLDPixel(CGFloat v) { CGFloat s = UIScreen.mainScreen.scale; retu
     NSString *_sig, *_lastSig;
     CGRect _lastBounds;
     BOOL _animating;         // a tab switch is mid-animation; layout must not snap it
+    NSUInteger _animGen;     // generation counter so interrupted animations never leave _animating stuck YES
     CGRect _lastShadowBounds;      // 2.1.9: the shadow path is made again only when these change
     CGFloat _lastShadowRadius;
     BOOL _worth, _worthKnown;      // 2.1.41: something to see through the glass under the bar (the reference's live glass)
@@ -1815,6 +1817,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     to.pill.alpha = 1;
     to.label.alpha = 0;
     _animating = YES;
+    NSUInteger gen = ++_animGen;
     BOOL was = UIView.areAnimationsEnabled;
     CLDLog(@"m3 tabbar: switch %ld -> %ld (animations were %d)", (long)old, (long)sel, was);
     [UIView setAnimationsEnabled:YES];
@@ -1823,7 +1826,9 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ [self layoutItems]; }
-                     completion:^(BOOL f) { if (f) { self->_animating = NO; [self setNeedsLayout]; } }];
+                     completion:^(__unused BOOL f) {
+                         if (self->_animGen == gen) { self->_animating = NO; [self setNeedsLayout]; }
+                     }];
     [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ from.pill.alpha = 0; from.label.alpha = 0; } completion:nil];
     [UIView animateWithDuration:0.2 delay:0.06 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
@@ -3189,7 +3194,13 @@ BOOL CLDModDisabled(void);
         gProfile = [CLDSettings.shared boolForKey:@"feature.m3Profile"];
         // 0.85: a new design system / New Year palette shows on the bar at once (no relaunch).
         CLDM3TabBar *cap = gCapsule;
-        if (cap) [UIView animateWithDuration:0.35 animations:^{ [cap sync:NO]; [cap setNeedsLayout]; [cap layoutIfNeeded]; }];
+        if (cap) [UIView animateWithDuration:0.35 animations:^{
+            [cap sync:NO];
+            [cap setNeedsLayout];
+            [cap layoutIfNeeded];
+            [cap.tabBar setNeedsLayout];
+            [cap.tabBar layoutIfNeeded];
+        }];
     };
     NSNotificationCenter *ncBar = NSNotificationCenter.defaultCenter;
     [ncBar addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:repaintBar];

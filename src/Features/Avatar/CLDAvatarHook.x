@@ -2058,11 +2058,20 @@ static void CLDAngelFollow(UIView *pic) {
     [CATransaction commit];
 }
 
-static void CLDAngelSetFrame(UIView *pic, NSString *fid) {
+static const void *kAngelUIDKey = &kAngelUIDKey;
+static void CLDAngelSetFrame(UIView *pic, NSString *fid, NSString *uid) {
     BOOL on = fid.length > 0;
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
-    if (!on || pic.bounds.size.width < 18 || fabs(pic.bounds.size.width - pic.bounds.size.height) > 3) { CLDAngelOff(pic); return; }
-    NSDictionary *def = [CLDRegistry.shared frameDefForID:fid];
+    if (!on || pic.bounds.size.width < 18 || fabs(pic.bounds.size.width - pic.bounds.size.height) > 3) {
+        objc_setAssociatedObject(pic, kAngelUIDKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        CLDAngelOff(pic);
+        return;
+    }
+    if (uid.length) objc_setAssociatedObject(pic, kAngelUIDKey, uid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSDictionary *def = [fid isEqualToString:@"_own"]
+        ? (uid.length ? [CLDRegistry.shared ownFrameForUID:uid] : nil)
+        : [CLDRegistry.shared frameDefForID:fid];
+    if (!def && uid.length) def = [CLDRegistry.shared frameInfoForUID:uid];
     NSString *st = def[@"style"] ?: @"rays";
     NSString *c1 = def[@"c1"] ?: @"#FFD65A";
     NSString *c2 = def[@"c2"] ?: @"#FFF3C4";
@@ -2150,6 +2159,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             if (objc_getAssociatedObject(prev, kMaskKey) && ![target isDescendantOfView:prev]) CLDSetMask(prev, NO);
             CLDFrameDeco *old = objc_getAssociatedObject(prev, kDecoKey);
             if (old) CLDDropDeco(old);
+            CLDAngelOff(prev);
             CLDSetBadgeRing(prev, 0);
         }
         if (!box) { box = [CLDAvatarWeakBox new]; objc_setAssociatedObject(host, kTargetKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -2182,7 +2192,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
             UIImage *shown = [iv isKindOfClass:UIImageView.class] ? iv.image : nil;
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
-                CLDAngelSetFrame(target, ok ? fid : nil);
+                CLDAngelSetFrame(target, ok ? fid : nil, uid);
                 objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
                 objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? [NSValue valueWithNonretainedObject:shown] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (ok && !had) objc_setAssociatedObject(target, kAngelAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2201,7 +2211,7 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                     objc_setAssociatedObject(target, kAngelPicKey, [NSValue valueWithNonretainedObject:shown], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     CLDAngelFollow(target);
                 } else if (!samePicture) {
-                    CLDAngelSetFrame(target, nil);
+                    CLDAngelSetFrame(target, nil, nil);
                     static int said;
                     if (said++ < 40) CLDLog(@"frame: glow off in %@ (another picture, user unknown)", NSStringFromClass(host.class));
                 } else CLDAngelFollow(target);
@@ -2315,6 +2325,30 @@ void CLDAvatarInit(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *x) {
             if (gFrame > 0 || gSocialFrames) CLDDecoSweep();
         }];
+    // Re-apply frames immediately to all active avatars and relayout every visible window.
+    void (^refreshAllFrames)(void) = ^{
+        gSocialFrames = [CLDRegistry.shared anyFrames];
+        for (UIView *p in [gAngelPics.allObjects copy]) {
+            NSString *u = objc_getAssociatedObject(p, kAngelUIDKey);
+            if (!u.length) {
+                NSString *f = objc_getAssociatedObject(p, kAngelFileKey);
+                if (f.length) u = CLDFileUIDGet(f);
+            }
+            if (u.length) {
+                NSString *newFID = [CLDRegistry.shared frameIDForUID:u];
+                CLDAngelSetFrame(p, newFID, u);
+            }
+        }
+        CLDDecoSweep();
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) CLDRelayout(w);
+        }
+    };
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDRegistryNamesChangedNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *x) {
+        refreshAllFrames();
+    }];
     // The server's frames (everyone's): every 90 s CLDSocial fetches me.json and says so; visible
     // avatars decide again when someone's frame changed.
     [NSNotificationCenter.defaultCenter addObserverForName:@"CLDSocialChanged" object:nil queue:NSOperationQueue.mainQueue
@@ -2325,19 +2359,25 @@ void CLDAvatarInit(void) {
         if ([meAll isKindOfClass:NSDictionary.class])
             for (NSString *u in [[(NSDictionary *)meAll allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
                 id e = ((NSDictionary *)meAll)[u];
-                id f = [e isKindOfClass:NSDictionary.class] ? e[@"frame"] : nil;
-                if ([f respondsToSelector:@selector(integerValue)] && [f integerValue] > 0) [parts addObject:[NSString stringWithFormat:@"%@=%@", u, f]];
+                if (![e isKindOfClass:NSDictionary.class]) continue;
+                id f = e[@"frame"];
+                id fp = e[@"framePick"];
+                id ow = e[@"ownFrame"];
+                if (([f respondsToSelector:@selector(integerValue)] && [f integerValue] > 0) ||
+                    ([fp isKindOfClass:NSString.class] && [(NSString *)fp length]) ||
+                    [ow isKindOfClass:NSDictionary.class]) {
+                    [parts addObject:[NSString stringWithFormat:@"%@=%@|%@|%@", u, f ?: @"", fp ?: @"",
+                                      [ow isKindOfClass:NSDictionary.class] ? (ow[@"c1"] ?: @"own") : @""]];
+                }
             }
+        id locPick = [CLDSettings.shared objectForKey:@"meow.badges.framePick"];
+        if (locPick) [parts addObject:[NSString stringWithFormat:@"loc=%@", locPick]];
         gSocialFrames = [CLDRegistry.shared anyFrames];   // 2.1.4: frames come from badges.json now
         [parts addObject:gSocialFrames ? @"frames" : @"none"];
         NSString *sig = [parts componentsJoinedByString:@","];
         if ([sig isEqualToString:lastSig ?: @""]) return;
         lastSig = sig;
-        CLDDecoSweep();
-        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
-            if (![sc isKindOfClass:UIWindowScene.class]) continue;
-            for (UIWindow *w in ((UIWindowScene *)sc).windows) CLDRelayout(w);
-        }
+        refreshAllFrames();
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification
                                                     object:nil queue:nil
@@ -2924,7 +2964,7 @@ static const void *kWantBlankKey = &kWantBlankKey;
     // puts the shape back, fitted to the picture's size now.
     if (!mask) {
         id d = self.delegate;
-        CAShapeLayer *ours = [d isKindOfClass:UIView.class] ? objc_getAssociatedObject(d, kMaskKey) : nil;
+        CAShapeLayer *ours = ([d isKindOfClass:UIView.class] && ((UIView *)d).layer == self) ? objc_getAssociatedObject(d, kMaskKey) : nil;
         if (ours && CLDActive() && gShape != 0) {
             CGRect b = self.bounds;
             if (b.size.width >= 4 && b.size.height >= 4 && !CGRectEqualToRect(ours.frame, b)) {
@@ -3365,7 +3405,11 @@ static BOOL CLDIsStoryRing(UIView *v) {
 }
 - (void)setHidden:(BOOL)hidden {
     %orig;
-    @try { if (objc_getAssociatedObject(self, kRingLayerKey) || (hidden == NO && CLDIsStoryRing((UIView *)self))) CLDShapeRingBorder((UIView *)self); } @catch (__unused NSException *e) {}
+    @try {
+        UIView *sup = ((UIView *)self).superview;
+        if ((sup && objc_getAssociatedObject(sup, kRingLayerKey)) || (hidden == NO && CLDIsStoryRing((UIView *)self)))
+            CLDShapeRingBorder((UIView *)self);
+    } @catch (__unused NSException *e) {}
 }
 - (void)setColors:(NSArray *)colors {
     %orig;
@@ -3396,9 +3440,16 @@ static BOOL CLDIsStoryRing(UIView *v) {
 }
 - (void)setAlpha:(CGFloat)alpha {
     %orig;
-    @try { if (objc_getAssociatedObject(self, kRingLayerKey)) CLDShapeRingBorder((UIView *)self); } @catch (__unused NSException *e) {}
+    @try {
+        UIView *sup = ((UIView *)self).superview;
+        if (sup && objc_getAssociatedObject(sup, kRingLayerKey)) CLDShapeRingBorder((UIView *)self);
+    } @catch (__unused NSException *e) {}
 }
 %end
+
+void CLDAvatarClearMask(UIView *v) {
+    if (v) CLDSetMask(v, NO);
+}
 
 // The repost bubble's avatars ("Скажите что-нибудь" / "Репост подписчикам", owner 0.20): each
 // picture sits in a same-size masking wrapper of the stack.

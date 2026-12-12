@@ -325,7 +325,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
         _titleText.length && [((CLDSheet *)top)->_titleText isEqualToString:_titleText]) {
         return;
     }
-    BOOL busy = ([top isKindOfClass:CLDSheet.class] && ((CLDSheet *)top)->_closing) || top.isBeingDismissed || top.isBeingPresented;
+    BOOL busy = ([top isKindOfClass:CLDSheet.class] && ((CLDSheet *)top)->_closing) || top.isBeingDismissed || top.isBeingPresented || top.presentedViewController.isBeingDismissed;
     if (busy) {
         if (n >= 25) return;
         __weak UIViewController *wh = host;
@@ -923,7 +923,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
 + (void)showSwitchListFrom:(UIViewController *)host title:(NSString *)title subtitle:(NSString *)subtitle
                      items:(NSArray<NSString *> *)items states:(NSArray<NSNumber *> *)states
                  doneTitle:(NSString *)doneTitle onDone:(void (^)(NSArray<NSNumber *> *))onDone {
-    NSMutableArray<NSNumber *> *now = [states mutableCopy];
+    NSMutableArray<NSNumber *> *now = states ? [states mutableCopy] : [NSMutableArray array];
     while (now.count < items.count) [now addObject:@NO];
     [self showSwitchListFrom:host title:title subtitle:subtitle items:items leads:nil states:now emptyText:nil
                     onToggle:^(NSInteger i, BOOL on) { now[(NSUInteger)i] = @(on); }

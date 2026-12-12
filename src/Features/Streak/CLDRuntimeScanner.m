@@ -96,8 +96,8 @@ static NSUInteger CLDScanClass(Class cls, const char *name, FILE *f) {
     Method *im = class_copyMethodList(cls, &ni);
     Method *cm = class_copyMethodList(object_getClass((id)cls), &nc);
 
-    CLDScanLine(f, YES, [NSString stringWithFormat:@"@class %s : %s  (свойств %u, методов %u+%u)",
-                         name, sup ? class_getName(sup) : "—", np, ni, nc]);
+    CLDScanLine(f, YES, [NSString stringWithFormat:@"@class %s : %@  (свойств %u, методов %u+%u)",
+                         name, sup ? @(class_getName(sup)) : @"—", np, ni, nc]);
     for (unsigned i = 0; i < np; i++) {
         CLDScanLine(f, detail, [NSString stringWithFormat:@"  @property %s  %s",
                                 property_getName(props[i]), property_getAttributes(props[i]) ?: ""]);
@@ -175,14 +175,14 @@ static NSURL *CLDScanReport(void) {
         Class c = objc_getClass(kAPI[i].cls);
         SEL s = sel_registerName(kAPI[i].sel);
         Method m = !c ? NULL : (kAPI[i].meta ? class_getClassMethod(c, s) : class_getInstanceMethod(c, s));
-        const char *enc = m ? (method_getTypeEncoding(m) ?: "") : (c ? "нет метода" : "нет класса");
-        CLDScanLine(f, YES, [NSString stringWithFormat:@"%@ %c[%s %s]  %s  — %s",
+        NSString *enc = m ? @(method_getTypeEncoding(m) ?: "") : (c ? @"нет метода" : @"нет класса");
+        CLDScanLine(f, YES, [NSString stringWithFormat:@"%@ %c[%s %s]  %@  — %@",
                              m ? @"✓" : @"✗",
                              kAPI[i].meta ? '+' : '-',
                              kAPI[i].cls,
                              kAPI[i].sel,
                              enc,
-                             kAPI[i].role]);
+                             @(kAPI[i].role)]);
     }
 
     Protocol *p = objc_getProtocol("TTKIMContactStreakService");
@@ -190,10 +190,10 @@ static NSURL *CLDScanReport(void) {
     struct objc_method_description d = {0};
     if (p) d = protocol_getMethodDescription(p, listSel, YES, YES);
     if (p && !d.name) d = protocol_getMethodDescription(p, listSel, NO, YES);
-    CLDScanLine(f, YES, [NSString stringWithFormat:@"%@ <TTKIMContactStreakService> %s  %s  — список огоньков",
+    CLDScanLine(f, YES, [NSString stringWithFormat:@"%@ <TTKIMContactStreakService> %s  %@  — список огоньков",
                          d.name ? @"✓" : @"✗",
                          sel_getName(listSel),
-                         d.types ?: (p ? "нет метода" : "нет протокола")]);
+                         d.types ? @(d.types) : (p ? @"нет метода" : @"нет протокола")]);
 
     CLDScanLine(f, YES, [NSString stringWithFormat:@"Итого просканировано: классов %lu, свойств и методов %lu",
                          (unsigned long)classes, (unsigned long)members]);

@@ -481,11 +481,16 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
 - (NSDictionary *)ownFrameForUID:(NSString *)uid {
     uid = [CLDRegistry normalizeUID:uid];
     if (!uid.length || ![self canCreateOwnFrameForUID:uid]) return nil;
-    NSDictionary *me = CLDSocialMe(uid);
-    NSDictionary *raw = [me[@"ownFrame"] isKindOfClass:NSDictionary.class] ? me[@"ownFrame"] : nil;
-    if (!raw && [uid isEqualToString:[self currentUID]]) {
+    NSDictionary *raw = nil;
+    BOOL isMe = [uid isEqualToString:[self currentUID]];
+    // For the current user, local settings always win over cached server me.json so edits apply instantly.
+    if (isMe) {
         id loc = [_db objectForKey:kOwnFrame];
         if ([loc isKindOfClass:NSDictionary.class]) raw = loc;
+    }
+    if (!raw) {
+        NSDictionary *me = CLDSocialMe(uid);
+        raw = [me[@"ownFrame"] isKindOfClass:NSDictionary.class] ? me[@"ownFrame"] : nil;
     }
     if (!raw.count) return nil;
     NSString *title = [raw[@"title"] isKindOfClass:NSString.class] && [raw[@"title"] length] ? raw[@"title"] : CLDL(@"Своя рамка");
@@ -496,13 +501,45 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
               @"spin": @([raw[@"spin"] boolValue]), @"builtin": @NO, @"own": @YES };
 }
 
+static NSString *CLDFrameVisualSig(NSDictionary *f) {
+    NSString *t = [f[@"title"] isKindOfClass:NSString.class]
+        ? [[(NSString *)f[@"title"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString] : @"";
+    NSString *s = [f[@"style"] isKindOfClass:NSString.class] ? [(NSString *)f[@"style"] lowercaseString] : @"rays";
+    NSString *c1 = [f[@"c1"] isKindOfClass:NSString.class] ? [(NSString *)f[@"c1"] uppercaseString] : @"";
+    NSString *c2 = [f[@"c2"] isKindOfClass:NSString.class] ? [(NSString *)f[@"c2"] uppercaseString] : @"";
+    return [NSString stringWithFormat:@"%@|%@|%@|%@", t, s, c1, c2];
+}
+
 - (NSArray<NSDictionary *> *)availableFramesForUID:(NSString *)uid {
     NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenIDs = [NSMutableSet set];
+    NSMutableDictionary<NSString *, NSNumber *> *sigToIdx = [NSMutableDictionary dictionary];
+    NSString *activeID = [self frameIDForUID:uid];
+
     NSDictionary *own = [self ownFrameForUID:uid];
-    if (own) [out addObject:own];
+    if (own) {
+        [out addObject:own];
+        [seenIDs addObject:@"_own"];
+        sigToIdx[CLDFrameVisualSig(own)] = @0;
+    }
     for (NSString *fid in [self grantedFrameIDsForUID:uid]) {
+        if (!fid.length || [seenIDs containsObject:fid]) continue;
         NSDictionary *def = [self frameDefForID:fid];
-        if (def) [out addObject:def];
+        if (!def) continue;
+        NSString *sig = CLDFrameVisualSig(def);
+        NSNumber *dupIdx = sigToIdx[sig];
+        if (dupIdx != nil) {
+            // Identical frame already in list (e.g. ownFrame with same title & colors as granted frame):
+            // keep whichever one is currently active (or prefer the granted copy when ownFrame isn't active).
+            if ([activeID isEqualToString:fid] || ![activeID isEqualToString:@"_own"]) {
+                out[dupIdx.unsignedIntegerValue] = def;
+                [seenIDs addObject:fid];
+            }
+            continue;
+        }
+        sigToIdx[sig] = @(out.count);
+        [seenIDs addObject:fid];
+        [out addObject:def];
     }
     return out;
 }
@@ -518,9 +555,9 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
         [CLDSettings.shared setObject:def forKey:kOwnFrame];
         [CLDSettings.shared setObject:@"_own" forKey:kFramePick];
     } else {
-        [_db removeObjectForKey:kOwnFrame];
+        [CLDSettings.shared setObject:nil forKey:kOwnFrame];
         if ([[_db objectForKey:kFramePick] isEqualToString:@"_own"]) {
-            [_db removeObjectForKey:kFramePick];
+            [CLDSettings.shared setObject:nil forKey:kFramePick];
         }
     }
     [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:self];
@@ -532,11 +569,16 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     NSArray<NSString *> *granted = [self grantedFrameIDsForUID:uid];
     NSDictionary *own = [self ownFrameForUID:uid];
     if (!granted.count && !own) return nil;
-    NSDictionary *me = CLDSocialMe(uid);
-    NSString *pick = [me[@"framePick"] isKindOfClass:NSString.class] ? me[@"framePick"] : nil;
-    if (!pick.length && [uid isEqualToString:[self currentUID]]) {
+    NSString *pick = nil;
+    BOOL isMe = [uid isEqualToString:[self currentUID]];
+    // Current user's local selection always takes priority over stale server me.json cache.
+    if (isMe) {
         id loc = [_db objectForKey:kFramePick];
-        if ([loc isKindOfClass:NSString.class]) pick = loc;
+        if ([loc isKindOfClass:NSString.class] && [(NSString *)loc length]) pick = loc;
+    }
+    if (!pick.length) {
+        NSDictionary *me = CLDSocialMe(uid);
+        if ([me[@"framePick"] isKindOfClass:NSString.class]) pick = me[@"framePick"];
     }
     if ([pick isEqualToString:@"_none"]) return nil;
     if ([pick isEqualToString:@"_own"] && own) return @"_own";
@@ -1230,11 +1272,12 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
             }
         }
     }
-    if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
     // A plain colour anyone may set for themselves (0.45); a badge gradient wins unless its owner
     // turned the gradient off ("grad": false).
     BOOL gradOff = mine ? ![self nickGradientOn] : [me[@"grad"] isKindOfClass:NSNumber.class] && ![me[@"grad"] boolValue];
-    if (colorHex.length == 7 && (!grad || gradOff)) {
+    if (gradOff) grad = nil;
+    if (grad) { s.hasNickColor = YES; s.nickHex = grad.c1; s.nickHex2 = grad.c2; s.nickGradient = grad.c1 != grad.c2; }
+    if (colorHex.length == 7 && !grad) {
         unsigned hex = 0;
         [[NSScanner scannerWithString:[colorHex substringFromIndex:1]] scanHexInt:&hex];
         s.hasNickColor = YES; s.nickHex = hex; s.nickHex2 = hex; s.nickGradient = NO;

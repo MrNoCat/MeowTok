@@ -11,6 +11,7 @@
 // that colour, the way the reference draws it. Nothing of the reference (code, pictures) is copied into MeowTok — everything is
 // loaded from the reference's server at runtime, and the badge says it is the reference's.
 #import <UIKit/UIKit.h>
+#import <os/lock.h>
 #import "CLDRegistry.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
@@ -18,6 +19,7 @@
 
 static NSString * const kPeerList = @"https://margy.narez.xyz/api/badges";
 static NSString * const kPeerIcon = @"https://margy.narez.xyz/api/icon/";
+static os_unfair_lock gPeerLock = OS_UNFAIR_LOCK_INIT;
 static NSDictionary<NSString *, NSArray<NSDictionary *> *> *gByUID;   // uid → the reference badge entries
 // 2.1.7 (owner: «отображение бейджей и градиентов ника по правилам, как у эталон»): the list also carries
 // "gradients": {uid: ["RRGGBB", …]} — the reference's nick colours, two to five stops. They colour the nick of a person who
@@ -51,7 +53,6 @@ static BOOL CLDPeerIndex(NSData *data) {
             [by[uid] addObject:b];
         }
     }
-    gByUID = by;
     NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *grads = [NSMutableDictionary dictionary];
     NSDictionary *gj = [j[@"gradients"] isKindOfClass:NSDictionary.class] ? j[@"gradients"] : nil;
     for (id k in gj) {
@@ -67,7 +68,11 @@ static BOOL CLDPeerIndex(NSData *data) {
         }
         if (hex.count) grads[uid] = hex;
     }
-    gGradByUID = grads;
+    NSDictionary *byCopy = [by copy], *gradsCopy = [grads copy];
+    os_unfair_lock_lock(&gPeerLock);
+    gByUID = byCopy;
+    gGradByUID = gradsCopy;
+    os_unfair_lock_unlock(&gPeerLock);
     return YES;
 }
 
@@ -125,19 +130,31 @@ static BOOL CLDPeerHex(id v, uint32_t *out) {
 BOOL CLDPeerHas(NSString *uid) {
     if (!uid.length || !CLDPeerOn()) return NO;
     CLDPeerLoadCache();
-    return gByUID[uid].count > 0 || gGradByUID[uid].count > 0;
+    os_unfair_lock_lock(&gPeerLock);
+    NSDictionary *by = gByUID;
+    NSDictionary *gr = gGradByUID;
+    os_unfair_lock_unlock(&gPeerLock);
+    return [by[uid] count] > 0 || [gr[uid] count] > 0;
 }
 
 NSArray<NSNumber *> *CLDPeerGradient(NSString *uid) {
     if (!uid.length || !CLDPeerOn()) return nil;
     CLDPeerLoadCache();
-    return gGradByUID[uid];
+    os_unfair_lock_lock(&gPeerLock);
+    NSDictionary *gr = gGradByUID;
+    os_unfair_lock_unlock(&gPeerLock);
+    return gr[uid];
 }
 
 NSArray<CLDBadgeDef *> *CLDPeerDefs(NSString *uid) {
-    if (!CLDPeerHas(uid) || !gByUID[uid].count) return @[];
+    if (!uid.length || !CLDPeerOn()) return @[];
+    CLDPeerLoadCache();
+    os_unfair_lock_lock(&gPeerLock);
+    NSArray *list = gByUID[uid];
+    os_unfair_lock_unlock(&gPeerLock);
+    if (!list.count) return @[];
     NSMutableArray *out = [NSMutableArray array];
-    for (NSDictionary *b in gByUID[uid]) {
+    for (NSDictionary *b in list) {
         CLDBadgeDef *d = [CLDBadgeDef new];
         d.bid = [@"mg:" stringByAppendingString:b[@"id"]];
         d.title = CLDPeerText(b, @"title") ?: CLDL(@"Значок другого мода");

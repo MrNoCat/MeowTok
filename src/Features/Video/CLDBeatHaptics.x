@@ -46,16 +46,33 @@ static CLDBeatTrack *CLDAnalyse(NSURL *file) {
     const int frame = 256;                     // 32 ms at 8 kHz
     NSMutableData *energy = [NSMutableData data];
     double acc = 0; int cnt = 0;
+    NSMutableData *pcmScratch = nil;
     CMSampleBufferRef sb;
     while ((sb = [out copyNextSampleBuffer])) {
         CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
-        size_t len = 0; char *ptr = NULL;
-        if (bb && CMBlockBufferGetDataPointer(bb, 0, NULL, &len, &ptr) == kCMBlockBufferNoErr) {
-            const int16_t *s = (const int16_t *)ptr;
-            for (size_t i = 0; i < len / 2; i++) {
-                double v = s[i] / 32768.0;
-                acc += v * v;
-                if (++cnt == frame) { float e = (float)log10(1e-6 + acc / frame); [energy appendBytes:&e length:sizeof e]; acc = 0; cnt = 0; }
+        if (bb) {
+            size_t totalLen = CMBlockBufferGetDataLength(bb);
+            const int16_t *s = NULL;
+            if (totalLen >= sizeof(int16_t)) {
+                size_t chunkLen = 0; char *ptr = NULL;
+                if (CMBlockBufferIsRangeContiguous(bb, 0, totalLen) &&
+                    CMBlockBufferGetDataPointer(bb, 0, &chunkLen, NULL, &ptr) == kCMBlockBufferNoErr &&
+                    ptr && chunkLen >= totalLen) {
+                    s = (const int16_t *)ptr;
+                } else {
+                    if (!pcmScratch) pcmScratch = [NSMutableData dataWithLength:totalLen];
+                    else if (pcmScratch.length < totalLen) pcmScratch.length = totalLen;
+                    if (CMBlockBufferCopyDataBytes(bb, 0, totalLen, pcmScratch.mutableBytes) == kCMBlockBufferNoErr) {
+                        s = (const int16_t *)pcmScratch.bytes;
+                    }
+                }
+            }
+            if (s) {
+                for (size_t i = 0; i < totalLen / 2; i++) {
+                    double v = s[i] / 32768.0;
+                    acc += v * v;
+                    if (++cnt == frame) { float e = (float)log10(1e-6 + acc / frame); [energy appendBytes:&e length:sizeof e]; acc = 0; cnt = 0; }
+                }
             }
         }
         CFRelease(sb);

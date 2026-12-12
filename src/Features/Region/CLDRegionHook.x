@@ -134,7 +134,9 @@ NSString *CLDRegionJokeLabel(NSString *key, NSString *realISO) {
     for (int j = 0; j < kJokeCount; j++) {
         if (![key isEqualToString:[NSString stringWithUTF8String:kJokes[j].key]]) continue;
         if (realISO.length && ![realISO.lowercaseString isEqualToString:[NSString stringWithUTF8String:kJokes[j].iso]]) return nil;
-        return [NSString stringWithFormat:@"%s %s", kJokes[j].emoji, kJokes[j].name];
+        NSString *em = [NSString stringWithUTF8String:kJokes[j].emoji] ?: @"";
+        NSString *nm = [NSString stringWithUTF8String:kJokes[j].name] ?: @"";
+        return [NSString stringWithFormat:@"%@ %@", em, nm];
     }
     return nil;
 }
@@ -151,48 +153,93 @@ static NSString *CLDFlag(NSString *iso) {
     return [NSString stringWithCharacters:pair length:4];
 }
 
-// "🇺🇸 США" — flag + localized Russian country name, no hand-kept name table.
+static NSString *CLDRegionDisplayLocaleID(void) {
+    id raw = [CLDSettings.shared objectForKey:@"app.language"];
+    NSString *lang = [raw isKindOfClass:NSString.class] ? [(NSString *)raw lowercaseString] : @"auto";
+    if (!lang.length || [lang isEqualToString:@"auto"]) {
+        NSString *pref = NSLocale.preferredLanguages.firstObject.lowercaseString ?: @"ru";
+        if ([pref hasPrefix:@"uk"]) lang = @"uk";
+        else if ([pref hasPrefix:@"be"]) lang = @"be";
+        else if ([pref hasPrefix:@"en"]) lang = @"en";
+        else lang = @"ru";
+    }
+    NSDictionary *loc = @{@"ru": @"ru_RU", @"uk": @"uk_UA", @"be": @"be_BY", @"en": @"en_US"};
+    return loc[lang] ?: @"ru_RU";
+}
+
+// "🇺🇸 США" — flag + localized country name (strict UTF-8 for emoji & Cyrillic).
 NSString *CLDRegionNameAt(int i) {
+    NSLocale *dispLoc = [NSLocale localeWithLocaleIdentifier:CLDRegionDisplayLocaleID()];
     if (i >= kCountryCount && i < kCountryCount + kJokeCount) {
         const CLDJokeCountry *j = &kJokes[i - kCountryCount];
-        NSString *real = [[NSLocale localeWithLocaleIdentifier:@"ru_RU"] localizedStringForCountryCode:[NSString stringWithUTF8String:j->iso].uppercaseString] ?: @"";
-        return [NSString stringWithFormat:@"%s %s · %@", j->emoji, j->name, real];
+        NSString *em = [NSString stringWithUTF8String:j->emoji] ?: @"";
+        NSString *nm = [NSString stringWithUTF8String:j->name] ?: @"";
+        NSString *isoU = [NSString stringWithUTF8String:j->iso].uppercaseString;
+        NSString *real = [dispLoc localizedStringForCountryCode:isoU] ?: isoU;
+        return [NSString stringWithFormat:@"%@ %@ · %@", em, nm, real];
     }
     if (i < 0 || i >= kCountryCount) return @"—";
     NSString *iso = [NSString stringWithUTF8String:kCountries[i].iso];
-    // In the mod menu's language (0.42: app.language, English by default).
-    NSString *lang = [CLDSettings.shared objectForKey:@"app.language"];
-    NSDictionary *loc = @{@"ru": @"ru_RU", @"uk": @"uk_UA", @"be": @"be_BY"};
-    NSString *name = [[NSLocale localeWithLocaleIdentifier:loc[lang] ?: @"en_US"]
-                        localizedStringForCountryCode:iso.uppercaseString] ?: iso.uppercaseString;
+    NSString *name = [dispLoc localizedStringForCountryCode:iso.uppercaseString] ?: iso.uppercaseString;
     return [NSString stringWithFormat:@"%@ %@", CLDFlag(iso), name];
 }
 
-static BOOL gEnabled = NO;
-static int  gIndex   = 0;
-static NSString *gIso     = @"us";          // lowercase, for CTCarrier isoCountryCode
-static NSString *gCC      = @"US";          // uppercase, for the *_region params
-static NSString *gMccMnc  = @"310410";
-static NSString *gMcc     = @"310";
-static NSString *gMnc     = @"410";
-static NSString *gCarrier = @"AT&T";
-static NSString *gTZ      = @"America/New_York";
+@interface CLDRegionState : NSObject
+@property (nonatomic, assign, readonly) BOOL enabled;
+@property (nonatomic, assign, readonly) int index;
+@property (nonatomic, copy, readonly) NSString *iso;
+@property (nonatomic, copy, readonly) NSString *cc;
+@property (nonatomic, copy, readonly) NSString *mccMnc;
+@property (nonatomic, copy, readonly) NSString *mcc;
+@property (nonatomic, copy, readonly) NSString *mnc;
+@property (nonatomic, copy, readonly) NSString *carrier;
+@property (nonatomic, copy, readonly) NSString *tz;
+@property (nonatomic, assign, readonly) CFAbsoluteTime tzUntil;
+@end
+@implementation CLDRegionState
+- (instancetype)initWithEnabled:(BOOL)enabled index:(int)idx {
+    if ((self = [super init])) {
+        _enabled = enabled;
+        _index = (idx >= 0 && idx < kCountryCount) ? idx : 0;
+        const CLDCountry *c = &kCountries[_index];
+        _iso = [NSString stringWithUTF8String:c->iso] ?: @"us";
+        _cc = _iso.uppercaseString;
+        _mccMnc = [NSString stringWithUTF8String:c->mccMnc] ?: @"310410";
+        _mcc = _mccMnc.length >= 3 ? [_mccMnc substringToIndex:3] : _mccMnc;
+        _mnc = _mccMnc.length >= 3 ? [_mccMnc substringFromIndex:3] : @"";
+        _carrier = [NSString stringWithUTF8String:c->carrier] ?: @"AT&T";
+        _tz = [NSString stringWithUTF8String:c->tz] ?: @"America/New_York";
+        _tzUntil = CFAbsoluteTimeGetCurrent() + 15.0;
+    }
+    return self;
+}
+@end
 
-static inline BOOL CLDRegionActive(void) { return gEnabled && gCC.length > 0; }
+static os_unfair_lock gStateLock = OS_UNFAIR_LOCK_INIT;
+static CLDRegionState *gState = nil;
+
+static inline CLDRegionState *CLDRegionSnap(void) {
+    os_unfair_lock_lock(&gStateLock);
+    CLDRegionState *st = gState;
+    os_unfair_lock_unlock(&gStateLock);
+    return st;
+}
+static inline BOOL CLDRegionActive(void) {
+    CLDRegionState *st = CLDRegionSnap();
+    return st && st.enabled && st.cc.length > 0;
+}
 
 void CLDRegionRefresh(void) {
-    gEnabled = [CLDSettings.shared boolForKey:@"feature.regionSpoof"];
+    BOOL en = [CLDSettings.shared boolForKey:@"feature.regionSpoof"];
     NSInteger i = [CLDSettings.shared integerForKey:@"region.index"];
-    if (i >= kCountryCount && i < kCountryCount + kJokeCount) i = CLDRealIndexForISO(kJokes[i - kCountryCount].iso);   // a joke: its real country
-    gIndex = (i >= 0 && i < kCountryCount) ? (int)i : 0;
-    const CLDCountry *c = &kCountries[gIndex];
-    gIso     = [NSString stringWithUTF8String:c->iso];
-    gCC      = gIso.uppercaseString;
-    gMccMnc  = [NSString stringWithUTF8String:c->mccMnc];
-    gMcc     = gMccMnc.length >= 3 ? [gMccMnc substringToIndex:3] : gMccMnc;
-    gMnc     = gMccMnc.length >= 3 ? [gMccMnc substringFromIndex:3] : @"";
-    gCarrier = [NSString stringWithUTF8String:c->carrier];
-    gTZ      = [NSString stringWithUTF8String:c->tz];
+    if (i >= kCountryCount && i < kCountryCount + kJokeCount) i = CLDRealIndexForISO(kJokes[i - kCountryCount].iso);
+    int idx = (i >= 0 && i < kCountryCount) ? (int)i : 0;
+    os_unfair_lock_lock(&gStateLock);
+    BOOL same = (gState != nil && gState.enabled == en && gState.index == idx);
+    if (!same) {
+        gState = [[CLDRegionState alloc] initWithEnabled:en index:idx];
+    }
+    os_unfair_lock_unlock(&gStateLock);
 }
 
 // The language most people in that country post in, sent as content_language so the
@@ -220,8 +267,9 @@ static NSString *CLDContentLanguage(NSString *iso) {
 // place — it is cached and reused by feed/media, and leaking patched values into
 // that cache makes later logins/requests run on stale state.
 static void CLDRewriteParams(NSMutableDictionary *params) {
-    if (!CLDRegionActive() || !params) return;
-    NSString *cc = gCC;  // e.g. "US"
+    CLDRegionState *st = CLDRegionSnap();
+    if (!st || !st.enabled || !st.cc.length || !params) return;
+    NSString *cc = st.cc;  // e.g. "US"
 
     // Carrier/network region fields — injected even when absent. The account-level keys
     // (account_region/user_region/home_region/device_region) are NEVER rewritten:
@@ -240,16 +288,20 @@ static void CLDRewriteParams(NSMutableDictionary *params) {
     });
     for (NSString *k in mandatory) params[k] = cc;
 
-    if (gMccMnc.length) params[@"mcc_mnc"] = gMccMnc;
+    // TikTok 48.0.0 uses carrier_region_v2 (3-digit MCC, e.g. "310" for US, "401" for KZ) as its
+    // primary SIM region check; leaking the real SIM MCC overrides region/carrier_region.
+    if (st.mcc.length)    params[@"carrier_region_v2"] = st.mcc;
+    if (st.mccMnc.length) params[@"mcc_mnc"] = st.mccMnc;
+    if (st.carrier.length && params[@"carrier"]) params[@"carrier"] = st.carrier;
     // Only the CONTENT language (the reference does not send one; ours is a soft ranking
     // signal). `language` / `locale` also pick the server-side UI string pack:
     // overriding them switched TikTok's UI language and left untranslated keys on
     // screen ("accessibilityLabels_tux_icon_…" under comments).
-    NSString *lang = CLDContentLanguage(gIso);
+    NSString *lang = CLDContentLanguage(st.iso);
     if (lang) params[@"content_language"] = lang;
-    if (gTZ.length) {
-        params[@"tz_name"]   = gTZ;
-        params[@"tz_offset"] = @([[NSTimeZone timeZoneWithName:gTZ] secondsFromGMT]);
+    if (st.tz.length) {
+        params[@"tz_name"]   = st.tz;
+        params[@"tz_offset"] = @([[NSTimeZone timeZoneWithName:st.tz] secondsFromGMT]);
     }
 
     // Any other *_region key already present gets the same cc, except the 4 account
@@ -303,11 +355,12 @@ static BOOL CLDSpoofRequest(id urlish) {
 static void CLDRegionNote(id urlish, BOOL spoof) {
     static int n = 0;
     static BOOL announced = NO;
-    if (!spoof || !CLDRegionActive()) return;
+    CLDRegionState *st = CLDRegionSnap();
+    if (!spoof || !st || !st.enabled || !st.cc.length) return;
     if (!announced) {
         announced = YES;
-        CLDLog(@"region: подмена включена — %@, язык %@, tz %@", gCC,
-               CLDContentLanguage(gIso) ?: @"-", gTZ);
+        CLDLog(@"region: подмена включена — %@, язык %@, tz %@", st.cc,
+               CLDContentLanguage(st.iso) ?: @"-", st.tz);
     }
     if (n >= 10) return;
     NSURL *url = [urlish isKindOfClass:NSURL.class] ? urlish : [urlish isKindOfClass:NSString.class] ? [NSURL URLWithString:urlish] : nil;
@@ -316,95 +369,58 @@ static void CLDRegionNote(id urlish, BOOL spoof) {
     CLDLog(@"region: → подмена %@", url.path);
 }
 
-// MARK: - Hook: TTNetworkManagerChromium / TTNetworkManager pickCommonParams
+// MARK: - Per-(Class, SEL) block swizzler (superclass/subclass safe, unbounded)
 
-// Runtime swizzle with per-(class/metaclass, selector) IMP slot storage so multi-class
-// and class+instance hooks NEVER cross-call another class's IMP (fixes 4G reachability crash/corruption).
 static os_unfair_lock gSwizzleLock = OS_UNFAIR_LOCK_INIT;
-typedef struct { __unsafe_unretained Class cls; SEL sel; IMP orig; } CLDSwizzleSlot;
-static CLDSwizzleSlot gSwizzleSlots[128];
-static int gSwizzleCount = 0;
+static NSMutableSet<NSString *> *gSwizzledKeys = nil;
 
-static IMP CLDOrigIMP(id selfObj, SEL sel) {
-    if (!selfObj || !sel) return NULL;
-    Class cur = object_getClass(selfObj);
-    os_unfair_lock_lock(&gSwizzleLock);
-    IMP found = NULL;
-    for (Class c = cur; c && !found; c = class_getSuperclass(c)) {
-        for (int i = 0; i < gSwizzleCount; i++) {
-            if (gSwizzleSlots[i].cls == c && gSwizzleSlots[i].sel == sel) {
-                found = gSwizzleSlots[i].orig;
-                break;
-            }
-        }
-    }
-    os_unfair_lock_unlock(&gSwizzleLock);
-    return found;
-}
-
-static void CLDSwizzleKeyed(Class cls, SEL sel, IMP newImp) {
-    if (!cls || !sel || !newImp) return;
+static void CLDSwizzleBlock(Class cls, SEL sel, id (^makeBlock)(IMP orig)) {
+    if (!cls || !sel || !makeBlock) return;
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) return;
-    const char *types = method_getTypeEncoding(m);
-    IMP orig = method_getImplementation(m);
-    if (orig == newImp) return;
+    NSString *key = [NSString stringWithFormat:@"%p:%s", cls, sel_getName(sel)];
     os_unfair_lock_lock(&gSwizzleLock);
-    for (int i = 0; i < gSwizzleCount; i++) {
-        if (gSwizzleSlots[i].cls == cls && gSwizzleSlots[i].sel == sel) {
-            os_unfair_lock_unlock(&gSwizzleLock);
-            return;
+    if (!gSwizzledKeys) gSwizzledKeys = [NSMutableSet set];
+    if ([gSwizzledKeys containsObject:key]) {
+        os_unfair_lock_unlock(&gSwizzleLock);
+        return;
+    }
+    IMP orig = method_getImplementation(m);
+    const char *types = method_getTypeEncoding(m);
+    id blk = makeBlock(orig);
+    IMP newImp = blk ? imp_implementationWithBlock(blk) : NULL;
+    if (newImp) {
+        if (!class_addMethod(cls, sel, newImp, types)) {
+            method_setImplementation(m, newImp);
         }
-    }
-    IMP prev = orig;
-    if (!class_addMethod(cls, sel, newImp, types)) {
-        prev = method_setImplementation(m, newImp);
-    }
-    if (prev != newImp && gSwizzleCount < 128) {
-        gSwizzleSlots[gSwizzleCount++] = (CLDSwizzleSlot){ cls, sel, prev };
+        [gSwizzledKeys addObject:key];
     }
     os_unfair_lock_unlock(&gSwizzleLock);
 }
 
 static void CLDSwizzle(Class cls, SEL sel, IMP newImp, IMP *origOut) {
-    if (!cls || !sel) return;
+    if (!cls || !sel || !newImp) return;
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) return;
-    const char *types = method_getTypeEncoding(m);
-    IMP orig = method_getImplementation(m);
-    // Never dispatch to a replacement, or overwrite a saved IMP with another class implementation.
-    if (orig == newImp || (origOut && *origOut && *origOut != orig)) {
-        CLDSwizzleKeyed(cls, sel, newImp);
+    NSString *key = [NSString stringWithFormat:@"%p:%s", cls, sel_getName(sel)];
+    os_unfair_lock_lock(&gSwizzleLock);
+    if (!gSwizzledKeys) gSwizzledKeys = [NSMutableSet set];
+    if ([gSwizzledKeys containsObject:key]) {
+        os_unfair_lock_unlock(&gSwizzleLock);
         return;
     }
-    if (origOut) *origOut = orig;
-    CLDSwizzleKeyed(cls, sel, newImp);
-    (void)types;
-}
-
-// MARK: - Geo display gates
-// Content served outside the account region is flagged on the client: the video status
-// model is isProhibited, profiles are isGeoBlockedProfile / +isGeoBlocked:. TikTok's UI
-// then refuses to render it («Это видео недоступно», профиль не открывается) — именно это
-// владелец видел с включённой подменой. Пока spoof активен, gates читаются как NO;
-// с выключенной подменой — оригинал. Display flags only (see file header).
-static IMP gOrigIsProhibited = NULL;
-static BOOL cld_isProhibited(id self, SEL _cmd) {
-    if (CLDRegionActive()) return NO;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigIsProhibited;
-    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
-}
-static IMP gOrigGeoProfile = NULL;
-static BOOL cld_isGeoBlockedProfile(id self, SEL _cmd) {
-    if (CLDRegionActive()) return NO;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigGeoProfile;
-    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
-}
-static IMP gOrigGeoHelper = NULL;
-static BOOL cld_geoHelper(id self, SEL _cmd, id arg) {
-    if (CLDRegionActive()) return NO;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigGeoHelper;
-    return orig ? ((BOOL (*)(id, SEL, id))orig)(self, _cmd, arg) : NO;
+    IMP orig = method_getImplementation(m);
+    if (orig == newImp) {
+        os_unfair_lock_unlock(&gSwizzleLock);
+        return;
+    }
+    if (origOut && !*origOut) *origOut = orig;
+    const char *types = method_getTypeEncoding(m);
+    if (!class_addMethod(cls, sel, newImp, types)) {
+        method_setImplementation(m, newImp);
+    }
+    [gSwizzledKeys addObject:key];
+    os_unfair_lock_unlock(&gSwizzleLock);
 }
 
 // Swizzle a CLASS method: the lookup goes through the metaclass.
@@ -413,85 +429,75 @@ static void CLDSwizzleClassMethod(Class cls, SEL sel, IMP newImp, IMP *origOut) 
     CLDSwizzle(object_getClass(cls), sel, newImp, origOut);
 }
 
+// MARK: - Geo display gates
 static void CLDInstallGeoGates(void) {
-    struct { const char *cls; SEL sel; IMP imp; IMP *orig; BOOL classMethod; const char *what; } gates[] = {
-        { "AWEAwemeStatusModel",  NSSelectorFromString(@"isProhibited"),        (IMP)cld_isProhibited,        &gOrigIsProhibited, NO,  "isProhibited (видео)" },
-        { "AWEAwemeStatusModel",  NSSelectorFromString(@"isGeoBlocked"),        (IMP)cld_isProhibited,        NULL,               NO,  "isGeoBlocked (статус)" },
-        { "AWEAwemeModel",        NSSelectorFromString(@"isProhibited"),        (IMP)cld_isProhibited,        NULL,               NO,  "isProhibited (модель)" },
-        { "AWEAwemeModel",        NSSelectorFromString(@"isGeoBlocked"),        (IMP)cld_isProhibited,        NULL,               NO,  "isGeoBlocked (модель)" },
-        { "AWEUserModel",         NSSelectorFromString(@"isGeoBlockedProfile"), (IMP)cld_isGeoBlockedProfile, &gOrigGeoProfile,   NO,  "isGeoBlockedProfile (профиль)" },
-        { "AWEUserDetailHelper",  NSSelectorFromString(@"isGeoBlocked:"),       (IMP)cld_geoHelper,           &gOrigGeoHelper,    YES, "+isGeoBlocked: (профиль)" },
+    struct { const char *cls; const char *sel; BOOL takesArg; BOOL classMethod; const char *what; } gates[] = {
+        { "AWEAwemeStatusModel", "isProhibited",        NO,  NO,  "isProhibited (видео)" },
+        { "AWEAwemeStatusModel", "isGeoBlocked",        NO,  NO,  "isGeoBlocked (статус)" },
+        { "AWEAwemeModel",       "isProhibited",        NO,  NO,  "isProhibited (модель)" },
+        { "AWEAwemeModel",       "isGeoBlocked",        NO,  NO,  "isGeoBlocked (модель)" },
+        { "AWEUserModel",        "isGeoBlockedProfile", NO,  NO,  "isGeoBlockedProfile (профиль)" },
+        { "AWEUserDetailHelper", "isGeoBlocked:",       YES, YES, "+isGeoBlocked: (профиль)" },
     };
     for (NSUInteger i = 0; i < sizeof(gates) / sizeof(gates[0]); i++) {
-        Class cls = NSClassFromString(@(gates[i].cls));   // known names only
+        Class cls = NSClassFromString(@(gates[i].cls));
         if (!cls) continue;
+        SEL sel = NSSelectorFromString(@(gates[i].sel));
         Class target = gates[i].classMethod ? object_getClass(cls) : cls;
-        if (!class_getInstanceMethod(target, gates[i].sel)) continue;
-        if (gates[i].orig) {
-            if (gates[i].classMethod) CLDSwizzleClassMethod(cls, gates[i].sel, gates[i].imp, gates[i].orig);
-            else                      CLDSwizzle(cls, gates[i].sel, gates[i].imp, gates[i].orig);
+        if (!class_getInstanceMethod(target, sel)) continue;
+        if (gates[i].takesArg) {
+            CLDSwizzleBlock(target, sel, ^id(IMP orig) {
+                return ^BOOL(id selfObj, id arg) {
+                    if (CLDRegionActive()) return NO;
+                    return orig ? ((BOOL (*)(id, SEL, id))orig)(selfObj, sel, arg) : NO;
+                };
+            });
         } else {
-            CLDSwizzleKeyed(target, gates[i].sel, gates[i].imp);
+            CLDSwizzleBlock(target, sel, ^id(IMP orig) {
+                return ^BOOL(id selfObj) {
+                    if (CLDRegionActive()) return NO;
+                    return orig ? ((BOOL (*)(id, SEL))orig)(selfObj, sel) : NO;
+                };
+            });
         }
         CLDLog(@"region: гео-гейт установлен — %@", @(gates[i].what));
     }
 }
 
 // MARK: - PNS region headers + BDRegion (the reference parity, 0.33)
-// Two region channels that do NOT flow through pickCommonParams:
-//  - PNSRegionSDK attaches rpc-persist-pns-region-* headers to outgoing ttNet requests;
-//  - BDRegion keeps TikTok's own cached "device region" dict and country getters.
-// the reference hooks both (mgtHookModernRegion). The pyxis-policy headers the reference also zeroes
-// are risk-control plumbing — deliberately NOT touched here (project red line: security
-// checks stay honest). Everything below is inert unless the spoof is active.
 static IMP gOrigPNSHeaders = NULL, gOrigPNSHeaderForKey = NULL, gOrigPNSHeadersForKeys = NULL;
-static IMP gOrigBDParams = NULL, gOrigBDCountry = NULL;
 
 static NSDictionary *cld_pnsHeaders(id self, SEL _cmd) {
     NSDictionary *res = gOrigPNSHeaders ? ((NSDictionary *(*)(id, SEL))gOrigPNSHeaders)(self, _cmd) : nil;
-    if (!CLDRegionActive()) return res;
+    CLDRegionState *st = CLDRegionSnap();
+    if (!st || !st.enabled || !st.cc.length) return res;
     NSMutableDictionary *m = [res mutableCopy] ?: [NSMutableDictionary dictionary];
-    m[@"rpc-persist-pns-region-1"] = gCC;
-    m[@"rpc-persist-pns-region-2"] = gCC;
-    m[@"rpc-persist-pns-region-3"] = gCC;
+    m[@"rpc-persist-pns-region-1"] = st.cc;
+    m[@"rpc-persist-pns-region-2"] = st.cc;
+    m[@"rpc-persist-pns-region-3"] = st.cc;
     m[@"rpc-persist-pyxis-policy-1"] = @"0";
     m[@"rpc-persist-pyxis-policy-v-tnc"] = @"0";
     return [m copy];
 }
 static id cld_pnsHeaderForKey(id self, SEL _cmd, NSString *key) {
-    if (CLDRegionActive() && [key isKindOfClass:NSString.class]) {
-        if ([key hasPrefix:@"rpc-persist-pns-region"]) return gCC;
+    CLDRegionState *st = CLDRegionSnap();
+    if (st && st.enabled && st.cc.length && [key isKindOfClass:NSString.class]) {
+        if ([key hasPrefix:@"rpc-persist-pns-region"]) return st.cc;
         if ([key hasPrefix:@"rpc-persist-pyxis-policy"]) return @"0";
     }
     return gOrigPNSHeaderForKey ? ((id (*)(id, SEL, id))gOrigPNSHeaderForKey)(self, _cmd, key) : nil;
 }
 static NSDictionary *cld_pnsHeadersForKeys(id self, SEL _cmd, NSArray *keys) {
     NSDictionary *res = gOrigPNSHeadersForKeys ? ((NSDictionary *(*)(id, SEL, id))gOrigPNSHeadersForKeys)(self, _cmd, keys) : nil;
-    if (!CLDRegionActive()) return res;
+    CLDRegionState *st = CLDRegionSnap();
+    if (!st || !st.enabled || !st.cc.length) return res;
     NSMutableDictionary *m = [res mutableCopy] ?: [NSMutableDictionary dictionary];
     for (NSString *k in keys) {
         if (![k isKindOfClass:NSString.class]) continue;
-        if ([(NSString *)k hasPrefix:@"rpc-persist-pns-region"]) m[k] = gCC;
+        if ([(NSString *)k hasPrefix:@"rpc-persist-pns-region"]) m[k] = st.cc;
         else if ([(NSString *)k hasPrefix:@"rpc-persist-pyxis-policy"]) m[k] = @"0";
     }
     return [m copy];
-}
-
-static NSDictionary *cld_bdDeviceRegionParams(id self, SEL _cmd) {
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigBDParams;
-    NSDictionary *res = orig ? ((NSDictionary *(*)(id, SEL))orig)(self, _cmd) : nil;
-    if (!CLDRegionActive()) return res;
-    NSMutableDictionary *m = [res mutableCopy] ?: [NSMutableDictionary dictionary];
-    for (NSString *k in @[ @"carrier_region", @"sys_region", @"sim_region", @"network_sim_region",
-                           @"current_region", @"region", @"priority_region" ])
-        m[k] = gCC;
-    return [m copy];
-}
-
-static NSString *cld_bdCountry(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gCC;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigBDCountry;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
 }
 
 static void CLDInstallChannelHooks(void) {
@@ -510,101 +516,128 @@ static void CLDInstallChannelHooks(void) {
         Class cls = NSClassFromString(n);
         if (!cls) continue;
         SEL sDict = NSSelectorFromString(@"_deviceRegionParamsDict");
-        if ([cls instancesRespondToSelector:sDict])
-            CLDSwizzleKeyed(cls, sDict, (IMP)cld_bdDeviceRegionParams);
+        if ([cls instancesRespondToSelector:sDict]) {
+            CLDSwizzleBlock(cls, sDict, ^id(IMP orig) {
+                return ^NSDictionary *(id selfObj) {
+                    NSDictionary *res = orig ? ((NSDictionary *(*)(id, SEL))orig)(selfObj, sDict) : nil;
+                    CLDRegionState *st = CLDRegionSnap();
+                    if (!st || !st.enabled || !st.cc.length) return res;
+                    NSMutableDictionary *m = [res mutableCopy] ?: [NSMutableDictionary dictionary];
+                    for (NSString *k in @[ @"carrier_region", @"sys_region", @"sim_region", @"network_sim_region",
+                                           @"current_region", @"region", @"priority_region" ])
+                        m[k] = st.cc;
+                    if (st.mcc.length) m[@"carrier_region_v2"] = st.mcc;
+                    return [m copy];
+                };
+            });
+        }
         for (NSString *selName in @[ @"countryCode", @"regionCode", @"country", @"region", @"currentRegion", @"simRegion", @"sysRegion", @"carrierRegion" ]) {
             SEL s = NSSelectorFromString(selName);
-            if ([cls instancesRespondToSelector:s])
-                CLDSwizzleKeyed(cls, s, (IMP)cld_bdCountry);
-            if ([cls respondsToSelector:s])
-                CLDSwizzleKeyed(object_getClass(cls), s, (IMP)cld_bdCountry);
+            if ([cls instancesRespondToSelector:s]) {
+                CLDSwizzleBlock(cls, s, ^id(IMP orig) {
+                    return ^NSString *(id selfObj) {
+                        CLDRegionState *st = CLDRegionSnap();
+                        if (st && st.enabled && st.cc.length) return st.cc;
+                        return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, s) : nil;
+                    };
+                });
+            }
+            if ([cls respondsToSelector:s]) {
+                CLDSwizzleBlock(object_getClass(cls), s, ^id(IMP orig) {
+                    return ^NSString *(id selfObj) {
+                        CLDRegionState *st = CLDRegionSnap();
+                        if (st && st.enabled && st.cc.length) return st.cc;
+                        return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, s) : nil;
+                    };
+                });
+            }
         }
     }
     CLDLog(@"region: PNS/BDRegion каналы установлены");
 }
 
 // MARK: - CTCarrier & CTTelephonyNetworkInfo (4G / Dual-SIM / eSIM safe)
-static IMP gOrigMCC = NULL, gOrigMNC = NULL, gOrigISO = NULL, gOrigCarrierName = NULL;
-static NSString *cld_carrierMCC(id self, SEL _cmd) {
-    if (CLDRegionActive() && gMcc.length) return gMcc;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigMCC;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSString *cld_carrierMNC(id self, SEL _cmd) {
-    if (CLDRegionActive() && gMnc.length) return gMnc;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigMNC;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSString *cld_carrierISO(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gIso;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigISO;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSString *cld_carrierName(id self, SEL _cmd) {
-    if (CLDRegionActive() && gCarrier.length) return gCarrier;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigCarrierName;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-
 static void CLDSwizzleCarrierClass(Class cls) {
     if (!cls) return;
-    CLDSwizzleKeyed(cls, NSSelectorFromString(@"mobileCountryCode"), (IMP)cld_carrierMCC);
-    CLDSwizzleKeyed(cls, NSSelectorFromString(@"mobileNetworkCode"), (IMP)cld_carrierMNC);
-    CLDSwizzleKeyed(cls, NSSelectorFromString(@"isoCountryCode"),    (IMP)cld_carrierISO);
-    CLDSwizzleKeyed(cls, NSSelectorFromString(@"carrierName"),       (IMP)cld_carrierName);
-}
-
-static id cld_subProvider(id self, SEL _cmd) {
-    IMP orig = CLDOrigIMP(self, _cmd);
-    id c = orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
-    if (c) CLDSwizzleCarrierClass(object_getClass(c));
-    else if (CLDRegionActive()) {
-        Class cc = NSClassFromString(@"CTCarrier");
-        if (cc) { c = [cc new]; CLDSwizzleCarrierClass(cc); }
-    }
-    return c;
-}
-
-static NSDictionary *cld_serviceSubProviders(id self, SEL _cmd) {
-    IMP orig = CLDOrigIMP(self, _cmd);
-    NSDictionary *d = orig ? ((NSDictionary *(*)(id, SEL))orig)(self, _cmd) : nil;
-    if ([d isKindOfClass:NSDictionary.class] && d.count) {
-        for (id c in d.allValues) if (c) CLDSwizzleCarrierClass(object_getClass(c));
-        return d;
-    }
-    if (CLDRegionActive()) {
-        Class cc = NSClassFromString(@"CTCarrier");
-        if (cc) {
-            CLDSwizzleCarrierClass(cc);
-            id fake = [cc new];
-            if (fake) return @{ @"0000000100000001": fake };
-        }
-    }
-    return d;
+    SEL sMCC = NSSelectorFromString(@"mobileCountryCode");
+    SEL sMNC = NSSelectorFromString(@"mobileNetworkCode");
+    SEL sISO = NSSelectorFromString(@"isoCountryCode");
+    SEL sCar = NSSelectorFromString(@"carrierName");
+    CLDSwizzleBlock(cls, sMCC, ^id(IMP orig) {
+        return ^NSString *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (st && st.enabled && st.mcc.length) return st.mcc;
+            return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sMCC) : nil;
+        };
+    });
+    CLDSwizzleBlock(cls, sMNC, ^id(IMP orig) {
+        return ^NSString *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (st && st.enabled && st.mnc.length) return st.mnc;
+            return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sMNC) : nil;
+        };
+    });
+    CLDSwizzleBlock(cls, sISO, ^id(IMP orig) {
+        return ^NSString *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (st && st.enabled && st.iso.length) return st.iso;
+            return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sISO) : nil;
+        };
+    });
+    CLDSwizzleBlock(cls, sCar, ^id(IMP orig) {
+        return ^NSString *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (st && st.enabled && st.carrier.length) return st.carrier;
+            return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sCar) : nil;
+        };
+    });
 }
 
 static void CLDInstallCarrierHook(void) {
     Class cls = NSClassFromString(@"CTCarrier");
-    if (cls) {
-        CLDSwizzle(cls, NSSelectorFromString(@"mobileCountryCode"), (IMP)cld_carrierMCC, &gOrigMCC);
-        CLDSwizzle(cls, NSSelectorFromString(@"mobileNetworkCode"), (IMP)cld_carrierMNC, &gOrigMNC);
-        CLDSwizzle(cls, NSSelectorFromString(@"isoCountryCode"),    (IMP)cld_carrierISO, &gOrigISO);
-        CLDSwizzle(cls, NSSelectorFromString(@"carrierName"),       (IMP)cld_carrierName, &gOrigCarrierName);
-    }
+    if (cls) CLDSwizzleCarrierClass(cls);
     Class netInfo = NSClassFromString(@"CTTelephonyNetworkInfo");
     if (netInfo) {
-        CLDSwizzleKeyed(netInfo, NSSelectorFromString(@"subscriberCellularProvider"), (IMP)cld_subProvider);
-        CLDSwizzleKeyed(netInfo, NSSelectorFromString(@"serviceSubscriberCellularProviders"), (IMP)cld_serviceSubProviders);
+        SEL sSub = NSSelectorFromString(@"subscriberCellularProvider");
+        CLDSwizzleBlock(netInfo, sSub, ^id(IMP orig) {
+            return ^id(id selfObj) {
+                id c = orig ? ((id (*)(id, SEL))orig)(selfObj, sSub) : nil;
+                if (c) CLDSwizzleCarrierClass(object_getClass(c));
+                else if (CLDRegionActive()) {
+                    Class cc = NSClassFromString(@"CTCarrier");
+                    if (cc) { c = [cc new]; CLDSwizzleCarrierClass(cc); }
+                }
+                return c;
+            };
+        });
+        SEL sAll = NSSelectorFromString(@"serviceSubscriberCellularProviders");
+        CLDSwizzleBlock(netInfo, sAll, ^id(IMP orig) {
+            return ^NSDictionary *(id selfObj) {
+                NSDictionary *d = orig ? ((NSDictionary *(*)(id, SEL))orig)(selfObj, sAll) : nil;
+                if ([d isKindOfClass:NSDictionary.class] && d.count) {
+                    for (id c in d.allValues) if (c) CLDSwizzleCarrierClass(object_getClass(c));
+                    return d;
+                }
+                if (CLDRegionActive()) {
+                    Class cc = NSClassFromString(@"CTCarrier");
+                    if (cc) {
+                        CLDSwizzleCarrierClass(cc);
+                        id fake = [cc new];
+                        if (fake) return @{ @"0000000100000001": fake };
+                    }
+                }
+                return d;
+            };
+        });
     }
     CLDLog(@"region: CTCarrier + CTTelephonyNetworkInfo установлены (4G/eSIM)");
 }
 
-// MARK: - NSTimeZone + NSLocale (including __NSCFLocale / _NSSwiftLocale class cluster & -objectForKey:)
-static IMP gOrigSysTZ = NULL, gOrigLocalTZ = NULL, gOrigTZName = NULL;
-static NSTimeZone *cld_regionTZ(void) {
+// MARK: - NSTimeZone + NSLocale (preserves +systemLocale and explicit NSLocale instances)
+static NSTimeZone *cld_regionTZ(CLDRegionState *st) {
     static NSTimeZone *cachedTZ = nil;
     static NSString *cachedName = nil;
-    NSString *want = gTZ.length ? gTZ : @"Asia/Almaty";
+    NSString *want = st.tz.length ? st.tz : @"Asia/Almaty";
     @synchronized(NSTimeZone.class) {
         if (!cachedTZ || ![cachedName isEqualToString:want]) {
             cachedName = [want copy];
@@ -613,26 +646,8 @@ static NSTimeZone *cld_regionTZ(void) {
         return cachedTZ;
     }
 }
-static CFAbsoluteTime gTZUntil = 0;
-static inline BOOL CLDTZSpoofNow(void) {
-    if (!CLDRegionActive()) return NO;
-    if (gTZUntil == 0) gTZUntil = CFAbsoluteTimeGetCurrent() + 15;
-    return CFAbsoluteTimeGetCurrent() < gTZUntil;
-}
-static NSTimeZone *cld_systemTZ(id self, SEL _cmd) {
-    if (CLDTZSpoofNow()) return cld_regionTZ();
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigSysTZ;
-    return orig ? ((NSTimeZone *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSTimeZone *cld_localTZ(id self, SEL _cmd) {
-    if (CLDTZSpoofNow()) return cld_regionTZ();
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigLocalTZ;
-    return orig ? ((NSTimeZone *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSString *cld_tzName(id self, SEL _cmd) {
-    if (CLDTZSpoofNow() && self == (id)cld_regionTZ()) return gTZ;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigTZName;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
+static inline BOOL CLDTZSpoofNow(CLDRegionState *st) {
+    return st && st.enabled && st.cc.length > 0 && CFAbsoluteTimeGetCurrent() < st.tzUntil;
 }
 
 static NSString *cld_baseLangCode(void) {
@@ -646,92 +661,138 @@ static NSString *cld_baseLangCode(void) {
     return lang ?: @"ru";
 }
 
-static IMP gOrigCurLocale = NULL, gOrigAutoLocale = NULL, gOrigSysLocale = NULL, gOrigCC = NULL, gOrigRegionCode = NULL, gOrigLocaleID = NULL;
-static NSLocale *cld_regionLocale(void) {
-    static NSLocale *cachedLoc = nil;
+static NSLocale *gRealCurLocale = nil;
+static NSLocale *gRealAutoLocale = nil;
+static NSLocale *gCachedSpoofLocale = nil;
+
+static NSLocale *cld_regionLocale(CLDRegionState *st) {
     static NSString *cachedID = nil;
-    NSString *wantID = [NSString stringWithFormat:@"%@_%@", cld_baseLangCode(), gCC.length ? gCC : @"KZ"];
+    NSString *wantID = [NSString stringWithFormat:@"%@_%@", cld_baseLangCode(), st.cc.length ? st.cc : @"KZ"];
     @synchronized(NSLocale.class) {
-        if (!cachedLoc || ![cachedID isEqualToString:wantID]) {
+        if (!gCachedSpoofLocale || ![cachedID isEqualToString:wantID]) {
             cachedID = [wantID copy];
-            cachedLoc = [[NSLocale alloc] initWithLocaleIdentifier:wantID];
+            gCachedSpoofLocale = [[NSLocale alloc] initWithLocaleIdentifier:wantID];
         }
-        return cachedLoc;
+        return gCachedSpoofLocale;
     }
 }
-static NSLocale *cld_currentLocale(id self, SEL _cmd) {
-    if (CLDRegionActive()) return cld_regionLocale();
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigCurLocale;
-    return orig ? ((NSLocale *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSLocale *cld_autoLocale(id self, SEL _cmd) {
-    if (CLDRegionActive()) return cld_regionLocale();
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigAutoLocale;
-    return orig ? ((NSLocale *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSLocale *cld_systemLocale(id self, SEL _cmd) {
-    if (CLDRegionActive()) return cld_regionLocale();
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigSysLocale;
-    return orig ? ((NSLocale *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSString *cld_countryCode(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gCC;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigCC;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSString *cld_regionCode(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gCC;
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigRegionCode;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static NSString *cld_localeIdentifier(id self, SEL _cmd) {
-    if (CLDRegionActive()) return [NSString stringWithFormat:@"%@_%@", cld_baseLangCode(), gCC];
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigLocaleID;
-    return orig ? ((NSString *(*)(id, SEL))orig)(self, _cmd) : nil;
-}
-static id cld_localeObjectForKey(id self, SEL _cmd, id key) {
-    if (CLDRegionActive() && ([key isEqual:NSLocaleCountryCode] || ([key isKindOfClass:NSString.class] && [(NSString *)key isEqualToString:@"kCFLocaleCountryCodeKey"]))) {
-        return gCC;
+
+static BOOL CLDShouldSpoofLocaleInstance(id selfObj) {
+    if (!selfObj) return NO;
+    @synchronized(NSLocale.class) {
+        if (selfObj == gCachedSpoofLocale || selfObj == gRealCurLocale || selfObj == gRealAutoLocale) return YES;
     }
-    IMP orig = CLDOrigIMP(self, _cmd);
-    return orig ? ((id (*)(id, SEL, id))orig)(self, _cmd, key) : nil;
+    NSString *cn = NSStringFromClass(object_getClass(selfObj));
+    return [cn containsString:@"AutoUpdating"];
 }
 
 static void CLDInstallTZLocaleHooks(void) {
-    // Grab real runtime cluster classes BEFORE swizzling class getters
-    NSLocale *realCur = NSLocale.currentLocale;
-    NSLocale *realSys = NSLocale.systemLocale;
-    NSLocale *realAuto = NSLocale.autoupdatingCurrentLocale;
+    // Grab real runtime instances BEFORE swizzling class getters (never touch +systemLocale).
+    gRealCurLocale = NSLocale.currentLocale;
+    gRealAutoLocale = NSLocale.autoupdatingCurrentLocale;
     (void)cld_baseLangCode();
 
     Class tz = NSTimeZone.class;
-    CLDSwizzleClassMethod(tz, NSSelectorFromString(@"systemTimeZone"), (IMP)cld_systemTZ, &gOrigSysTZ);
-    CLDSwizzleClassMethod(tz, NSSelectorFromString(@"localTimeZone"),  (IMP)cld_localTZ,  &gOrigLocalTZ);
-    if ([tz instancesRespondToSelector:NSSelectorFromString(@"name")])
-        CLDSwizzle(tz, NSSelectorFromString(@"name"), (IMP)cld_tzName, &gOrigTZName);
+    SEL sSysTZ = NSSelectorFromString(@"systemTimeZone");
+    CLDSwizzleBlock(object_getClass(tz), sSysTZ, ^id(IMP orig) {
+        return ^NSTimeZone *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (CLDTZSpoofNow(st)) return cld_regionTZ(st);
+            return orig ? ((NSTimeZone *(*)(id, SEL))orig)(selfObj, sSysTZ) : nil;
+        };
+    });
+    SEL sLocTZ = NSSelectorFromString(@"localTimeZone");
+    CLDSwizzleBlock(object_getClass(tz), sLocTZ, ^id(IMP orig) {
+        return ^NSTimeZone *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (CLDTZSpoofNow(st)) return cld_regionTZ(st);
+            return orig ? ((NSTimeZone *(*)(id, SEL))orig)(selfObj, sLocTZ) : nil;
+        };
+    });
+    SEL sTZName = NSSelectorFromString(@"name");
+    if ([tz instancesRespondToSelector:sTZName]) {
+        CLDSwizzleBlock(tz, sTZName, ^id(IMP orig) {
+            return ^NSString *(id selfObj) {
+                CLDRegionState *st = CLDRegionSnap();
+                if (CLDTZSpoofNow(st) && selfObj == (id)cld_regionTZ(st)) return st.tz;
+                return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sTZName) : nil;
+            };
+        });
+    }
 
     Class loc = NSLocale.class;
-    CLDSwizzleClassMethod(loc, NSSelectorFromString(@"currentLocale"),             (IMP)cld_currentLocale, &gOrigCurLocale);
-    CLDSwizzleClassMethod(loc, NSSelectorFromString(@"autoupdatingCurrentLocale"), (IMP)cld_autoLocale,    &gOrigAutoLocale);
-    CLDSwizzleClassMethod(loc, NSSelectorFromString(@"systemLocale"),              (IMP)cld_systemLocale,  &gOrigSysLocale);
+    SEL sCurLoc = NSSelectorFromString(@"currentLocale");
+    CLDSwizzleBlock(object_getClass(loc), sCurLoc, ^id(IMP orig) {
+        return ^NSLocale *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (st && st.enabled && st.cc.length) return cld_regionLocale(st);
+            return orig ? ((NSLocale *(*)(id, SEL))orig)(selfObj, sCurLoc) : nil;
+        };
+    });
+    SEL sAutoLoc = NSSelectorFromString(@"autoupdatingCurrentLocale");
+    CLDSwizzleBlock(object_getClass(loc), sAutoLoc, ^id(IMP orig) {
+        return ^NSLocale *(id selfObj) {
+            CLDRegionState *st = CLDRegionSnap();
+            if (st && st.enabled && st.cc.length) return cld_regionLocale(st);
+            return orig ? ((NSLocale *(*)(id, SEL))orig)(selfObj, sAutoLoc) : nil;
+        };
+    });
 
+    // Only spoof countryCode/regionCode/localeIdentifier/objectForKey: on current/autoupdating/region
+    // locale instances, leaving explicit locales like en_US_POSIX and display locales untouched.
     NSMutableSet<Class> *locClasses = [NSMutableSet setWithObject:loc];
-    if (realCur)  [locClasses addObject:object_getClass(realCur)];
-    if (realSys)  [locClasses addObject:object_getClass(realSys)];
-    if (realAuto) [locClasses addObject:object_getClass(realAuto)];
+    if (gRealCurLocale)  [locClasses addObject:object_getClass(gRealCurLocale)];
+    if (gRealAutoLocale) [locClasses addObject:object_getClass(gRealAutoLocale)];
     for (NSString *cn in @[@"__NSCFLocale", @"_NSSwiftLocale"]) {
         Class c = NSClassFromString(cn);
         if (c) [locClasses addObject:c];
     }
+    SEL sCC = NSSelectorFromString(@"countryCode");
+    SEL sRC = NSSelectorFromString(@"regionCode");
+    SEL sID = NSSelectorFromString(@"localeIdentifier");
+    SEL sObj = @selector(objectForKey:);
     for (Class c in locClasses) {
-        if (class_getInstanceMethod(c, NSSelectorFromString(@"countryCode")))
-            CLDSwizzleKeyed(c, NSSelectorFromString(@"countryCode"), (IMP)cld_countryCode);
-        if (class_getInstanceMethod(c, NSSelectorFromString(@"regionCode")))
-            CLDSwizzleKeyed(c, NSSelectorFromString(@"regionCode"), (IMP)cld_regionCode);
-        if (class_getInstanceMethod(c, NSSelectorFromString(@"localeIdentifier")))
-            CLDSwizzleKeyed(c, NSSelectorFromString(@"localeIdentifier"), (IMP)cld_localeIdentifier);
-        if (class_getInstanceMethod(c, @selector(objectForKey:)))
-            CLDSwizzleKeyed(c, @selector(objectForKey:), (IMP)cld_localeObjectForKey);
+        if (class_getInstanceMethod(c, sCC)) {
+            CLDSwizzleBlock(c, sCC, ^id(IMP orig) {
+                return ^NSString *(id selfObj) {
+                    CLDRegionState *st = CLDRegionSnap();
+                    if (st && st.enabled && st.cc.length && CLDShouldSpoofLocaleInstance(selfObj)) return st.cc;
+                    return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sCC) : nil;
+                };
+            });
+        }
+        if (class_getInstanceMethod(c, sRC)) {
+            CLDSwizzleBlock(c, sRC, ^id(IMP orig) {
+                return ^NSString *(id selfObj) {
+                    CLDRegionState *st = CLDRegionSnap();
+                    if (st && st.enabled && st.cc.length && CLDShouldSpoofLocaleInstance(selfObj)) return st.cc;
+                    return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sRC) : nil;
+                };
+            });
+        }
+        if (class_getInstanceMethod(c, sID)) {
+            CLDSwizzleBlock(c, sID, ^id(IMP orig) {
+                return ^NSString *(id selfObj) {
+                    CLDRegionState *st = CLDRegionSnap();
+                    if (st && st.enabled && st.cc.length && CLDShouldSpoofLocaleInstance(selfObj)) {
+                        return [NSString stringWithFormat:@"%@_%@", cld_baseLangCode(), st.cc];
+                    }
+                    return orig ? ((NSString *(*)(id, SEL))orig)(selfObj, sID) : nil;
+                };
+            });
+        }
+        if (class_getInstanceMethod(c, sObj)) {
+            CLDSwizzleBlock(c, sObj, ^id(IMP orig) {
+                return ^id(id selfObj, id key) {
+                    CLDRegionState *st = CLDRegionSnap();
+                    if (st && st.enabled && st.cc.length && CLDShouldSpoofLocaleInstance(selfObj) &&
+                        ([key isEqual:NSLocaleCountryCode] || ([key isKindOfClass:NSString.class] && [(NSString *)key isEqualToString:@"kCFLocaleCountryCodeKey"]))) {
+                        return st.cc;
+                    }
+                    return orig ? ((id (*)(id, SEL, id))orig)(selfObj, sObj, key) : nil;
+                };
+            });
+        }
     }
     CLDLog(@"region: NSTimeZone/NSLocale (+ кластер __NSCFLocale) установлены");
 }
@@ -807,19 +868,23 @@ static __attribute__((unused)) void CLDInstallListDiagnostics(void) {
 // policy sees a same-region session. Toggle off — original values.
 static IMP gOrigAwemeRegion = NULL, gOrigUserRegion = NULL, gOrigUserAccountRegion = NULL, gOrigPassportRegion = NULL;
 static NSString *cld_awemeRegion(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gCC;
+    CLDRegionState *st = CLDRegionSnap();
+    if (st && st.enabled && st.cc.length) return st.cc;
     return gOrigAwemeRegion ? ((NSString *(*)(id, SEL))gOrigAwemeRegion)(self, _cmd) : nil;
 }
 static NSString *cld_userRegion(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gCC;
+    CLDRegionState *st = CLDRegionSnap();
+    if (st && st.enabled && st.cc.length) return st.cc;
     return gOrigUserRegion ? ((NSString *(*)(id, SEL))gOrigUserRegion)(self, _cmd) : nil;
 }
 static NSString *cld_userAccountRegion(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gCC;
+    CLDRegionState *st = CLDRegionSnap();
+    if (st && st.enabled && st.cc.length) return st.cc;
     return gOrigUserAccountRegion ? ((NSString *(*)(id, SEL))gOrigUserAccountRegion)(self, _cmd) : nil;
 }
 static NSString *cld_passportRegion(id self, SEL _cmd) {
-    if (CLDRegionActive()) return gCC;
+    CLDRegionState *st = CLDRegionSnap();
+    if (st && st.enabled && st.cc.length) return st.cc;
     return gOrigPassportRegion ? ((NSString *(*)(id, SEL))gOrigPassportRegion)(self, _cmd) : nil;
 }
 // The post's own country, past our getter (CLDVideoMeta: date / region shows the real one).
@@ -884,23 +949,6 @@ static id cld_customedParam(id self, SEL _cmd, id arg) {
     id res = gOrigCustomedParam ? ((id (*)(id, SEL, id))gOrigCustomedParam)(self, _cmd, arg) : nil;
     return [res isKindOfClass:NSDictionary.class] ? cld_rewriteCopy(res) : res;
 }
-static BOOL cld_isReachable(id self, SEL _cmd) {
-    if (CLDRegionActive()) return YES;
-    IMP orig = CLDOrigIMP(self, _cmd);
-    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : YES;
-}
-static BOOL cld_isNetConnected(id self, SEL _cmd) {
-    if (CLDRegionActive()) return YES;
-    IMP orig = CLDOrigIMP(self, _cmd);
-    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : YES;
-}
-static NSInteger cld_reachStatus(id self, SEL _cmd) {
-    IMP orig = CLDOrigIMP(self, _cmd);
-    NSInteger st = orig ? ((NSInteger (*)(id, SEL))orig)(self, _cmd) : 2;
-    if (!CLDRegionActive()) return st;
-    // Per-class exact IMP avoids calling another class's ivar reader; clamp invalid/offline (<= 0 or > 10) to 2 (WiFi/Online).
-    return (st <= 0 || st > 10) ? 2 : st;
-}
 static void CLDInstallParityHooks(void) {
     // commonParams on both cached-params providers, class + instance
     NSArray *providers = @[ @"AWENetworkCommonParamUtilites", @"AWENetworkCommonParamNonSensitive" ];
@@ -919,22 +967,45 @@ static void CLDInstallParityHooks(void) {
     Class upload = NSClassFromString(@"TTKBDUploadClientService");
     SEL sCust = NSSelectorFromString(@"p_customedParameter:");
     if ([upload instancesRespondToSelector:sCust]) CLDSwizzle(upload, sCust, (IMP)cld_customedParam, &gOrigCustomedParam);
-    // reachability: keyed per-(class/metaclass, selector) so each manager calls its OWN original IMP!
+    // reachability: per-(class/metaclass, selector) closures so each manager calls its OWN original IMP!
+    SEL sR = NSSelectorFromString(@"isReachable");
+    SEL sC = NSSelectorFromString(@"isNetworkConnected");
+    SEL sS = NSSelectorFromString(@"currentReachabilityStatus");
     for (NSString *n in @[ @"TTReachability", @"BDNetworkReachabilityManager", @"AWENetworkReachabilityManager",
                            @"AFNetworkReachabilityManager", @"TTNetReachability" ]) {
         Class cls = NSClassFromString(n);
         if (!cls) continue;
-        SEL sR = NSSelectorFromString(@"isReachable");
-        if (class_getInstanceMethod(cls, sR)) CLDSwizzleKeyed(cls, sR, (IMP)cld_isReachable);
-        if (class_getInstanceMethod(object_getClass(cls), sR)) CLDSwizzleKeyed(object_getClass(cls), sR, (IMP)cld_isReachable);
-        SEL sC = NSSelectorFromString(@"isNetworkConnected");
-        if (class_getInstanceMethod(cls, sC)) CLDSwizzleKeyed(cls, sC, (IMP)cld_isNetConnected);
-        if (class_getInstanceMethod(object_getClass(cls), sC)) CLDSwizzleKeyed(object_getClass(cls), sC, (IMP)cld_isNetConnected);
-        SEL sS = NSSelectorFromString(@"currentReachabilityStatus");
-        if (class_getInstanceMethod(cls, sS)) CLDSwizzleKeyed(cls, sS, (IMP)cld_reachStatus);
-        if (class_getInstanceMethod(object_getClass(cls), sS)) CLDSwizzleKeyed(object_getClass(cls), sS, (IMP)cld_reachStatus);
+        Class targets[2] = { cls, object_getClass(cls) };
+        for (int ti = 0; ti < 2; ti++) {
+            Class t = targets[ti];
+            if (class_getInstanceMethod(t, sR)) {
+                CLDSwizzleBlock(t, sR, ^id(IMP orig) {
+                    return ^BOOL(id selfObj) {
+                        if (CLDRegionActive()) return YES;
+                        return orig ? ((BOOL (*)(id, SEL))orig)(selfObj, sR) : YES;
+                    };
+                });
+            }
+            if (class_getInstanceMethod(t, sC)) {
+                CLDSwizzleBlock(t, sC, ^id(IMP orig) {
+                    return ^BOOL(id selfObj) {
+                        if (CLDRegionActive()) return YES;
+                        return orig ? ((BOOL (*)(id, SEL))orig)(selfObj, sC) : YES;
+                    };
+                });
+            }
+            if (class_getInstanceMethod(t, sS)) {
+                CLDSwizzleBlock(t, sS, ^id(IMP orig) {
+                    return ^NSInteger(id selfObj) {
+                        NSInteger st = orig ? ((NSInteger (*)(id, SEL))orig)(selfObj, sS) : 2;
+                        if (!CLDRegionActive()) return st;
+                        return (st <= 0 || st > 10) ? 2 : st;
+                    };
+                });
+            }
+        }
     }
-    CLDLog(@"region: commonParams/reachability каналы установлены (keyed)");
+    CLDLog(@"region: commonParams/reachability каналы установлены (closures)");
 }
 
 // MARK: - Profile posts filter pipeline (0.36.2 diagnostics)
@@ -1098,35 +1169,13 @@ static __attribute__((unused)) void CLDInstallPostsFilterDiagnostics(void) {
     if ([base instancesRespondToSelector:sSet]) CLDSwizzle(base, sSet, (IMP)cld_listSetDataSource, &gOrigListSetDataSource);
 }
 
-static IMP gOrigPick1 = NULL;
-static NSMutableDictionary *cld_pick1(id self, SEL _cmd, id arg) {
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigPick1;
-    NSDictionary *p = orig ? ((NSDictionary *(*)(id, SEL, id))orig)(self, _cmd, arg) : nil;
-    BOOL spoof = CLDRegionActive() && CLDSpoofRequest(arg);
-    CLDRegionNote(arg, spoof);
-    return spoof ? CLDPatchedParams(p) : [p mutableCopy];
-}
-static IMP gOrigPick0 = NULL;
-static NSMutableDictionary *cld_pick0(id self, SEL _cmd) {
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigPick0;
-    NSDictionary *p = orig ? ((NSDictionary *(*)(id, SEL))orig)(self, _cmd) : nil;
-    return CLDRegionActive() ? CLDPatchedParams(p) : [p mutableCopy];
-}
-static IMP gOrigPickLvl = NULL;
-static NSMutableDictionary *cld_pickLvl(id self, SEL _cmd, id arg, NSInteger level) {
-    IMP orig = CLDOrigIMP(self, _cmd) ?: gOrigPickLvl;
-    NSDictionary *p = orig ? ((NSDictionary *(*)(id, SEL, id, NSInteger))orig)(self, _cmd, arg, level) : nil;
-    BOOL spoof = CLDRegionActive() && CLDSpoofRequest(arg);
-    CLDRegionNote(arg, spoof);
-    return spoof ? CLDPatchedParams(p) : [p mutableCopy];
-}
-
 // MARK: - TikTok 48.0.0 Wire-Level TTNet URL & Header Request Filter
 // Swift / C++ feed endpoints (/aweme/v2/feed/, /tiktok/v1/, etc.) often build URL query strings
 // outside -pickCommonParams:. Intercepting TTHttpRequest right before TTNet sends it guarantees
 // zero RU / 250xx SIM query parameters leak over 4G or Wi-Fi.
 static NSURL *CLDRewriteRequestURL(NSURL *u) {
-    if (!u || !CLDRegionActive() || !CLDSpoofRequest(u)) return nil;
+    CLDRegionState *st = CLDRegionSnap();
+    if (!u || !st || !st.enabled || !st.cc.length || !CLDSpoofRequest(u)) return nil;
     NSString *query = u.query;
     if (!query.length) return nil;
     NSURLComponents *comp = [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO];
@@ -1145,12 +1194,12 @@ static NSURL *CLDRewriteRequestURL(NSURL *u) {
         ]];
     });
 
-    NSString *cc = gCC;
-    NSString *lang = CLDContentLanguage(gIso);
-    NSString *tzOffset = gTZ.length ? [NSString stringWithFormat:@"%ld", (long)[[NSTimeZone timeZoneWithName:gTZ] secondsFromGMT]] : nil;
+    NSString *cc = st.cc;
+    NSString *lang = CLDContentLanguage(st.iso);
+    NSString *tzOffset = st.tz.length ? [NSString stringWithFormat:@"%ld", (long)[[NSTimeZone timeZoneWithName:st.tz] secondsFromGMT]] : nil;
     BOOL changed = NO;
-    BOOL hasRegion = NO, hasSimRegion = NO, hasCarrierRegion = NO, hasMcc = NO;
-    NSMutableArray<NSURLQueryItem *> *out = [NSMutableArray arrayWithCapacity:items.count + 4];
+    BOOL hasRegion = NO, hasSimRegion = NO, hasCarrierRegion = NO, hasCarrierV2 = NO, hasMcc = NO;
+    NSMutableArray<NSURLQueryItem *> *out = [NSMutableArray arrayWithCapacity:items.count + 5];
 
     for (NSURLQueryItem *it in items) {
         NSString *k = it.name;
@@ -1162,15 +1211,18 @@ static NSURL *CLDRewriteRequestURL(NSURL *u) {
                 if ([k isEqualToString:@"region"]) hasRegion = YES;
                 else if ([k isEqualToString:@"sim_region"]) hasSimRegion = YES;
                 else if ([k isEqualToString:@"carrier_region"]) hasCarrierRegion = YES;
-            } else if ([k isEqualToString:@"mcc_mnc"] && gMccMnc.length) {
-                newVal = gMccMnc;
+            } else if ([k isEqualToString:@"carrier_region_v2"] && st.mcc.length) {
+                newVal = st.mcc;
+                hasCarrierV2 = YES;
+            } else if ([k isEqualToString:@"mcc_mnc"] && st.mccMnc.length) {
+                newVal = st.mccMnc;
                 hasMcc = YES;
-            } else if ([k isEqualToString:@"carrier"] && gCarrier.length) {
-                newVal = gCarrier;
+            } else if ([k isEqualToString:@"carrier"] && st.carrier.length) {
+                newVal = st.carrier;
             } else if ([k isEqualToString:@"content_language"] && lang.length) {
                 newVal = lang;
-            } else if ([k isEqualToString:@"tz_name"] && gTZ.length) {
-                newVal = gTZ;
+            } else if ([k isEqualToString:@"tz_name"] && st.tz.length) {
+                newVal = st.tz;
             } else if ([k isEqualToString:@"tz_offset"] && tzOffset.length) {
                 newVal = tzOffset;
             }
@@ -1184,53 +1236,72 @@ static NSURL *CLDRewriteRequestURL(NSURL *u) {
     }
 
     NSString *lp = u.path.lowercaseString ?: @"";
-    BOOL isFeedOrApi = [lp containsString:@"/feed"] || [lp containsString:@"/aweme/v"] || [lp containsString:@"/tiktok/v"];
+    BOOL isFeedOrApi = [lp containsString:@"/feed"] || [lp containsString:@"/aweme/v"] || [lp containsString:@"/tiktok/v"] || [lp containsString:@"/search"] || [lp containsString:@"/discover"];
     if (isFeedOrApi) {
         if (!hasRegion)        { [out addObject:[NSURLQueryItem queryItemWithName:@"region" value:cc]]; changed = YES; }
         if (!hasCarrierRegion) { [out addObject:[NSURLQueryItem queryItemWithName:@"carrier_region" value:cc]]; changed = YES; }
         if (!hasSimRegion)     { [out addObject:[NSURLQueryItem queryItemWithName:@"sim_region" value:cc]]; changed = YES; }
-        if (!hasMcc && gMccMnc.length) { [out addObject:[NSURLQueryItem queryItemWithName:@"mcc_mnc" value:gMccMnc]]; changed = YES; }
+        if (!hasCarrierV2 && st.mcc.length) { [out addObject:[NSURLQueryItem queryItemWithName:@"carrier_region_v2" value:st.mcc]]; changed = YES; }
+        if (!hasMcc && st.mccMnc.length)    { [out addObject:[NSURLQueryItem queryItemWithName:@"mcc_mnc" value:st.mccMnc]]; changed = YES; }
     }
     if (!changed) return nil;
     comp.queryItems = out;
     return comp.URL;
 }
 
+static void CLDPatchRequestObject(id req) {
+    CLDRegionState *st = CLDRegionSnap();
+    if (!st || !st.enabled || !st.cc.length || !req) return;
+    // TTHttpRequest stores URL as NSString* on TikTok 48.0.0 (whereas NSMutableURLRequest uses NSURL*).
+    // Support BOTH NSString* and NSURL* and both URL/setURL: and url/setUrl: selectors!
+    SEL getSel = NULL, setSel = NULL;
+    if ([req respondsToSelector:@selector(URL)] && [req respondsToSelector:@selector(setURL:)]) {
+        getSel = @selector(URL); setSel = @selector(setURL:);
+    } else if ([req respondsToSelector:NSSelectorFromString(@"url")] && [req respondsToSelector:NSSelectorFromString(@"setUrl:")]) {
+        getSel = NSSelectorFromString(@"url"); setSel = NSSelectorFromString(@"setUrl:");
+    }
+    id rawURL = getSel ? ((id (*)(id, SEL))objc_msgSend)(req, getSel) : nil;
+    NSURL *u = [rawURL isKindOfClass:NSURL.class] ? (NSURL *)rawURL
+             : [rawURL isKindOfClass:NSString.class] ? [NSURL URLWithString:(NSString *)rawURL] : nil;
+    if (!u || !CLDSpoofRequest(u)) return;
+    NSURL *patched = CLDRewriteRequestURL(u);
+    if (patched && setSel) {
+        id replacement = [rawURL isKindOfClass:NSString.class] ? (id)patched.absoluteString : (id)patched;
+        ((void (*)(id, SEL, id))objc_msgSend)(req, setSel, replacement);
+        CLDRegionNote(patched, YES);
+    }
+    SEL sSetHdr = NSSelectorFromString(@"setValue:forHTTPHeaderField:");
+    if ([req respondsToSelector:sSetHdr]) {
+        NSString *cc = st.cc;
+        ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, cc, @"rpc-persist-pns-region-1");
+        ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, cc, @"rpc-persist-pns-region-2");
+        ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, cc, @"rpc-persist-pns-region-3");
+        ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, @"0", @"rpc-persist-pyxis-policy-1");
+        ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, @"0", @"rpc-persist-pyxis-policy-v-tnc");
+    }
+}
+
 static BOOL gTTNetFilterInstalled = NO;
 static void CLDInstallTTNetRequestFilter(void) {
     if (gTTNetFilterInstalled) return;
-    SEL sShare = @selector(shareInstance);
     SEL sAdd = NSSelectorFromString(@"addRequestFilterBlock:");
     id nm = nil;
     for (NSString *cn in @[@"TTNetworkManager", @"TTNetworkManagerChromium"]) {
         Class c = NSClassFromString(cn);
-        if (c && [c respondsToSelector:sShare]) {
-            id cand = ((id (*)(id, SEL))objc_msgSend)(c, sShare);
-            if ([cand respondsToSelector:sAdd]) { nm = cand; break; }
+        if (!c) continue;
+        for (NSString *sh in @[@"shareInstance", @"sharedInstance"]) {
+            SEL sShare = NSSelectorFromString(sh);
+            if ([c respondsToSelector:sShare]) {
+                id cand = ((id (*)(id, SEL))objc_msgSend)(c, sShare);
+                if ([cand respondsToSelector:sAdd]) { nm = cand; break; }
+            }
         }
+        if (nm) break;
     }
     if (!nm) return;
     gTTNetFilterInstalled = YES;
-    SEL sSetHdr = NSSelectorFromString(@"setValue:forHTTPHeaderField:");
     void (^filter)(id) = ^(id req) {
-        @try {
-            if (!CLDRegionActive() || !req) return;
-            NSURL *u = [req respondsToSelector:@selector(URL)] ? [req URL] : nil;
-            if (![u isKindOfClass:NSURL.class] || !CLDSpoofRequest(u)) return;
-            NSURL *patched = CLDRewriteRequestURL(u);
-            if (patched && [req respondsToSelector:@selector(setURL:)]) {
-                [req setURL:patched];
-                CLDRegionNote(patched, YES);
-            }
-            if ([req respondsToSelector:sSetHdr]) {
-                NSString *cc = gCC;
-                ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, cc, @"rpc-persist-pns-region-1");
-                ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, cc, @"rpc-persist-pns-region-2");
-                ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, cc, @"rpc-persist-pns-region-3");
-                ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, @"0", @"rpc-persist-pyxis-policy-1");
-                ((void (*)(id, SEL, id, id))objc_msgSend)(req, sSetHdr, @"0", @"rpc-persist-pyxis-policy-v-tnc");
-            }
-        } @catch (__unused NSException *e) {}
+        @try { CLDPatchRequestObject(req); } @catch (__unused NSException *e) {}
     };
     ((void (*)(id, SEL, id))objc_msgSend)(nm, sAdd, filter);
     CLDLog(@"region: TTNet wire-level request filter установлен (%@)", NSStringFromClass([nm class]));
@@ -1243,19 +1314,86 @@ static void CLDInstallNetworkHooks(void) {
     SEL s0 = NSSelectorFromString(@"pickCommonParams");
     SEL s2 = NSSelectorFromString(@"pickCommonParams:commonParamLevel:");
 
-    // Swizzle base first, then Chromium ONLY if Chromium defines its own distinct Method (avoids double-wrap).
+    // Swizzle base first, then Chromium ONLY if Chromium defines its own distinct Method (each closure captures its own orig IMP).
     Class classes[2] = { base, chrom };
     for (int idx = 0; idx < 2; idx++) {
         Class cls = classes[idx];
         if (!cls) continue;
         BOOL isSub = (cls == chrom && base != Nil);
-        if (class_getInstanceMethod(cls, s1) && (!isSub || class_getInstanceMethod(cls, s1) != class_getInstanceMethod(base, s1)))
-            CLDSwizzleKeyed(cls, s1, (IMP)cld_pick1);
-        if (class_getInstanceMethod(cls, s0) && (!isSub || class_getInstanceMethod(cls, s0) != class_getInstanceMethod(base, s0)))
-            CLDSwizzleKeyed(cls, s0, (IMP)cld_pick0);
-        if (class_getInstanceMethod(cls, s2) && (!isSub || class_getInstanceMethod(cls, s2) != class_getInstanceMethod(base, s2)))
-            CLDSwizzleKeyed(cls, s2, (IMP)cld_pickLvl);
+        if (class_getInstanceMethod(cls, s1) && (!isSub || class_getInstanceMethod(cls, s1) != class_getInstanceMethod(base, s1))) {
+            CLDSwizzleBlock(cls, s1, ^id(IMP orig) {
+                return ^NSMutableDictionary *(id selfObj, id arg) {
+                    NSDictionary *p = orig ? ((NSDictionary *(*)(id, SEL, id))orig)(selfObj, s1, arg) : nil;
+                    BOOL spoof = CLDRegionActive() && CLDSpoofRequest(arg);
+                    CLDRegionNote(arg, spoof);
+                    return spoof ? CLDPatchedParams(p) : [p mutableCopy];
+                };
+            });
+        }
+        if (class_getInstanceMethod(cls, s0) && (!isSub || class_getInstanceMethod(cls, s0) != class_getInstanceMethod(base, s0))) {
+            CLDSwizzleBlock(cls, s0, ^id(IMP orig) {
+                return ^NSMutableDictionary *(id selfObj) {
+                    NSDictionary *p = orig ? ((NSDictionary *(*)(id, SEL))orig)(selfObj, s0) : nil;
+                    return CLDRegionActive() ? CLDPatchedParams(p) : [p mutableCopy];
+                };
+            });
+        }
+        if (class_getInstanceMethod(cls, s2) && (!isSub || class_getInstanceMethod(cls, s2) != class_getInstanceMethod(base, s2))) {
+            CLDSwizzleBlock(cls, s2, ^id(IMP orig) {
+                return ^NSMutableDictionary *(id selfObj, id arg, NSInteger level) {
+                    NSDictionary *p = orig ? ((NSDictionary *(*)(id, SEL, id, NSInteger))orig)(selfObj, s2, arg, level) : nil;
+                    BOOL spoof = CLDRegionActive() && CLDSpoofRequest(arg);
+                    CLDRegionNote(arg, spoof);
+                    return spoof ? CLDPatchedParams(p) : [p mutableCopy];
+                };
+            });
+        }
         CLDLog(@"region: installed network hooks on %@", NSStringFromClass(cls));
+    }
+    // Serializer-level hooks (per-class closures so [super URLRequestWithURL:...] never recurses!).
+    SEL sReq7 = NSSelectorFromString(@"URLRequestWithURL:headerField:params:method:constructingBodyBlock:commonParams:");
+    SEL sReq6 = NSSelectorFromString(@"URLRequestWithURL:params:method:constructingBodyBlock:commonParams:");
+    Class serBase = NSClassFromString(@"TTHTTPRequestSerializerBase");
+    Class serDef  = NSClassFromString(@"TTDefaultHTTPRequestSerializer");
+    Class serClasses[2] = { serBase, serDef };
+    for (int idx = 0; idx < 2; idx++) {
+        Class sc = serClasses[idx];
+        if (!sc) continue;
+        BOOL isSub = (sc == serDef && serBase != Nil);
+        if (class_getInstanceMethod(sc, sReq7) && (!isSub || class_getInstanceMethod(sc, sReq7) != class_getInstanceMethod(serBase, sReq7))) {
+            CLDSwizzleBlock(sc, sReq7, ^id(IMP orig) {
+                return ^id(id selfObj, NSString *url, NSDictionary *hdr, id params, NSString *method, id bodyBlk, NSDictionary *common) {
+                    BOOL spoof = CLDRegionActive() && CLDSpoofRequest(url);
+                    NSDictionary *pUse = (spoof && [params isKindOfClass:NSDictionary.class]) ? CLDPatchedParams(params) : params;
+                    NSDictionary *cUse = (spoof && [common isKindOfClass:NSDictionary.class]) ? CLDPatchedParams(common) : common;
+                    NSString *uUse = url;
+                    if (spoof && [url isKindOfClass:NSString.class]) {
+                        NSURL *rew = CLDRewriteRequestURL([NSURL URLWithString:url]);
+                        if (rew.absoluteString.length) uUse = rew.absoluteString;
+                    }
+                    id req = orig ? ((id (*)(id, SEL, id, id, id, id, id, id))orig)(selfObj, sReq7, uUse, hdr, pUse, method, bodyBlk, cUse) : nil;
+                    if (spoof && req) @try { CLDPatchRequestObject(req); } @catch (__unused NSException *e) {}
+                    return req;
+                };
+            });
+        }
+        if (class_getInstanceMethod(sc, sReq6) && (!isSub || class_getInstanceMethod(sc, sReq6) != class_getInstanceMethod(serBase, sReq6))) {
+            CLDSwizzleBlock(sc, sReq6, ^id(IMP orig) {
+                return ^id(id selfObj, NSString *url, id params, NSString *method, id bodyBlk, NSDictionary *common) {
+                    BOOL spoof = CLDRegionActive() && CLDSpoofRequest(url);
+                    NSDictionary *pUse = (spoof && [params isKindOfClass:NSDictionary.class]) ? CLDPatchedParams(params) : params;
+                    NSDictionary *cUse = (spoof && [common isKindOfClass:NSDictionary.class]) ? CLDPatchedParams(common) : common;
+                    NSString *uUse = url;
+                    if (spoof && [url isKindOfClass:NSString.class]) {
+                        NSURL *rew = CLDRewriteRequestURL([NSURL URLWithString:url]);
+                        if (rew.absoluteString.length) uUse = rew.absoluteString;
+                    }
+                    id req = orig ? ((id (*)(id, SEL, id, id, id, id, id))orig)(selfObj, sReq6, uUse, pUse, method, bodyBlk, cUse) : nil;
+                    if (spoof && req) @try { CLDPatchRequestObject(req); } @catch (__unused NSException *e) {}
+                    return req;
+                };
+            });
+        }
     }
     CLDInstallTTNetRequestFilter();
     for (NSNumber *delay in @[@0.4, @1.8, @4.0]) {

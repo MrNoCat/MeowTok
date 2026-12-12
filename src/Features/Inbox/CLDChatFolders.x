@@ -207,21 +207,27 @@ static UIViewController *CLDTopVC(void) {
     return top;
 }
 // Which folders a chat is in, each to be ticked or not; «Новая папка» under them.
-static void CLDFolderPick(NSString *key, NSString *name) {
-    if (!key) return;
+static void CLDFolderPick(NSArray<NSString *> *keys, NSString *name) {
+    NSString *primaryKey = keys.firstObject;
+    if (!primaryKey.length) return;
     NSArray<NSDictionary *> *all = CLDFolders();
     CLDPanel *panel = [CLDPanel withTitle:CLDL(@"Добавить в папку")];
     if (name.length) [panel subtitle:name];
     for (NSDictionary *f in all) {
         NSString *fid = f[@"id"], *fname = f[@"name"] ?: CLDL(@"Папка");
-        BOOL in = [CLDMembers(fid) containsObject:key];
+        BOOL in = CLDFolderHolds(fid, keys);
         [panel option:fname chosen:in stay:NO tap:^{
             CLDUpdateFolder(fid, ^NSDictionary *(NSDictionary *o) {
                 NSMutableDictionary *m = [o mutableCopy];
                 NSMutableArray *mem = [([o[@"members"] isKindOfClass:NSArray.class] ? o[@"members"] : @[]) mutableCopy];
-                NSMutableDictionary *nn = [([o[@"names"] isKindOfClass:NSDictionary.class] ? o[@"names"] : @{}) mutableCopy];
-                if (in) { [mem removeObject:key]; [nn removeObjectForKey:key]; }
-                else { [mem addObject:key]; nn[key] = name ?: @""; }
+                NSMutableDictionary *nn = [([o[@"names"] isKindOfClass:NSArray.class] ? @{} : ([o[@"names"] isKindOfClass:NSDictionary.class] ? o[@"names"] : @{})) mutableCopy];
+                if (in) {
+                    [mem removeObjectsInArray:keys];
+                    for (NSString *k in keys) [nn removeObjectForKey:k];
+                } else {
+                    if (![mem containsObject:primaryKey]) [mem addObject:primaryKey];
+                    nn[primaryKey] = name ?: @"";
+                }
                 m[@"members"] = mem; m[@"names"] = nn;
                 return m;
             });
@@ -229,15 +235,15 @@ static void CLDFolderPick(NSString *key, NSString *name) {
             CLDTell([NSString stringWithFormat:@"%@%@»", in ? CLDL(@"Убрано из папки «") : CLDL(@"Добавлено в папку «"), fname]);
         }];
     }
-    [panel item:@"folder.badge.plus" title:CLDL(@"Новая папка") detail:nil tap:^{ CLDNewFolderWith(nil, nil, key, name); }];
+    [panel item:@"folder.badge.plus" title:CLDL(@"Новая папка") detail:nil tap:^{ CLDNewFolderWith(nil, nil, primaryKey, name); }];
     [panel quiet:CLDL(@"Закрыть") tap:nil];
     [panel show];
 }
 
 // One more entry in TikTok's own long-press menu of a chat, made of the same kind as TikTok's entries: a UIAction, or
 // TikTok's own entry class with its words and its handler block set by key. Unknown kinds: nothing added (logged once).
-static id CLDFolderMenuEntry(id sample, NSString *key, NSString *name) {
-    void (^run)(void) = ^{ dispatch_async(dispatch_get_main_queue(), ^{ CLDFolderPick(key, name); }); };
+static id CLDFolderMenuEntry(id sample, NSArray<NSString *> *keys, NSString *name) {
+    void (^run)(void) = ^{ dispatch_async(dispatch_get_main_queue(), ^{ CLDFolderPick(keys, name); }); };
     if ([sample isKindOfClass:UIAction.class])
         return [UIAction actionWithTitle:CLDL(@"Добавить в папку") image:[UIImage systemImageNamed:@"folder.badge.plus"] identifier:nil
                                  handler:^(__unused UIAction *a) { run(); }];
@@ -622,26 +628,28 @@ static void CLDComposeAll(NSString *fid, UIView *from) {
 // makes the chat's menu of its own Swift entries (a kind of entry + a handler), which cannot be made for a new kind, and
 // shows them in a TUXMenu. A TUXMenu takes plain entries too (a title, a picture, a handler): the pressed chat is kept
 // here for a moment, and the next TUXMenu that opens gets «Добавить в папку» at its end.
-static NSString *gMenuKey, *gMenuName, *gMenuHandle;
+static NSArray<NSString *> *gMenuKeys;
+static NSString *gMenuName, *gMenuHandle;
 static CFTimeInterval gMenuAt;
 BOOL CLDChatIsLocked(NSString *handle);      // CLDPrivacy.x (2.1.45)
 void CLDToggleChatLock(NSString *handle);
 static const void *kTUXFolderKey = &kTUXFolderKey;
 static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
-    if (!gMenuKey || CACurrentMediaTime() - gMenuAt > 2.5 || objc_getAssociatedObject(menu, kTUXFolderKey)) return;
+    if (!gMenuKeys.count || CACurrentMediaTime() - gMenuAt > 2.5 || objc_getAssociatedObject(menu, kTUXFolderKey)) return;
     Class ac = NSClassFromString(@"_TtC8TUXSwift13TUXMenuAction");
     SEL add = NSSelectorFromString(@"addAction:"), setTitle = NSSelectorFromString(@"setTitle:");
     SEL setHandler = NSSelectorFromString(@"setHandler:"), setLeft = NSSelectorFromString(@"setLeftImage:");
     if (!ac || ![menu respondsToSelector:add] || ![ac instancesRespondToSelector:setTitle] || ![ac instancesRespondToSelector:setHandler]) return;
-    NSString *key = gMenuKey, *name = gMenuName, *handle = gMenuHandle;
-    gMenuKey = nil; gMenuHandle = nil;
+    NSArray<NSString *> *keys = gMenuKeys;
+    NSString *name = gMenuName, *handle = gMenuHandle;
+    gMenuKeys = nil; gMenuHandle = nil;
     id a = [ac new];
     ((void (*)(id, SEL, id))objc_msgSend)(a, setTitle, CLDL(@"Добавить в папку"));
     if ([a respondsToSelector:setLeft])
         ((void (*)(id, SEL, id))objc_msgSend)(a, setLeft, [[UIImage systemImageNamed:@"folder.badge.plus"] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]);
     // 2.1.45: the choice opens once TikTok's menu has gone (opened while it went, it could be lost with it)
     void (^tap)(id) = ^(__unused id x) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDFolderPick(key, name); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDFolderPick(keys, name); });
     };
     ((void (*)(id, SEL, id))objc_msgSend)(a, setHandler, [tap copy]);
     ((void (*)(id, SEL, id))objc_msgSend)(menu, add, a);
@@ -669,7 +677,8 @@ static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
 - (id)menuActionsFor:(id)chat {
     id orig = %orig;
     @try {
-        NSString *key = CLDChatKey(chat);
+        NSArray<NSString *> *keys = CLDChatKeys(chat);
+        NSString *key = keys.firstObject;
         if (![orig isKindOfClass:NSArray.class] || ![(NSArray *)orig count] || !key) return orig;
         id u = CLDSafeKV(chat, @"peerUser");
         NSString *name = [CLDSafeKV(u, @"nickname") description] ?: gChats[key][@"name"];
@@ -678,10 +687,10 @@ static void CLDAddFolderToTUX(UIViewController *menu, BOOL reload) {
             id h = CLDSafeKV(u, k);
             if ([h isKindOfClass:NSString.class] && [h length]) { handle = [(NSString *)h lowercaseString]; break; }
         }
-        gMenuKey = key; gMenuName = name; gMenuHandle = handle; gMenuAt = CACurrentMediaTime();
-        id mine = CLDFolderMenuEntry([(NSArray *)orig firstObject], key, name);
+        gMenuKeys = keys; gMenuName = name; gMenuHandle = handle; gMenuAt = CACurrentMediaTime();
+        id mine = CLDFolderMenuEntry([(NSArray *)orig firstObject], keys, name);
         if (mine) {   // 2.1.20: the fourth row, as in the reference (the end of a long menu was out of sight)
-            gMenuKey = nil;
+            gMenuKeys = nil;
             NSMutableArray *m = [(NSArray *)orig mutableCopy];
             [m insertObject:mine atIndex:MIN((NSUInteger)3, m.count)];
             return m;

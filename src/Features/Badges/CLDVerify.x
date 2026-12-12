@@ -372,6 +372,7 @@ typedef NS_ENUM(NSInteger, CLDStepState) { CLDStepWaiting, CLDStepRunning, CLDSt
     UIButton *_primary, *_manual, *_close;
     BOOL _running, _verified;
     int _tries;
+    CGFloat _progress;
 }
 static __weak CLDVerifyWindow *gShown;
 + (instancetype)shown { return gShown; }
@@ -464,10 +465,10 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     [self setProgress:-1];
 }
 - (void)setProgress:(CGFloat)p {
-    static CGFloat now = 0;
-    if (p >= 0) now = p;
+    if (p >= 0) _progress = p;
     CGFloat W = _card.bounds.size.width;
-    [UIView animateWithDuration:p >= 0 ? 0.4 : 0 animations:^{ self->_bar.frame = CGRectMake(0, 0, W * now, 3); }];
+    CGFloat prog = _progress;
+    [UIView animateWithDuration:p >= 0 ? 0.4 : 0 animations:^{ self->_bar.frame = CGRectMake(0, 0, W * prog, 3); }];
 }
 - (void)present {
     UIWindow *win = nil;

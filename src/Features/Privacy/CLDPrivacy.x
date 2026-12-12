@@ -587,7 +587,6 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
         if (![list isKindOfClass:NSArray.class] || ![list count] || !CLDLockIsSet()) return;
         NSString *h = CLDPeerHandleOfChatVC((UIViewController *)self);
         if (!h || ![list containsObject:h]) return;
-        if (objc_getAssociatedObject(self, @selector(viewDidAppear:))) return;   // already opened with the password
         if ([gChatsOpened containsObject:h]) return;                             // opened with it since TikTok was away
         __weak UIViewController *ws = (UIViewController *)self;
         UIView *cover = [[UIView alloc] initWithFrame:ws.view.bounds];
@@ -596,7 +595,6 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
         [ws.view addSubview:cover];
         BOOL shown = CLDShowLock(YES, ^{
             [cover removeFromSuperview];
-            objc_setAssociatedObject(ws, @selector(viewDidAppear:), @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!gChatsOpened) gChatsOpened = [NSMutableSet set];
             [gChatsOpened addObject:h];
         }, ^{   // cancelled: out of the chat
@@ -617,9 +615,12 @@ static void CLDLeaveLockedChats(void) {
         for (UIWindow *w in ((UIWindowScene *)sc).windows) {
             UIViewController *top = w.rootViewController;
             while (top.presentedViewController) top = top.presentedViewController;
+            if ([top isKindOfClass:UITabBarController.class]) {
+                top = ((UITabBarController *)top).selectedViewController ?: top;
+            }
             UINavigationController *nav = [top isKindOfClass:UINavigationController.class] ? (UINavigationController *)top : top.navigationController;
             UIViewController *vis = nav.visibleViewController;
-            if ([NSStringFromClass(vis.class) containsString:@"MessageListViewController"] && !objc_getAssociatedObject(vis, @selector(viewDidAppear:))) {
+            if ([NSStringFromClass(vis.class) containsString:@"MessageListViewController"]) {
                 id list = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
                 NSString *h = CLDPeerHandleOfChatVC(vis);
                 if (h && [gChatsOpened containsObject:h]) continue;

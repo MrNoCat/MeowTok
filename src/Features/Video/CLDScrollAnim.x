@@ -192,7 +192,7 @@ static void CLDFeedMoved(UIScrollView *sv, BOOL animated) {
 }
 - (void)setContentOffset:(CGPoint)o animated:(BOOL)animated {
     %orig;
-    @try { CLDFeedMoved((UIScrollView *)self, YES); } @catch (__unused NSException *e) {}
+    @try { CLDFeedMoved((UIScrollView *)self, animated); } @catch (__unused NSException *e) {}
 }
 %end
 // The classic feed lays its cells out again on its own: they are bent back right away.

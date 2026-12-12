@@ -24,9 +24,11 @@ void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img)) {
         [[url componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@"_"]];
     UIImage *disk = [UIImage imageWithContentsOfFile:file];
     if (disk) { [mem setObject:disk forKey:url]; cb(disk); return; }
+    NSURL *reqURL = [NSURL URLWithString:url];
+    if (!reqURL) return;
     if (waiting[url]) { [waiting[url] addObject:[cb copy]]; return; }
     waiting[url] = [NSMutableArray arrayWithObject:[cb copy]];
-    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[NSURLSession.sharedSession dataTaskWithURL:reqURL completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         UIImage *img = d.length && d.length < 512 * 1024 ? [UIImage imageWithData:d] : nil;
         if (img) {
             [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];

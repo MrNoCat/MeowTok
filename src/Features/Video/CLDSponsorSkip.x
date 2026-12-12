@@ -1516,8 +1516,9 @@ static void CLDSponsorPrepare(id aweme) {
         if (CLDMarkOnce(&gCloudCheckedIDs, aid)) {
             CLDFetchCloudSegments(aid);
         }
-        if (capURL.length && CLDMarkOnce(&gSubCheckedIDs, aid)) {
-            NSURLSessionDataTask *subTask = [NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:capURL] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
+        NSURL *capNSURL = capURL.length ? [NSURL URLWithString:capURL] : nil;
+        if (capNSURL && CLDMarkOnce(&gSubCheckedIDs, aid)) {
+            NSURLSessionDataTask *subTask = [NSURLSession.sharedSession dataTaskWithURL:capNSURL completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
                 if (!d.length) return;
                 NSString *rawText = nil;
                 NSArray<CLDCue *> *cues = CLDParseCaptions(d, &rawText);

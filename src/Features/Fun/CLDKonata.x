@@ -277,6 +277,7 @@ static BOOL CLDKonataPlayPitched(float vol, float rate) {
     AVAudioPlayerNode *pn = [AVAudioPlayerNode new];
     AVAudioUnitVarispeed *vs = [AVAudioUnitVarispeed new];
     vs.rate = rate;
+    BOOL counted = NO;
     @try {
         [eng attachNode:pn];
         [eng attachNode:vs];
@@ -293,6 +294,7 @@ static BOOL CLDKonataPlayPitched(float vol, float rate) {
         }
         pn.volume = vol;
         gKLive++;
+        counted = YES;
         [pn scheduleBuffer:buf atTime:nil options:0 completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
          completionHandler:^(__unused AVAudioPlayerNodeCompletionCallbackType t) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -305,7 +307,7 @@ static BOOL CLDKonataPlayPitched(float vol, float rate) {
     } @catch (NSException *e) {
         CLDLog(@"konata: audio engine %@", e.reason);
         @try { [pn stop]; [eng detachNode:pn]; [eng detachNode:vs]; } @catch (__unused NSException *e2) {}
-        gKLive = MAX(0, gKLive - 1);
+        if (counted) gKLive = MAX(0, gKLive - 1);
         return NO;
     }
     return YES;
@@ -1576,7 +1578,10 @@ static BOOL CLDKonataPresetActive(NSDictionary *p) {
     [CLDSheet showTextFieldFrom:self title:CLDL(@"Название пресета") placeholder:def text:nil onDone:^(NSString *text) {
         NSString *name = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!name.length) name = def;
-        if (name.length > 20) name = [name substringToIndex:20];
+        if (name.length > 20) {
+            NSRange r = [name rangeOfComposedCharacterSequenceAtIndex:20];
+            name = [name substringToIndex:r.location];
+        }
         NSString *pid = [NSString stringWithFormat:@"%lld", (long long)(NSDate.date.timeIntervalSince1970 * 1000)];
         NSString *rel = [@"presets" stringByAppendingPathComponent:pid];
         [NSFileManager.defaultManager createDirectoryAtURL:[CLDKonataDir() URLByAppendingPathComponent:rel] withIntermediateDirectories:YES attributes:nil error:nil];

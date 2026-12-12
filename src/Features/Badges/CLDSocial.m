@@ -12,7 +12,9 @@
 #import "CLDBadgeView.h"
 #import "CLDLoc.h"
 #import <Security/Security.h>
+#import <os/lock.h>
 
+static os_unfair_lock gSocialLock = OS_UNFAIR_LOCK_INIT;
 static NSDictionary *gMe, *gRec;
 
 static NSString *CLDSocialBase(void) {
@@ -96,8 +98,14 @@ static void CLDRecOverride(NSString *uid, NSDictionary *entry) {
     if (!uid.length) return;
     if (!gRecOverrides) gRecOverrides = [NSMutableDictionary dictionary];
     gRecOverrides[uid] = @[entry ?: (id)NSNull.null, @(NSDate.date.timeIntervalSince1970 + 180)];
-    gRec = CLDRecWithOverrides(gRec);
-    [CLDSettings.shared setObject:gRec forKey:@"social.recCache"];
+    os_unfair_lock_lock(&gSocialLock);
+    NSDictionary *cur = gRec;
+    os_unfair_lock_unlock(&gSocialLock);
+    NSDictionary *upd = [CLDRecWithOverrides(cur) copy];
+    os_unfair_lock_lock(&gSocialLock);
+    gRec = upd;
+    os_unfair_lock_unlock(&gSocialLock);
+    [CLDSettings.shared setObject:upd forKey:@"social.recCache"];
     [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
 }
 
@@ -108,16 +116,22 @@ void CLDSocialRefresh(void) {
         static NSDictionary *last;
         if (last && [last isEqualToDictionary:j]) return;
         last = j;
-        gMe = j;
-        [CLDSettings.shared setQuietObject:j forKey:@"social.meCache"];
-        [CLDRegistry.shared indexHandlesFrom:j];   // 0.98: handles of colour-only users (reposts show @handles)
+        NSDictionary *copy = [j copy];
+        os_unfair_lock_lock(&gSocialLock);
+        gMe = copy;
+        os_unfair_lock_unlock(&gSocialLock);
+        [CLDSettings.shared setQuietObject:copy forKey:@"social.meCache"];
+        [CLDRegistry.shared indexHandlesFrom:copy];   // 0.98: handles of colour-only users (reposts show @handles)
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     });
     CLDFetch(@"/rec.json", ^(NSDictionary *j) {
         static NSDictionary *last;
         if (last && [last isEqualToDictionary:j] && !gRecOverrides.count) return;
         last = j;
-        gRec = CLDRecWithOverrides(j);
+        NSDictionary *upd = [CLDRecWithOverrides(j) copy];
+        os_unfair_lock_lock(&gSocialLock);
+        gRec = upd;
+        os_unfair_lock_unlock(&gSocialLock);
         [CLDSettings.shared setQuietObject:j forKey:@"social.recCache"];
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     });
@@ -127,26 +141,39 @@ static void CLDSocialLoadCache(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         id m = [CLDSettings.shared objectForKey:@"social.meCache"], r = [CLDSettings.shared objectForKey:@"social.recCache"];
-        if (!gMe && [m isKindOfClass:NSDictionary.class]) gMe = m;
-        if (!gRec && [r isKindOfClass:NSDictionary.class]) gRec = r;
+        os_unfair_lock_lock(&gSocialLock);
+        if (!gMe && [m isKindOfClass:NSDictionary.class]) gMe = [(NSDictionary *)m copy];
+        if (!gRec && [r isKindOfClass:NSDictionary.class]) gRec = [(NSDictionary *)r copy];
+        os_unfair_lock_unlock(&gSocialLock);
     });
 }
 
 NSDictionary *CLDSocialMe(NSString *uid) {
     CLDSocialLoadCache();
-    id e = uid ? gMe[uid] : nil;
+    if (!uid) return nil;
+    os_unfair_lock_lock(&gSocialLock);
+    NSDictionary *me = gMe;
+    os_unfair_lock_unlock(&gSocialLock);
+    id e = me[uid];
     return [e isKindOfClass:NSDictionary.class] ? e : nil;
 }
 
 NSDictionary *CLDSocialRec(NSString *uid) {
     CLDSocialLoadCache();
-    id e = uid ? gRec[uid] : nil;
+    if (!uid) return nil;
+    os_unfair_lock_lock(&gSocialLock);
+    NSDictionary *rec = gRec;
+    os_unfair_lock_unlock(&gSocialLock);
+    id e = rec[uid];
     return [e isKindOfClass:NSDictionary.class] ? e : nil;
 }
 
 NSArray<NSString *> *CLDSocialRecUIDs(void) {
     CLDSocialLoadCache();
-    return gRec.allKeys ?: @[];
+    os_unfair_lock_lock(&gSocialLock);
+    NSDictionary *rec = gRec;
+    os_unfair_lock_unlock(&gSocialLock);
+    return rec.allKeys ?: @[];
 }
 
 BOOL CLDSocialKnows(NSString *uid) { return CLDSocialMe(uid) != nil || CLDSocialRec(uid) != nil; }
@@ -282,7 +309,10 @@ void CLDSocialRequestRebind(void (^done)(BOOL ok, NSString *msg)) {
 static void CLDApplyMeLocal(NSString *uid, NSDictionary *fields) {
     if (!uid.length || !fields.count) return;
     CLDSocialLoadCache();
-    NSMutableDictionary *all = [gMe mutableCopy] ?: [NSMutableDictionary dictionary];
+    os_unfair_lock_lock(&gSocialLock);
+    NSDictionary *curMe = gMe;
+    os_unfair_lock_unlock(&gSocialLock);
+    NSMutableDictionary *all = [curMe mutableCopy] ?: [NSMutableDictionary dictionary];
     NSMutableDictionary *mine = [all[uid] isKindOfClass:NSDictionary.class] ? [all[uid] mutableCopy] : [NSMutableDictionary dictionary];
     [fields enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
         if ([k isEqual:@"custom"]) {
@@ -300,8 +330,11 @@ static void CLDApplyMeLocal(NSString *uid, NSDictionary *fields) {
         if (v == NSNull.null) [mine removeObjectForKey:k]; else mine[k] = v;
     }];
     all[uid] = mine;
-    gMe = all;
-    [CLDSettings.shared setQuietObject:all forKey:@"social.meCache"];
+    NSDictionary *allCopy = [all copy];
+    os_unfair_lock_lock(&gSocialLock);
+    gMe = allCopy;
+    os_unfair_lock_unlock(&gSocialLock);
+    [CLDSettings.shared setQuietObject:allCopy forKey:@"social.meCache"];
     [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
 }
 

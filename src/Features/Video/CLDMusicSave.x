@@ -2452,7 +2452,6 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
         }
 
         [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
             NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
             NSString *respStr = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"";
             if (code == 401 || code == 403) {
@@ -2464,7 +2463,9 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
             NSString *errVal = CLDExtractErrorFromJSON(obj);
             BOOL ok = (!e && code >= 200 && code < 300 && !errVal.length &&
                        (!resVal.length || [resVal isEqualToString:@"CREATED"] || [resVal isEqualToString:@"UPLOADED"] || [respStr containsString:@"CREATED"]));
-            if (!ok) {
+            if (ok) {
+                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+            } else {
                 CLDLog(@"yandex ugc post failed (%ld): %@ %@", (long)code, e.localizedDescription, respStr);
             }
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -2625,6 +2626,7 @@ static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSStr
                         [hud failWithTitle:CLDL(@"Сессия Яндекса истекла")];
                         CLDYandexPresentLogin(^(BOOL relogOk) {
                             if (relogOk) CLDYandexUploadAudioToPlaylist(fileURL, kind, playlistTitle, [CLDDownloadHUD showInKeyWindow], NO);
+                            else [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                         });
                     } else {
                         [hud failWithTitle:postErr ?: CLDL(@"Ошибка загрузки в Яндекс Музыку")];
@@ -2637,8 +2639,16 @@ static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSStr
                                               symbols:@[@"square.and.arrow.down"]
                                           destructive:-1
                                                onPick:^(NSInteger idx) {
-                                if (idx == 0) [CLDMusicDocPicker.shared exportFile:fileURL from:CLDMusicTopVC() completion:nil];
+                                if (idx == 0) {
+                                    [CLDMusicDocPicker.shared exportFile:fileURL from:CLDMusicTopVC() completion:^(__unused BOOL saved) {
+                                        [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+                                    }];
+                                } else {
+                                    [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+                                }
                             }];
+                        } else {
+                            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                         }
                     }
                 });

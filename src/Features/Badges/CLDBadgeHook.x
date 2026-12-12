@@ -217,8 +217,8 @@ static UIColor *CLDGradientColor(CGSize size, uint32_t c1, uint32_t c2) {
         }
         CGColorSpaceRelease(sp);
     }];
-    UIColor *c = CLDMarkOurs([UIColor colorWithPatternImage:img]);
-    [cache setObject:c forKey:key];
+    UIColor *c = img ? CLDMarkOurs([UIColor colorWithPatternImage:img]) : nil;
+    if (c) [cache setObject:c forKey:key];
     return c;
 }
 
@@ -238,26 +238,27 @@ static int gLabelHookDepth;
 static void CLDSetTextColor(UIView *label, UIColor *c) {
     if (!c) return;
     gOurColor = YES;   // also keeps our label hooks out while the button builds its title
-    UIButton *btn = [label.superview isKindOfClass:UIButton.class] ? (UIButton *)label.superview : nil;
-    if (btn && btn.titleLabel == (id)label) [btn setTitleColor:c forState:UIControlStateNormal];
-    else {
-        // 0.94 (owner: «в комментариях у ников шрифт иногда ломается и тонкий»): TikTok's labels (TUXLabel) keep
-        // the nick as attributed text with its own bold face; setting textColor makes them rebuild the text in
-        // their default (regular) font. Only the colour attribute is changed now, every font stays TikTok's.
-        NSAttributedString *at = nil;
-        @try { at = [label respondsToSelector:@selector(attributedText)] ? [(id)label attributedText] : nil; } @catch (__unused NSException *e) {}
-        NSRange whole = NSMakeRange(0, 0);
-        id have = [at isKindOfClass:NSAttributedString.class] && at.length ? [at attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:&whole] : nil;
-        if (have && [have isEqual:c] && whole.length == at.length) { gOurColor = NO; return; }   // already ours: no redraw loop
-        if ([at isKindOfClass:NSAttributedString.class] && at.length && [label respondsToSelector:@selector(setAttributedText:)]) {
-            NSMutableAttributedString *m = [at mutableCopy];
-            [m addAttribute:NSForegroundColorAttributeName value:c range:NSMakeRange(0, m.length)];
-            @try { [(id)label setAttributedText:m]; } @catch (__unused NSException *e) {}
-            // (textColor is NOT set: on TUXLabel that is exactly what rebuilds the text in the default font; a later
-            // plain setText goes through our label hooks, which put the colour back.)
-        } else if ([label respondsToSelector:@selector(setTextColor:)]) [(id)label setTextColor:c];
+    @try {
+        UIButton *btn = [label.superview isKindOfClass:UIButton.class] ? (UIButton *)label.superview : nil;
+        if (btn && btn.titleLabel == (id)label) {
+            [btn setTitleColor:c forState:UIControlStateNormal];
+        } else {
+            NSAttributedString *at = nil;
+            @try { at = [label respondsToSelector:@selector(attributedText)] ? [(id)label attributedText] : nil; } @catch (__unused NSException *e) {}
+            NSRange whole = NSMakeRange(0, 0);
+            id have = [at isKindOfClass:NSAttributedString.class] && at.length ? [at attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:&whole] : nil;
+            if (have && [have isEqual:c] && whole.length == at.length) return;   // already ours: no redraw loop
+            if ([at isKindOfClass:NSAttributedString.class] && at.length && [label respondsToSelector:@selector(setAttributedText:)]) {
+                NSMutableAttributedString *m = [at mutableCopy];
+                [m addAttribute:NSForegroundColorAttributeName value:c range:NSMakeRange(0, m.length)];
+                @try { [(id)label setAttributedText:m]; } @catch (__unused NSException *e) {}
+            } else if ([label respondsToSelector:@selector(setTextColor:)]) {
+                [(id)label setTextColor:c];
+            }
+        }
+    } @finally {
+        gOurColor = NO;
     }
-    gOurColor = NO;
 }
 
 static NSString *CLDTextOf(UIView *v) {
@@ -1387,8 +1388,8 @@ static void CLDSweepNick(UILabel *l) {
     UILabel *l = (UILabel *)self;
     UIButton *btn = [l.superview isKindOfClass:UIButton.class] ? (UIButton *)l.superview : nil;
     gLabelHookDepth++;
-    BOOL title = btn && btn.titleLabel == l;   // the button applies our title colour itself
-    gLabelHookDepth--;
+    BOOL title = NO;
+    @try { title = btn && btn.titleLabel == l; } @finally { gLabelHookDepth--; }
     if (title) return;
     gLabelHookDepth++;
     @try {
@@ -1399,7 +1400,7 @@ static void CLDSweepNick(UILabel *l) {
         }
         CLDKeepNick(l, NO);
     } @catch (__unused NSException *e) {}
-    gLabelHookDepth--;
+    @finally { gLabelHookDepth--; }
 }
 - (void)didMoveToWindow {
     %orig;

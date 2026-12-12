@@ -287,13 +287,13 @@ NSString *CLDLabelAskedText(UILabel *l) {
 %hook UILabel
 - (void)setText:(NSString *)text {
     NSString *want = gLabels.count ? objc_getAssociatedObject(self, kWantKey) : nil;
-    if (want) objc_setAssociatedObject(self, kAskedKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (want && ![text isEqualToString:want]) objc_setAssociatedObject(self, kAskedKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     %orig(want ?: text);
 }
 - (void)setAttributedText:(NSAttributedString *)text {
     NSString *want = gLabels.count ? objc_getAssociatedObject(self, kWantKey) : nil;
-    if (want) objc_setAssociatedObject(self, kAskedKey, text.string, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (want && ![text.string isEqualToString:want]) {
+        objc_setAssociatedObject(self, kAskedKey, text.string, OBJC_ASSOCIATION_COPY_NONATOMIC);
         NSDictionary *attrs = text.length ? [text attributesAtIndex:0 effectiveRange:NULL] : @{};
         %orig([[NSAttributedString alloc] initWithString:want attributes:attrs]);
         return;

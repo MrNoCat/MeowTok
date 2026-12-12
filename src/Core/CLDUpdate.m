@@ -41,8 +41,7 @@ static void CLDAnnounce(void) {
     NSString *sig = ([b respondsToSelector:@selector(integerValue)] && [b integerValue] > 0)
         ? [NSString stringWithFormat:@"%@#%@", v, b] : v;
     if ([[CLDSettings.shared objectForKey:kNotifiedKey] isEqual:sig]) return;
-    id on = [CLDSettings.shared objectForKey:@"update.notify"];
-    if (on && ![on boolValue]) return;
+    if (![CLDSettings.shared boolForKey:@"update.notify"]) return;
     UIViewController *top = [CLDDownloader topViewController];
     if (!top) return;
     [CLDSettings.shared setQuietObject:sig forKey:kNotifiedKey];
@@ -67,7 +66,9 @@ static void CLDUpdateCheck(void) {
         if ([json isKindOfClass:NSArray.class]) {
             for (id item in (NSArray *)json) {
                 if (![item isKindOfClass:NSDictionary.class]) continue;
-                if ([item[@"draft"] boolValue] || [item[@"prerelease"] boolValue]) continue;
+                id dr = item[@"draft"], pr = item[@"prerelease"];
+                if (([dr respondsToSelector:@selector(boolValue)] && [dr boolValue]) ||
+                    ([pr respondsToSelector:@selector(boolValue)] && [pr boolValue])) continue;
                 first = item;
                 break;
             }

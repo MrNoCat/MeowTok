@@ -323,9 +323,10 @@ static NSUInteger CLDResyncTree(UIView *v, int depth) {
     UIColor *bg = v.backgroundColor;
     if (bg && CLDIsDynamicColor(bg)) {
         UIColor *r = [bg resolvedColorWithTraitCollection:v.traitCollection];
-        CGColorRef cur = v.layer.backgroundColor;
+        CGColorRef cur = v.layer.backgroundColor ? CGColorRetain(v.layer.backgroundColor) : NULL;
         v.layer.backgroundColor = r.CGColor;   // through the hook: mapped for this appearance
         if (!cur || !CGColorEqualToColor(cur, v.layer.backgroundColor)) fixed++;
+        if (cur) CGColorRelease(cur);
     }
     // A page-sized light background left from a light pass (iOS snapshots a backgrounded app in
     // both appearances; TikTok then set it as a static colour) inside a DARK view: deep accent
@@ -443,22 +444,6 @@ static void CLDAccentTintChanged(void) {
         if (off) CLDResyncBackgrounds(@"tint off", YES);   // TikTok's own colours back (the hooks pass them through now)
         else CLDResyncSoon(@"settings");
     });
-}
-
-BOOL CLDModDisabled(void);
-%ctor {
-    if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
-    gCGCache = [NSMutableDictionary dictionary];
-    CLDAccentTintRefresh();
-    CLDInstallColorFactories();
-    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *n) { CLDAccentTintChanged(); }];
-    // 0.84: the live accent (adaptive interface / mood) moved — TikTok's colours set from now on
-    // take its hue (cheap: caches only; no repaint of the whole UI twice a second).
-    [NSNotificationCenter.defaultCenter addObserverForName:@"CLDAdaptiveDidChangeNotification" object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *n) { CLDAccentTintRefresh(); }];
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *n) { CLDResyncSoon(@"back in the app"); }];
 }
 
 // A screen appears in the dark theme (owner 0.57, profile photo): stale light plates are fixed
@@ -1090,4 +1075,21 @@ static NSAttributedString *CLDTextToneAttributed(NSAttributedString *s) {
     %orig(CLDTextToneAny(color), state);
 }
 %end
+
+BOOL CLDModDisabled(void);
+%ctor {
+    if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
+    gCGCache = [NSMutableDictionary dictionary];
+    CLDAccentTintRefresh();
+    CLDInstallColorFactories();
+    %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) { CLDAccentTintChanged(); }];
+    // 0.84: the live accent (adaptive interface / mood) moved — TikTok's colours set from now on
+    // take its hue (cheap: caches only; no repaint of the whole UI twice a second).
+    [NSNotificationCenter.defaultCenter addObserverForName:@"CLDAdaptiveDidChangeNotification" object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) { CLDAccentTintRefresh(); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) { CLDResyncSoon(@"back in the app"); }];
+}
 

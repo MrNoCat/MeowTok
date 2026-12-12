@@ -18,7 +18,7 @@ static BOOL gPro = NO;
 static CFStringRef const kKey = CFSTR("CADisableMinimumFrameDurationOnPhone");
 
 BOOL CLDDeviceHas120Hz(void) {
-    if (UIScreen.mainScreen.maximumFramesPerSecond >= 100) return YES;
+    if (UIApplication.sharedApplication && UIScreen.mainScreen.maximumFramesPerSecond >= 100) return YES;
     struct utsname u;
     uname(&u);
     NSString *m = [NSString stringWithUTF8String:u.machine];
@@ -55,5 +55,8 @@ BOOL CLDModDisabled(void);
         if ([info isKindOfClass:NSMutableDictionary.class]) [(NSMutableDictionary *)info setObject:@YES forKey:(__bridge NSString *)kKey];
     } @catch (__unused NSException *e) {}
     %init;
-    CLDLog(@"ProMotion: 120 Hz asked for (screen max %ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond);
+    if (UIApplication.sharedApplication)
+        CLDLog(@"ProMotion: 120 Hz asked for (screen max %ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond);
+    else
+        CLDLog(@"ProMotion: 120 Hz asked for");
 }

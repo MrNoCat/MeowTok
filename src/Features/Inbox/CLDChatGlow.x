@@ -4,6 +4,8 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+extern void CLDAvatarClearMask(UIView *v);
+
 // The green «online» dot cut off by the avatar's round clip (owner 0.42, photo 18: rows with a
 // story ring). The dot — a small green round view, or one named *Online* / *Active* — is
 // freed from any clipping container it sticks out of; that container's pictures keep their
@@ -29,7 +31,7 @@ static void CLDFreeDot(UIView *dot, UIView *stop) {
         CGRect r = [dot convertRect:dot.bounds toView:up];
         // Our avatar-shape mask on a wrapper (the picture inside keeps its own) — off.
         if ([up.layer.mask.name isEqualToString:@"cld.mask"] && !CGRectContainsRect(CGRectInset(up.bounds, 2, 2), r) &&
-            ![up isKindOfClass:UIImageView.class]) up.layer.mask = nil;
+            ![up isKindOfClass:UIImageView.class]) CLDAvatarClearMask(up);
         BOOL clips = up.layer.masksToBounds || up.clipsToBounds;
         if (!clips || CGRectContainsRect(up.bounds, r)) continue;
         CGFloat radius = up.layer.cornerRadius;

@@ -23,6 +23,8 @@ static NSString *CLDRecState(NSDictionary *rec) {
     return CLDSocialRecIsBad(rec) ? @"bad" : @"good";
 }
 
+static CFTimeInterval gLaunchTime = 0;
+
 static void CLDTellUser(NSString *title, NSString *body, NSString *symbol, UIColor *tint) {
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
         [CLDInfoCard showWithIcon:[UIImage systemImageNamed:symbol] tint:tint title:title body:body details:nil];
@@ -31,7 +33,7 @@ static void CLDTellUser(NSString *title, NSString *body, NSString *symbol, UICol
     UNMutableNotificationContent *c = [UNMutableNotificationContent new];
     c.title = title;
     c.body = body ?: @"";
-    UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:[NSString stringWithFormat:@"meowtok.grant.%.0f", NSDate.date.timeIntervalSince1970]
+    UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:[@"meowtok.grant." stringByAppendingString:NSUUID.UUID.UUIDString]
                                                                     content:c trigger:nil];
     [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:r withCompletionHandler:nil];
 }
@@ -47,7 +49,7 @@ static void CLDGrantCheck(void) {
     NSDictionary *seen = [CLDSettings.shared objectForKey:key];
     if (![seen isKindOfClass:NSDictionary.class]) {
         // the first look at this account: remember only (the lists may still be loading: wait for some data)
-        if (!now.count && !rec && CACurrentMediaTime() < 40) return;
+        if (!now.count && !rec && (CACurrentMediaTime() - gLaunchTime) < 40.0) return;
         [CLDSettings.shared setQuietObject:@{ @"badges": now, @"rec": recNow } forKey:key];
         return;
     }
@@ -87,6 +89,7 @@ static void CLDGrantCheck(void) {
 @end
 
 __attribute__((constructor)) static void CLDGrantNoticeInit(void) {
+    gLaunchTime = CACurrentMediaTime();
     dispatch_async(dispatch_get_main_queue(), ^{
         if (CLDModDisabled()) return;
         NSTimer *t = [NSTimer timerWithTimeInterval:30 target:CLDGrantClock.class selector:@selector(tick:) userInfo:nil repeats:YES];

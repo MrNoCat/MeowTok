@@ -17,6 +17,7 @@
 // the first call succeeds and nothing is stripped — a pure no-op there.
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#import <stdatomic.h>
 #import "CLDRebind.h"
 #import "CLDLogger.h"
 
@@ -33,7 +34,7 @@ static BOOL gLog = YES;
 // причину»): a TRACE of TikTok's keychain traffic, so one log from a failed login says whether the
 // keychain is still the cause. The first 80 calls: function, item class, service, access group asked,
 // status (and the status after the group fallback). No account names, no data — only labels.
-static int gTraceN = 0;
+static _Atomic int gTraceN = 0;
 static NSString *CLDKCStr(CFDictionaryRef q, CFStringRef key) {
     if (!q) return @"-";
     CFTypeRef v = CFDictionaryGetValue(q, key);
@@ -43,17 +44,17 @@ static NSString *CLDKCStr(CFDictionaryRef q, CFStringRef key) {
 }
 // 2.0 (owner: «после переключения на один акк, а потом на второй — ошибка „слишком много попыток“»): the trace was
 // spent at launch; an account switch arms it again, so the log shows exactly what the switch asks of the keychain.
-void CLDKeychainTraceRearm(void) { gTraceN = 0; CLDLog(@"kc: account switch — keychain trace on again"); }
+void CLDKeychainTraceRearm(void) { atomic_store_explicit(&gTraceN, 0, memory_order_relaxed); CLDLog(@"kc: account switch — keychain trace on again"); }
 static void CLDKCTrace(const char *fn, CFDictionaryRef q, OSStatus first, OSStatus final) {
-    if (gTraceN >= 80) return;
-    gTraceN++;
+    if (atomic_load_explicit(&gTraceN, memory_order_relaxed) >= 80) return;
+    if (atomic_fetch_add_explicit(&gTraceN, 1, memory_order_relaxed) >= 80) return;
     CLDLog(@"kc %s class=%@ svc=%@ group=%@ → %d%@", fn, CLDKCStr(q, kSecClass), CLDKCStr(q, kSecAttrService),
            CLDKCStr(q, kSecAttrAccessGroup), (int)first, final != first ? [NSString stringWithFormat:@" → %d", (int)final] : @"");
 }
 static void CLDKCNote(const char *fn, OSStatus first, OSStatus second) {
-    static int n = 0;
-    if (!gLog || n >= 20) return;
-    n++;
+    static _Atomic int n = 0;
+    if (!gLog || atomic_load_explicit(&n, memory_order_relaxed) >= 20) return;
+    if (atomic_fetch_add_explicit(&n, 1, memory_order_relaxed) >= 20) return;
     CLDLog(@"keychain: %s %d → stripped group → %d", fn, (int)first, (int)second);
 }
 
@@ -76,10 +77,11 @@ static BOOL CLDGroupFail(OSStatus s) {
 // the access group is stripped PROACTIVELY on the first call, so TikTok's session always lands in the
 // app's own default group and reads back the same way. On TrollStore (original identity) this stays
 // off and the original group is used untouched.
-static BOOL gStripAlways = NO;
+static _Atomic BOOL gStripAlways = NO;
 
 static OSStatus CLDCopy(CFDictionaryRef query, CFTypeRef *result) {
-    CFDictionaryRef pre = gStripAlways ? CLDStripGroup(query) : NULL;
+    BOOL strip = atomic_load_explicit(&gStripAlways, memory_order_acquire);
+    CFDictionaryRef pre = strip ? CLDStripGroup(query) : NULL;
     OSStatus s = gCopy(pre ? pre : query, result);
     if (pre) CFRelease(pre);
     if (!CLDGroupFail(s) || pre) { CLDKCTrace("Copy", query, s, s); return s; }
@@ -88,13 +90,14 @@ static OSStatus CLDCopy(CFDictionaryRef query, CFTypeRef *result) {
     OSStatus s2 = gCopy(q, result);
     CLDKCNote("CopyMatching", s, s2);
     CFRelease(q);
-    OSStatus out = s2 == errSecSuccess ? s2 : s;
+    OSStatus out = (s2 == errSecSuccess || s2 == errSecItemNotFound) ? s2 : s;
     CLDKCTrace("Copy", query, s, s2);
     return out;
 }
 
 static OSStatus CLDAdd(CFDictionaryRef attrs, CFTypeRef *result) {
-    CFDictionaryRef pre = gStripAlways ? CLDStripGroup(attrs) : NULL;
+    BOOL strip = atomic_load_explicit(&gStripAlways, memory_order_acquire);
+    CFDictionaryRef pre = strip ? CLDStripGroup(attrs) : NULL;
     OSStatus s = gAdd(pre ? pre : attrs, result);
     if (pre) CFRelease(pre);
     if (!CLDGroupFail(s) || pre) { CLDKCTrace("Add", attrs, s, s); return s; }
@@ -108,8 +111,9 @@ static OSStatus CLDAdd(CFDictionaryRef attrs, CFTypeRef *result) {
 }
 
 static OSStatus CLDUpdate(CFDictionaryRef query, CFDictionaryRef attrs) {
-    CFDictionaryRef preQ = gStripAlways ? CLDStripGroup(query) : NULL;
-    CFDictionaryRef preA = gStripAlways ? CLDStripGroup(attrs) : NULL;
+    BOOL strip = atomic_load_explicit(&gStripAlways, memory_order_acquire);
+    CFDictionaryRef preQ = strip ? CLDStripGroup(query) : NULL;
+    CFDictionaryRef preA = strip ? CLDStripGroup(attrs) : NULL;
     OSStatus s = gUpdate(preQ ? preQ : query, preA ? preA : attrs);
     if (preQ) CFRelease(preQ);
     if (preA) CFRelease(preA);
@@ -122,11 +126,12 @@ static OSStatus CLDUpdate(CFDictionaryRef query, CFDictionaryRef attrs) {
     if (q) CFRelease(q);
     if (a) CFRelease(a);
     CLDKCTrace("Update", query, s, s2);
-    return s2 == errSecSuccess ? s2 : s;
+    return (s2 == errSecSuccess || s2 == errSecItemNotFound) ? s2 : s;
 }
 
 static OSStatus CLDDelete(CFDictionaryRef query) {
-    CFDictionaryRef pre = gStripAlways ? CLDStripGroup(query) : NULL;
+    BOOL strip = atomic_load_explicit(&gStripAlways, memory_order_acquire);
+    CFDictionaryRef pre = strip ? CLDStripGroup(query) : NULL;
     OSStatus s = gDelete(pre ? pre : query);
     if (pre) CFRelease(pre);
     if (!CLDGroupFail(s) || pre) { CLDKCTrace("Delete", query, s, s); return s; }
@@ -145,17 +150,7 @@ void CLDKeychainFixInit(void) {
     gAdd    = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))SecItemAdd;
     gUpdate = (OSStatus (*)(CFDictionaryRef, CFDictionaryRef))SecItemUpdate;
     gDelete = (OSStatus (*)(CFDictionaryRef))SecItemDelete;
-    const char *app = [NSBundle.mainBundle.bundlePath fileSystemRepresentation];
-    CLDRebinding rb[] = {
-        { "SecItemCopyMatching", (void *)CLDCopy,   NULL },
-        { "SecItemAdd",          (void *)CLDAdd,    NULL },
-        { "SecItemUpdate",       (void *)CLDUpdate, NULL },
-        { "SecItemDelete",       (void *)CLDDelete, NULL },
-    };
-    int n = CLDRebindSymbols(rb, sizeof rb / sizeof rb[0], app, "MeowTok.dylib");
-    CLDLog(@"keychain fix: rebound %d SecItem slots (fallback on -34018, strips access group)", n);
-    // The signature's real identity: the default keychain group is «<team id>.<signed bundle id>».
-    // A throw-away item (our own service name) is added without a group and read back.
+    // Probe real signing identity BEFORE rebinding SecItem* so gStripAlways is ready on the very first call.
     NSDictionary *probe = @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                              (__bridge id)kSecAttrService: @"meowtok.identity.probe",
                              (__bridge id)kSecAttrAccount: @"probe",
@@ -172,12 +167,19 @@ void CLDKeychainFixInit(void) {
     NSString *group = attrs ? ((__bridge NSDictionary *)attrs)[(__bridge id)kSecAttrAccessGroup] : nil;
     if (attrs) CFRelease(attrs);
     // Avoid misclassifying TrollStore as re-signed on locked background launches (errSecInteractionNotAllowed = -25308).
-    if (ps == errSecInteractionNotAllowed && !group.length) {
-        gStripAlways = NO;
-    } else {
-        gStripAlways = ![group hasPrefix:@"MJ797D8U6F."];
-    }
+    BOOL stripAlways = (ps == errSecInteractionNotAllowed && !group.length) ? NO : ![group hasPrefix:@"MJ797D8U6F."];
+    atomic_store_explicit(&gStripAlways, stripAlways, memory_order_release);
+
+    const char *app = [NSBundle.mainBundle.bundlePath fileSystemRepresentation];
+    CLDRebinding rb[] = {
+        { "SecItemCopyMatching", (void *)CLDCopy,   NULL },
+        { "SecItemAdd",          (void *)CLDAdd,    NULL },
+        { "SecItemUpdate",       (void *)CLDUpdate, NULL },
+        { "SecItemDelete",       (void *)CLDDelete, NULL },
+    };
+    int n = CLDRebindSymbols(rb, sizeof rb / sizeof rb[0], app, "MeowTok.dylib");
+    CLDLog(@"keychain fix: rebound %d SecItem slots (fallback on -34018, strips access group)", n);
     CLDLog(@"identity: bundle id %@, default keychain group %@ (probe %d)%@ — %@", CLDInstalledBundleID() ?: NSBundle.mainBundle.bundleIdentifier,
            group ?: @"?", (int)ps, [group hasPrefix:@"MJ797D8U6F."] ? @" — original TikTok team" : @" — re-signed (another team)",
-           gStripAlways ? @"stripping ByteDance keychain group on all calls" : @"keeping original keychain group");
+           stripAlways ? @"stripping ByteDance keychain group on all calls" : @"keeping original keychain group");
 }
