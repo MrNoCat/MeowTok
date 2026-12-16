@@ -229,6 +229,11 @@ static NSUInteger CLDStoredLen(void) { NSInteger n = [NSUserDefaults.standardUse
 @property (nonatomic, strong) UIButton *forgot, *cancel, *switchKind;
 @property (nonatomic, strong) UIStackView *dots, *pad;
 @property (nonatomic, strong) NSLayoutConstraint *kindUnderPad, *kindUnderField;
+@property (nonatomic, strong) NSLayoutConstraint *iconTopConstraint, *dotsTopConstraint, *padTopConstraint;
+@property (nonatomic, strong) NSArray<UIView *> *keyViews;
+@property (nonatomic, strong) NSArray<NSLayoutConstraint *> *keySizeConstraints;
+@property (nonatomic, strong) CAGradientLayer *glowLayer;
+@property (nonatomic) CGFloat lastLayoutHeight;
 @property (nonatomic, strong) NSMutableString *typed;
 @property (nonatomic) CLDLockMode mode;
 @property (nonatomic) BOOL digits;
@@ -247,9 +252,8 @@ static CLDLockWindow *gLock;
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
     b.layer.cornerRadius = 39;
-    [b.widthAnchor constraintEqualToConstant:78].active = YES;
-    [b.heightAnchor constraintEqualToConstant:78].active = YES;
     UILabel *d = [UILabel new];
+    d.tag = 9101;
     d.text = digit;
     d.font = [UIFont systemFontOfSize:34 weight:UIFontWeightRegular];
     d.textColor = UIColor.whiteColor;
@@ -288,8 +292,9 @@ static CLDLockWindow *gLock;
     glow.startPoint = CGPointMake(0.5, 0.0);
     glow.endPoint = CGPointMake(1.3, 0.75);
     glow.colors = @[ (id)[t.accentBright colorWithAlphaComponent:0.28].CGColor, (id)UIColor.clearColor.CGColor ];
-    glow.frame = UIScreen.mainScreen.bounds;
+    glow.frame = self.bounds.size.width > 0 ? self.bounds : UIScreen.mainScreen.bounds;
     [vc.view.layer addSublayer:glow];
+    self.glowLayer = glow;
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"lock.fill"
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightSemibold]]];
     icon.tintColor = UIColor.whiteColor;
@@ -323,6 +328,8 @@ static CLDLockWindow *gLock;
     self.pad.axis = UILayoutConstraintAxisVertical;
     self.pad.spacing = 16;
     self.pad.alignment = UIStackViewAlignmentCenter;
+    NSMutableArray<UIView *> *allKeys = [NSMutableArray arrayWithCapacity:12];
+    NSMutableArray<NSLayoutConstraint *> *keySizes = [NSMutableArray arrayWithCapacity:24];
     for (int r = 0; r < 4; r++) {
         UIStackView *row = [UIStackView new];
         row.spacing = 26;
@@ -338,12 +345,19 @@ static CLDLockWindow *gLock;
                 [del addTarget:self action:@selector(deleteTapped) forControlEvents:UIControlEventTouchUpInside];
                 k = del;
             } else k = [UIView new];
-            [k.widthAnchor constraintEqualToConstant:78].active = YES;
-            [k.heightAnchor constraintEqualToConstant:78].active = YES;
+            NSLayoutConstraint *wc = [k.widthAnchor constraintEqualToConstant:78];
+            NSLayoutConstraint *hc = [k.heightAnchor constraintEqualToConstant:78];
+            wc.active = YES;
+            hc.active = YES;
+            [allKeys addObject:k];
+            [keySizes addObject:wc];
+            [keySizes addObject:hc];
             [row addArrangedSubview:k];
         }
         [self.pad addArrangedSubview:row];
     }
+    self.keyViews = allKeys;
+    self.keySizeConstraints = keySizes;
     self.forgot = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.forgot setTitle:CLDL(@"Забыли пароль?") forState:UIControlStateNormal];
     [self.forgot setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
@@ -363,35 +377,81 @@ static CLDLockWindow *gLock;
         [vc.view addSubview:v];
     }
     UILayoutGuide *g = vc.view.safeAreaLayoutGuide;
+    self.iconTopConstraint = [icon.topAnchor constraintEqualToAnchor:g.topAnchor constant:36];
+    self.dotsTopConstraint = [self.dots.topAnchor constraintEqualToAnchor:self.hint.bottomAnchor constant:24];
+    self.padTopConstraint  = [self.pad.topAnchor constraintEqualToAnchor:self.dots.bottomAnchor constant:36];
     [NSLayoutConstraint activateConstraints:@[
         [icon.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
-        [icon.topAnchor constraintEqualToAnchor:g.topAnchor constant:40],
-        [self.title.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:14],
+        self.iconTopConstraint,
+        [self.title.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:12],
         [self.title.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],
         [self.title.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24],
         [self.hint.topAnchor constraintEqualToAnchor:self.title.bottomAnchor constant:6],
         [self.hint.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:32],
         [self.hint.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-32],
-        [self.dots.topAnchor constraintEqualToAnchor:self.hint.bottomAnchor constant:26],
+        self.dotsTopConstraint,
         [self.dots.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
         [self.dots.heightAnchor constraintEqualToConstant:16],
-        [self.field.topAnchor constraintEqualToAnchor:self.hint.bottomAnchor constant:22],
+        [self.field.topAnchor constraintEqualToAnchor:self.hint.bottomAnchor constant:20],
         [self.field.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:40],
         [self.field.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-40],
-        [self.field.heightAnchor constraintEqualToConstant:54],
+        [self.field.heightAnchor constraintEqualToConstant:50],
         [self.pad.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
-        [self.pad.topAnchor constraintEqualToAnchor:self.dots.bottomAnchor constant:44],
+        self.padTopConstraint,
         [self.switchKind.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
-        [self.forgot.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:36],
-        [self.forgot.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-14],
-        [self.cancel.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-36],
-        [self.cancel.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-14],
+        [self.forgot.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:28],
+        [self.forgot.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12],
+        [self.cancel.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-28],
+        [self.cancel.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12],
     ]];
-    self.kindUnderPad = [self.switchKind.topAnchor constraintEqualToAnchor:self.pad.bottomAnchor constant:18];
+    self.kindUnderPad = [self.switchKind.topAnchor constraintEqualToAnchor:self.pad.bottomAnchor constant:14];
     self.kindUnderField = [self.switchKind.topAnchor constraintEqualToAnchor:self.field.bottomAnchor constant:14];
     if (self.mode == CLDLockCreate) { self.digits = YES; self.length = 6; }
     else { self.digits = CLDStoredIsDigits(); self.length = CLDStoredLen(); }
     [self showMode:self.mode];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.bounds.size.width <= 0 || self.bounds.size.height <= 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.glowLayer.frame = self.bounds;
+    [CATransaction commit];
+
+    UIEdgeInsets sa = self.safeAreaInsets;
+    CGFloat availH = self.bounds.size.height - sa.top - sa.bottom;
+    if (availH <= 0 || fabs(availH - self.lastLayoutHeight) < 1.0) return;
+    self.lastLayoutHeight = availH;
+
+    // Adapt keypad & vertical rhythm smoothly across Pro Max (800+ pt), standard iPhones, SE (548..627 pt), & landscape!
+    CGFloat keySz = 76.0, rowGap = 15.0, colGap = 24.0, iconTop = 34.0, dotsTop = 22.0, padTop = 32.0, kindTop = 14.0;
+    if (availH < 480.0) {
+        keySz = MAX(42.0, floor((availH - 180.0) / 4.3));
+        rowGap = 6.0; colGap = 16.0; iconTop = 6.0; dotsTop = 8.0; padTop = 10.0; kindTop = 6.0;
+    } else if (availH < 660.0) {
+        keySz = MAX(56.0, MIN(68.0, floor((availH - 235.0) / 4.45)));
+        rowGap = 10.0; colGap = 20.0; iconTop = 14.0; dotsTop = 14.0; padTop = 18.0; kindTop = 10.0;
+    } else if (availH < 730.0) {
+        keySz = 72.0;
+        rowGap = 13.0; colGap = 22.0; iconTop = 24.0; dotsTop = 18.0; padTop = 24.0; kindTop = 12.0;
+    }
+    self.pad.spacing = rowGap;
+    for (UIView *rv in self.pad.arrangedSubviews) {
+        if ([rv isKindOfClass:UIStackView.class]) ((UIStackView *)rv).spacing = colGap;
+    }
+    for (NSLayoutConstraint *c in self.keySizeConstraints) c.constant = keySz;
+    CGFloat digitFontSz = MAX(20.0, round(keySz * 0.43));
+    for (UIView *kv in self.keyViews) {
+        if ([kv isKindOfClass:UIButton.class]) {
+            kv.layer.cornerRadius = keySz * 0.5;
+            UILabel *dl = (UILabel *)[kv viewWithTag:9101];
+            if ([dl isKindOfClass:UILabel.class]) dl.font = [UIFont systemFontOfSize:digitFontSz weight:UIFontWeightRegular];
+        }
+    }
+    self.iconTopConstraint.constant = iconTop;
+    self.dotsTopConstraint.constant = dotsTop;
+    self.padTopConstraint.constant = padTop;
+    self.kindUnderPad.constant = kindTop;
 }
 - (void)layoutDots {
     for (UIView *v in self.dots.arrangedSubviews) { [self.dots removeArrangedSubview:v]; [v removeFromSuperview]; }

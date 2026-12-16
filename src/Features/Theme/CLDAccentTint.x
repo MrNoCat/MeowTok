@@ -447,14 +447,23 @@ static void CLDAccentTintChanged(void) {
 }
 
 // A screen appears in the dark theme (owner 0.57, profile photo): stale light plates are fixed
-// right away, not only after the app comes back.
+// right away, scoped to the appearing VC's subtree so per-cell feed VCs never trigger 60-level full-window walks.
 %hook UIViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try {
         UIViewController *vc = (UIViewController *)self;
-        if (gTint && vc.isViewLoaded && vc.view.window && vc.view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark)
-            CLDResyncSoon(@"screen");
+        if (!gTint || !vc.isViewLoaded || !vc.view.window) return;
+        if (vc.view.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark) return;
+        if (CLDSystemSheetUp() || UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+        NSString *cls = NSStringFromClass(vc.class);
+        if ([cls containsString:@"FeedCell"] || [cls containsString:@"PlayInteraction"] || [cls containsString:@"VideoPlayer"]) return;
+        if (vc.parentViewController && ![vc.parentViewController isKindOfClass:UINavigationController.class] &&
+            ![vc.parentViewController isKindOfClass:UITabBarController.class]) {
+            CLDResyncTree(vc.view, 18);
+        } else {
+            CLDResyncTree(vc.view, 32);
+        }
     } @catch (__unused NSException *e) {}
 }
 %end

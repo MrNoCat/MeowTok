@@ -10,6 +10,7 @@
 #import "CLDNewYearTheme.h"
 #import "CLDSurfaceView.h"
 #import "CLDRowView.h"
+#import "CLDBentoUI.h"
 #import "CLDSheet.h"
 #import "CLDAdminViewController.h"
 #import "CLDTileGrid.h"
@@ -546,7 +547,7 @@ static CGFloat CLDScreenCornerRadius(void) {
     }
     for (UIView *v in self.stack.arrangedSubviews) {
         v.alpha = 0;
-        v.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 26), 0.94, 0.94);
+        v.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 18), 0.96, 0.96);
     }
     // Opening the menu (0.42, owner: «красивее»): the whole sheet grows out of the screen's
     // middle with rounded corners and settles with a spring (the hook presents without UIKit's slide).
@@ -588,9 +589,9 @@ static CGFloat CLDScreenCornerRadius(void) {
     _didAnimateEntrance = YES;
     _entranceAt = CACurrentMediaTime();
     [self.stack.arrangedSubviews enumerateObjectsUsingBlock:^(UIView *v, NSUInteger i, __unused BOOL *stop) {
-        [UIView animateWithDuration:0.5 delay:MIN(i * 0.04, 0.5)
-             usingSpringWithDamping:0.86 initialSpringVelocity:0.3
-                            options:UIViewAnimationOptionCurveEaseOut animations:^{
+        [UIView animateWithDuration:0.48 delay:MIN(i * 0.032, 0.36)
+             usingSpringWithDamping:0.78 initialSpringVelocity:0.45
+                            options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
             v.alpha = 1;
             v.transform = CGAffineTransformIdentity;
         } completion:nil];
@@ -1396,30 +1397,284 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     return section;
 }
 
+- (UIView *)bentoHeading:(NSString *)text {
+    CLDTheme *t = CLDTheme.shared;
+    UIView *wrap = [UIView new];
+    wrap.tag = kSectionTag;
+    wrap.accessibilityLabel = text;
+    UILabel *l = [UILabel new];
+    l.text = text;
+    l.font = [t displayFontOfSize:22 weight:UIFontWeightHeavy];
+    l.textColor = t.textPrimary;
+    if (t.design == CLDDesignNothing) {
+        l.attributedText = [[NSAttributedString alloc] initWithString:text.uppercaseString attributes:@{
+            NSKernAttributeName: @1.8,
+            NSFontAttributeName: [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightBold],
+            NSForegroundColorAttributeName: t.textPrimary }];
+    }
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    [wrap addSubview:l];
+    [NSLayoutConstraint activateConstraints:@[
+        [l.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:4],
+        [l.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:2],
+        [l.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor],
+    ]];
+    return wrap;
+}
+
+- (void)addBentoHomeDashboard {
+    __weak typeof(self) ws = self;
+    CLDSettings *s = CLDSettings.shared;
+    CLDStreak *st = CLDStreak.shared;
+
+    // 1. Top 3-pill quick links strip (Канал · Патчер · GitHub)
+    CLDBentoQuickLinksBar *links = [[CLDBentoQuickLinksBar alloc] initWithItems:@[
+        @{ @"title": CLDL(@"Канал"),  @"symbol": @"paperplane.fill", @"primary": @NO },
+        @{ @"title": CLDL(@"Патчер"), @"symbol": @"arrow.down.app.fill", @"primary": @NO },
+        @{ @"title": @"GitHub",       @"symbol": @"chevron.left.forwardslash.chevron.right", @"primary": @YES },
+    ] onTap:^(NSInteger idx) {
+        if (idx == 0) {
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/m3owmeres"] options:@{} completionHandler:nil];
+        } else if (idx == 1) {
+            [ws openPatcher];
+        } else {
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/MrNoCat/MeowTok"] options:@{} completionHandler:nil];
+        }
+    }];
+    [self.stack addArrangedSubview:links];
+    [self.stack setCustomSpacing:14 afterView:links];
+
+    // 2. 2×2 Expressive Quick-Toggle Bento Grid
+    BOOL ghostOn = [s storedBoolForKey:@"feature.ghost"];
+    CLDBentoToggleTile *ghostTile = [[CLDBentoToggleTile alloc] initWithTitle:CLDL(@"Призрак")
+                                                                     subtitle:(ghostOn ? CLDL(@"Не видно в онлайн") : CLDL(@"Выключен"))
+                                                              watermarkSymbol:@"eye.slash.fill"
+                                                                           on:ghostOn
+                                                                   konataWave:NO
+                                                              compactTrailing:NO];
+    __weak CLDBentoToggleTile *wGhost = ghostTile;
+    ghostTile.onToggle = ^(BOOL on) {
+        [CLDSettings.shared setBool:on forKey:@"feature.ghost"];
+        [wGhost updateSubtitle:(on ? CLDL(@"Не видно в онлайн") : CLDL(@"Выключен"))];
+    };
+    ghostTile.onTapCard = ^{ [ws openFunctionPage:[@"fn:" stringByAppendingString:CLDL(@"Призрак")]]; };
+
+    BOOL streakOn = !CLDStreakClosed() && [s storedBoolForKey:@"feature.streak"];
+    NSString *streakSub = CLDStreakClosed()
+        ? CLDL(@"На ремонте")
+        : (streakOn
+            ? [NSString stringWithFormat:CLDL(@"%lu из %lu · %@"), (unsigned long)st.consentCount, (unsigned long)st.liveUIDs.count, [self streakContentName]]
+            : CLDL(@"Выключен"));
+    CLDBentoToggleTile *streakTile = [[CLDBentoToggleTile alloc] initWithTitle:CLDL(@"Автоогонёк")
+                                                                      subtitle:streakSub
+                                                               watermarkSymbol:@"flame.fill"
+                                                                            on:streakOn
+                                                                    konataWave:NO
+                                                               compactTrailing:NO];
+    __weak CLDBentoToggleTile *wStreak = streakTile;
+    streakTile.onToggle = ^(BOOL on) {
+        if (CLDStreakClosed()) { [wStreak setOn:NO animated:YES]; return; }
+        [CLDSettings.shared setBool:on forKey:@"feature.streak"];
+        CLDStreak *cur = CLDStreak.shared;
+        [wStreak updateSubtitle:(on
+            ? [NSString stringWithFormat:CLDL(@"%lu из %lu · %@"), (unsigned long)cur.consentCount, (unsigned long)cur.liveUIDs.count, [ws streakContentName]]
+            : CLDL(@"Выключен"))];
+    };
+    streakTile.onTapCard = ^{ [ws openSection:CLDL(@"Огонёк") from:wStreak]; };
+    if (CLDStreakClosed()) [self boardUp:streakTile];
+
+    BOOL delOn = [s storedBoolForKey:@"feature.keepDeleted"];
+    CLDBentoToggleTile *delTile = [[CLDBentoToggleTile alloc] initWithTitle:CLDL(@"Удалённые")
+                                                                   subtitle:(delOn ? CLDL(@"Сохраняются в чате") : CLDL(@"Выключено"))
+                                                            watermarkSymbol:@"trash.slash.fill"
+                                                                         on:delOn
+                                                                 konataWave:NO
+                                                            compactTrailing:NO];
+    __weak CLDBentoToggleTile *wDel = delTile;
+    delTile.onToggle = ^(BOOL on) {
+        [CLDSettings.shared setBool:on forKey:@"feature.keepDeleted"];
+        [wDel updateSubtitle:(on ? CLDL(@"Сохраняются в чате") : CLDL(@"Выключено"))];
+    };
+    delTile.onTapCard = ^{ [ws openFunctionPage:[@"fn:" stringByAppendingString:CLDL(@"Удалённые сообщения")]]; };
+
+    BOOL konataOn = [s storedBoolForKey:@"feature.konata"];
+    CLDBentoToggleTile *konataTile = [[CLDBentoToggleTile alloc] initWithTitle:CLDL(@"Конаты")
+                                                                      subtitle:(konataOn ? CLDL(@"Бегают по экрану") : CLDL(@"Выключено"))
+                                                               watermarkSymbol:nil
+                                                                            on:konataOn
+                                                                    konataWave:YES
+                                                               compactTrailing:NO];
+    __weak CLDBentoToggleTile *wKonata = konataTile;
+    konataTile.onToggle = ^(BOOL on) {
+        [CLDSettings.shared setBool:on forKey:@"feature.konata"];
+        [wKonata updateSubtitle:(on ? CLDL(@"Бегают по экрану") : CLDL(@"Выключено"))];
+    };
+    konataTile.onTapCard = ^{ [ws openSection:CLDL(@"Приколы") from:wKonata]; };
+
+    UIStackView *qRow1 = [[UIStackView alloc] initWithArrangedSubviews:@[ghostTile, streakTile]];
+    qRow1.axis = UILayoutConstraintAxisHorizontal; qRow1.distribution = UIStackViewDistributionFillEqually; qRow1.spacing = 10;
+    UIStackView *qRow2 = [[UIStackView alloc] initWithArrangedSubviews:@[delTile, konataTile]];
+    qRow2.axis = UILayoutConstraintAxisHorizontal; qRow2.distribution = UIStackViewDistributionFillEqually; qRow2.spacing = 10;
+    UIStackView *qGrid = [[UIStackView alloc] initWithArrangedSubviews:@[qRow1, qRow2]];
+    qGrid.axis = UILayoutConstraintAxisVertical; qGrid.spacing = 10;
+    [self.stack addArrangedSubview:qGrid];
+    [self.stack setCustomSpacing:14 afterView:qGrid];
+
+    // 3. Expressive «Оформление» Studio Card (Aa font button, gear, gradient accent orbs, design-system pills)
+    CLDBentoAppearanceCard *appCard = [[CLDBentoAppearanceCard alloc]
+        initWithSelectedAccentIndex:CLDAccentRow(CLDSettings.shared.accent)
+                     selectedDesign:CLDTheme.shared.design
+                         onTapFonts:^{
+                             CLDSettingsViewController *pg = [CLDSettingsViewController new];
+                             pg.page = CLDL(@"Оформление");
+                             pg.subpage = CLDL(@"Шрифт");
+                             pg.uiSnapshot = ws.uiSnapshot;
+                             pg.contextAweme = ws.contextAweme;
+                             [ws.navigationController pushViewController:pg animated:YES];
+                         }
+                      onTapSettings:^{ [ws openSection:CLDL(@"Оформление") from:nil]; }
+                       onPickAccent:^(NSInteger row) { [ws chooseAccentRow:row]; }
+                       onPickDesign:^(NSInteger idx) { [ws applyDesign:idx]; }];
+    [self.stack addArrangedSubview:appCard];
+    [self.stack setCustomSpacing:22 afterView:appCard];
+
+    // 4. Asymmetric Bento «Разделы» Grid
+    UIView *secHead = [self bentoHeading:CLDL(@"Разделы")];
+    [self.stack addArrangedSubview:secHead];
+    [self.stack setCustomSpacing:12 afterView:secHead];
+
+    CLDBentoSectionCard *profileCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Профиль")
+                                                                         subtitle:CLDL(@"Вид, аватар, рамка")
+                                                                  watermarkSymbol:@"person.crop.circle"
+                                                                             tone:CLDBentoToneDeepAccent
+                                                                     scallopBadge:YES
+                                                                       konataWave:NO
+                                                                      alignBottom:YES];
+    profileCard.onTap = ^{ [ws openSection:CLDL(@"Профиль") from:nil]; };
+
+    CLDBentoSectionCard *feedCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Лента и видео")
+                                                                      subtitle:CLDL(@"Загрузки, обложки")
+                                                               watermarkSymbol:@"play.rectangle.fill"
+                                                                          tone:CLDBentoToneBrightAccent
+                                                                  scallopBadge:NO
+                                                                    konataWave:NO
+                                                                   alignBottom:YES];
+    feedCard.onTap = ^{ [ws openSection:CLDL(@"Лента и видео") from:nil]; };
+
+    CLDBentoSectionCard *chatsCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Чаты")
+                                                                       subtitle:CLDL(@"Входящие, комменты")
+                                                                watermarkSymbol:@"bubble.left.and.bubble.right.fill"
+                                                                           tone:CLDBentoToneSecondary
+                                                                   scallopBadge:NO
+                                                                     konataWave:NO
+                                                                    alignBottom:YES];
+    chatsCard.onTap = ^{ [ws openSection:CLDL(@"Чаты") from:nil]; };
+
+    UIStackView *rightCol = [[UIStackView alloc] initWithArrangedSubviews:@[feedCard, chatsCard]];
+    rightCol.axis = UILayoutConstraintAxisVertical;
+    rightCol.distribution = UIStackViewDistributionFillEqually;
+    rightCol.spacing = 10;
+
+    UIStackView *bentoTop = [[UIStackView alloc] initWithArrangedSubviews:@[profileCard, rightCol]];
+    bentoTop.axis = UILayoutConstraintAxisHorizontal;
+    bentoTop.distribution = UIStackViewDistributionFillEqually;
+    bentoTop.spacing = 10;
+    [bentoTop.heightAnchor constraintEqualToConstant:214].active = YES;
+
+    CLDBentoSectionCard *funCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Приколы")
+                                                                     subtitle:CLDL(@"Конаты, невесомость, скримеры, лаги")
+                                                              watermarkSymbol:nil
+                                                                         tone:CLDBentoTonePastelBanner
+                                                                 scallopBadge:NO
+                                                                   konataWave:YES
+                                                                  alignBottom:NO];
+    [funCard.heightAnchor constraintEqualToConstant:94].active = YES;
+    funCard.onTap = ^{ [ws openSection:CLDL(@"Приколы") from:nil]; };
+
+    CLDBentoSectionCard *privCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Приватность")
+                                                                      subtitle:CLDL(@"Пароль, защита")
+                                                               watermarkSymbol:@"lock.fill"
+                                                                          tone:CLDBentoToneDark
+                                                                  scallopBadge:NO
+                                                                    konataWave:NO
+                                                                   alignBottom:YES];
+    privCard.onTap = ^{ [ws openSection:CLDL(@"Приватность") from:nil]; };
+
+    CLDBentoSectionCard *badgesCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Мои бейджи")
+                                                                        subtitle:CLDL(@"Градиент ника, значки")
+                                                                 watermarkSymbol:@"checkmark.seal.fill"
+                                                                            tone:CLDBentoToneDark
+                                                                    scallopBadge:YES
+                                                                      konataWave:NO
+                                                                     alignBottom:YES];
+    badgesCard.onTap = ^{ [ws openSection:CLDL(@"Мои бейджи") from:nil]; };
+
+    UIStackView *bentoBot = [[UIStackView alloc] initWithArrangedSubviews:@[privCard, badgesCard]];
+    bentoBot.axis = UILayoutConstraintAxisHorizontal;
+    bentoBot.distribution = UIStackViewDistributionFillEqually;
+    bentoBot.spacing = 10;
+    [bentoBot.heightAnchor constraintEqualToConstant:106].active = YES;
+
+    UIStackView *secGroup = [[UIStackView alloc] initWithArrangedSubviews:@[bentoTop, funCard, bentoBot]];
+    secGroup.axis = UILayoutConstraintAxisVertical;
+    secGroup.spacing = 10;
+
+    // Include Admin Panel Bento card if user has Admin/Developer access
+    for (NSString *sec in _tiles) {
+        if ([sec hasPrefix:CLDL(@"Админ-панель")]) {
+            CLDBentoSectionCard *adminCard = [[CLDBentoSectionCard alloc] initWithTitle:sec
+                                                                               subtitle:CLDL(@"Бейджи, рамки и управление пользователями")
+                                                                        watermarkSymbol:@"shield.lefthalf.filled"
+                                                                                   tone:CLDBentoToneGold
+                                                                           scallopBadge:YES
+                                                                             konataWave:NO
+                                                                            alignBottom:NO];
+            [adminCard.heightAnchor constraintEqualToConstant:82].active = YES;
+            NSString *adminSec = [sec copy];
+            adminCard.onTap = ^{ [ws openSection:adminSec from:nil]; };
+            [secGroup addArrangedSubview:adminCard];
+            break;
+        }
+    }
+
+    [self.stack addArrangedSubview:secGroup];
+    [self.stack setCustomSpacing:22 afterView:secGroup];
+
+    // 5. Bento «Другое» Row (Экспорт и импорт + Диагностика)
+    UIView *otherHead = [self bentoHeading:CLDL(@"Другое")];
+    [self.stack addArrangedSubview:otherHead];
+    [self.stack setCustomSpacing:12 afterView:otherHead];
+
+    CLDBentoSectionCard *backupCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Экспорт и импорт")
+                                                                        subtitle:CLDL(@"Бэкап и обновления")
+                                                                 watermarkSymbol:@"square.and.arrow.up.circle.fill"
+                                                                            tone:CLDBentoToneDark
+                                                                    scallopBadge:NO
+                                                                      konataWave:NO
+                                                                     alignBottom:YES];
+    backupCard.onTap = ^{ [ws openSection:CLDL(@"Настройки мода") from:nil]; };
+
+    CLDBentoSectionCard *diagCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"Диагностика")
+                                                                      subtitle:CLDL(@"Логи и отчёты")
+                                                               watermarkSymbol:@"doc.text.fill"
+                                                                          tone:CLDBentoToneDark
+                                                                  scallopBadge:NO
+                                                                    konataWave:NO
+                                                                   alignBottom:YES];
+    diagCard.onTap = ^{ [ws showMore]; };
+
+    UIStackView *otherRow = [[UIStackView alloc] initWithArrangedSubviews:@[backupCard, diagCard]];
+    otherRow.axis = UILayoutConstraintAxisHorizontal;
+    otherRow.distribution = UIStackViewDistributionFillEqually;
+    otherRow.spacing = 10;
+    [otherRow.heightAnchor constraintEqualToConstant:102].active = YES;
+    [self.stack addArrangedSubview:otherRow];
+}
+
 // The section tiles (0.47: in the order people need them; 0.70: any order and size — CLDTileGrid).
 - (void)addTiles {
     if (!_tiles.count) return;
-    NSMutableDictionary<NSString *, NSString *> *byKey = [NSMutableDictionary dictionary];
-    NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    for (NSString *sec in _tiles) { NSString *k = [self tileKeyFor:sec]; byKey[k] = sec; [keys addObject:k]; }
-    NSArray *def = CLDTileDefaultOrder();
-    [keys sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSString *x, NSString *y) {
-        NSUInteger ix = [def indexOfObject:x], iy = [def indexOfObject:y];
-        return ix == iy ? NSOrderedSame : ix < iy ? NSOrderedAscending : NSOrderedDescending;
-    }];
-    NSMutableArray *ordered = [NSMutableArray array];
-    for (NSString *k in [CLDTileGrid orderedKeys:keys]) [ordered addObject:byKey[k]];
-    _tiles = ordered;   // pages are numbered in the tiles' order
-    // MeowTok Bento Grid home screen (2-column floating cards with long-press reorder/resize).
-    [self.stack addArrangedSubview:[self sectionLabel:CLDL(@"Разделы")]];
-    CLDTileGrid *grid = [[CLDTileGrid alloc] initWithKeys:keys];
-    __weak typeof(self) ws = self;
-    grid.makeTile = ^UIView *(NSString *k, NSInteger size) { return [ws tileFor:byKey[k] ?: k size:size]; };
-    grid.onEditing = ^(BOOL on) { [ws gridEditing:on]; };
-    _grid = grid;
-    [self.stack addArrangedSubview:grid];
-    if (grid.editing) [self gridEditing:YES];
-    [self addMenuLongPress];
+    [self addBentoHomeDashboard];
 }
 
 // Long press on any free place of the menu (not a row, not a field): the tiles start editing.
@@ -3333,8 +3588,28 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         // 2.1.19 (owner: «верни переключатель «цвет акцента на все фоны»»)
         [self toggleRow:@"square.on.square" title:CLDL(@"Цвет акцента на все фоны")
                subtitle:CLDL(@"фоны, плашки, кнопки и чипы TikTok в тонах акцента") key:@"feature.accentSurfaces"],
-        [self toggleRow:@"pawprint.fill" title:CLDL(@"Логотип за чёлкой / Dynamic Island")
-               subtitle:CLDL(@"скрыт за вырезом экрана, виден на скриншотах (все iPhone)") key:@"ui.notchLogo"],
+        [self fn:[self toggleRow:@"pawprint.fill" title:CLDL(@"Логотип у выреза / Dynamic Island")
+                        subtitle:([CLDSettings.shared integerForKey:@"ui.notchLogoMode"] == 1
+                                  ? CLDL(@"под вырезом: всегда виден на экране, автоскрытие над заголовками")
+                                  : CLDL(@"за вырезом: не перекрывает часы и UI, виден на скриншотах"))
+                             key:@"ui.notchLogo"]
+             key:@"ui.notchLogo" options:@[
+            [self groupRow:CLDL(@"Расположение")],
+            ({
+                CLDRowView *mr = [[CLDRowView alloc] initWithSymbol:@"rectangle.topthird.inset.filled"
+                                                              title:CLDL(@"Режим отображения")
+                                                           subtitle:CLDL(@"За вырезом — внутри Dynamic Island / Notch; Под вырезом — виден на экране с учётом Safe Area")
+                                                           trailing:CLDTrailingNone];
+                NSInteger curMode = MAX(0, MIN(1, [CLDSettings.shared integerForKey:@"ui.notchLogoMode"]));
+                CLDSegments *seg = [[CLDSegments alloc] initWithLabels:@[CLDL(@"За вырезом"), CLDL(@"Под вырезом")] chosen:curMode];
+                seg.onPick = ^(NSInteger i) {
+                    [CLDSettings.shared setInteger:i forKey:@"ui.notchLogoMode"];
+                    [ws setNeedsRebuild];
+                };
+                mr.below = seg;
+                mr;
+            }),
+        ]],
         [self groupRow:CLDL(@"Вид")],
         [self lazyPreview:liveSub(CLDL(@"Оформление"), CLDL(@"Вид")) make:^{ return [self phonePreviewRow]; }],
         [self toggleRow:@"dock.rectangle" title:CLDL(@"Новый таббар")
@@ -3371,10 +3646,96 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     ]];
 
     // Лента и видео
+    BOOL onFeedHome = [self.page isEqualToString:CLDL(@"Лента и видео")] && !self.subpage;
+    if (onFeedHome) {
+        CLDBentoFeedHeroCard *feedHero = [[CLDBentoFeedHeroCard alloc]
+            initWithAmbient:[s storedBoolForKey:@"video.ambient"]
+                    hideAds:[s storedBoolForKey:kFlagHideAds]
+               sponsorBlock:[s storedBoolForKey:@"sponsor.skip"]
+                  downloads:[s storedBoolForKey:kFlagDownloads]];
+        [self.stack addArrangedSubview:feedHero];
+        [self.stack setCustomSpacing:14 afterView:feedHero];
+
+        // Expressive inline «Анимация листания» segmented control + interactive 3D preview link + 2-column Bento quick toggles
+        UIView *animHeader = [UIView new];
+        animHeader.translatesAutoresizingMaskIntoConstraints = NO;
+        UIView *animLabel = [self groupLabel:CLDL(@"Анимация листания")];
+        animLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButton *previewBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        previewBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [previewBtn setTitle:CLDL(@"3D-превью ›") forState:UIControlStateNormal];
+        previewBtn.titleLabel.font = [CLDTheme.shared displayFontOfSize:12.5 weight:UIFontWeightBold];
+        [previewBtn setTitleColor:(CLDTheme.shared.design == CLDDesignNothing ? CLDTheme.shared.textPrimary : CLDTheme.shared.accentBright) forState:UIControlStateNormal];
+        [animHeader addSubview:animLabel];
+        [animHeader addSubview:previewBtn];
+        [NSLayoutConstraint activateConstraints:@[
+            [animLabel.leadingAnchor constraintEqualToAnchor:animHeader.leadingAnchor],
+            [animLabel.topAnchor constraintEqualToAnchor:animHeader.topAnchor],
+            [animLabel.bottomAnchor constraintEqualToAnchor:animHeader.bottomAnchor],
+            [previewBtn.trailingAnchor constraintEqualToAnchor:animHeader.trailingAnchor constant:-4],
+            [previewBtn.centerYAnchor constraintEqualToAnchor:animLabel.centerYAnchor],
+            [animLabel.trailingAnchor constraintLessThanOrEqualToAnchor:previewBtn.leadingAnchor constant:-8],
+        ]];
+        [self.stack addArrangedSubview:animHeader];
+        [self.stack setCustomSpacing:8 afterView:animHeader];
+
+        NSInteger curAnim = [s storedIntegerForKey:@"feed.scrollAnim"];
+        if (curAnim < 0 || curAnim > 2) curAnim = 0;
+        CLDSegments *animSeg = [[CLDSegments alloc] initWithLabels:@[CLDL(@"Обычная"), CLDL(@"Стопка"), CLDL(@"Куб")] chosen:curAnim];
+        animSeg.translatesAutoresizingMaskIntoConstraints = NO;
+        [animSeg.heightAnchor constraintEqualToConstant:44].active = YES;
+        animSeg.onPick = ^(NSInteger i) {
+            [CLDSettings.shared setInteger:i forKey:@"feed.scrollAnim"];
+        };
+        [previewBtn addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+            CLDShowScrollAnimPicker(ws, [CLDSettings.shared storedIntegerForKey:@"feed.scrollAnim"], ^(NSInteger i) {
+                [CLDSettings.shared setInteger:i forKey:@"feed.scrollAnim"];
+                [ws setNeedsRebuild];
+            });
+        }] forControlEvents:UIControlEventTouchUpInside];
+        [self.stack addArrangedSubview:animSeg];
+        [self.stack setCustomSpacing:12 afterView:animSeg];
+
+        __weak CLDBentoFeedHeroCard *wHero = feedHero;
+        BOOL hideAdsOn = [s storedBoolForKey:kFlagHideAds];
+        CLDBentoToggleTile *adsTile = [[CLDBentoToggleTile alloc] initWithTitle:CLDL(@"Без рекламы")
+                                                                       subtitle:(hideAdsOn ? CLDL(@"Скрыта в ленте") : CLDL(@"Выключено"))
+                                                                watermarkSymbol:@"nosign"
+                                                                             on:hideAdsOn
+                                                                     konataWave:NO
+                                                                compactTrailing:YES];
+        __weak CLDBentoToggleTile *wAds = adsTile;
+        adsTile.onToggle = ^(BOOL on) {
+            [CLDSettings.shared setBool:on forKey:kFlagHideAds];
+            [wAds updateSubtitle:(on ? CLDL(@"Скрыта в ленте") : CLDL(@"Выключено"))];
+            CLDSettings *cs = CLDSettings.shared;
+            [wHero updateAmbient:[cs storedBoolForKey:@"video.ambient"] hideAds:on sponsorBlock:[cs storedBoolForKey:@"sponsor.skip"] downloads:[cs storedBoolForKey:kFlagDownloads]];
+        };
+
+        BOOL antiHDROn = [s storedBoolForKey:@"video.antiHDR"];
+        CLDBentoToggleTile *hdrTile = [[CLDBentoToggleTile alloc] initWithTitle:CLDL(@"Анти-HDR")
+                                                                       subtitle:(antiHDROn ? CLDL(@"Без вспышки") : CLDL(@"Выключено"))
+                                                                watermarkSymbol:@"sun.max.fill"
+                                                                             on:antiHDROn
+                                                                     konataWave:NO
+                                                                compactTrailing:YES];
+        __weak CLDBentoToggleTile *wHdr = hdrTile;
+        hdrTile.onToggle = ^(BOOL on) {
+            [CLDSettings.shared setBool:on forKey:@"video.antiHDR"];
+            [wHdr updateSubtitle:(on ? CLDL(@"Без вспышки") : CLDL(@"Выключено"))];
+        };
+
+        UIStackView *feedSplit = [[UIStackView alloc] initWithArrangedSubviews:@[adsTile, hdrTile]];
+        feedSplit.axis = UILayoutConstraintAxisHorizontal;
+        feedSplit.distribution = UIStackViewDistributionFillEqually;
+        feedSplit.spacing = 10;
+        [self.stack addArrangedSubview:feedSplit];
+        [self.stack setCustomSpacing:18 afterView:feedSplit];
+    }
     BOOL onSponsor = liveFn(CLDL(@"SponsorBlock"));
     double sbMark = onSponsor ? CLDSponsorMarkStartTime() : -1;
     double sbCur  = onSponsor ? CLDSponsorCurrentTime() : 0;
-    [self addSection:CLDL(@"Лента и видео") rows:@[
+    NSMutableArray<CLDRowView *> *feedRows = [NSMutableArray arrayWithArray:@[
         [self groupRow:CLDL(@"Видео")],
         [self lazyPreview:liveSub(CLDL(@"Лента и видео"), CLDL(@"Видео")) make:^{ return [self phonePreviewRow]; }],
         // 2.1.19 (owner: «в настройках скачивания видео без водяного знака можно выбрать битрейт, фпс, разрешение»).
@@ -3387,8 +3748,13 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [self choiceRow:@"gauge.with.dots.needle.50percent" title:CLDL(@"Битрейт") key:@"download.bitrate" labels:@[CLDL(@"Макс."), CLDL(@"Средний"), CLDL(@"Экономный")]],
         ]],
         [self toggleRow:@"rays" title:CLDL(@"Ambient-режим") subtitle:CLDL(@"чёрные поля вокруг видео светятся его цветами, как в YouTube") key:@"video.ambient"],
-        // 2.1.6 (owner: «анти-HDR: HDR-видео показывается как обычное, без бешеной яркости»).
-        [self toggleRow:@"sun.max.trianglebadge.exclamationmark" title:CLDL(@"Анти-HDR") subtitle:CLDL(@"HDR-видео как обычные, без слепящей яркости") key:@"video.antiHDR"],
+    ]];
+    if (!onFeedHome) {
+        // On Feed Home these live in the top Bento quick-toggle grid; keep rows here for Home Search & Pinning!
+        [feedRows addObject:[self toggleRow:@"nosign" title:CLDL(@"Без рекламы") subtitle:CLDL(@"рекламные ролики не попадают в ленту") key:kFlagHideAds]];
+        [feedRows addObject:[self toggleRow:@"sun.max.trianglebadge.exclamationmark" title:CLDL(@"Анти-HDR") subtitle:CLDL(@"HDR-видео как обычные, без слепящей яркости") key:@"video.antiHDR"]];
+    }
+    [feedRows addObjectsFromArray:@[
         [self fn:[self toggleRow:@"forward.end.alt" title:CLDL(@"SponsorBlock") subtitle:CLDL(@"YouTube SponsorBlock для TikTok: облако, 8 категорий, речь") key:@"sponsor.skip"]
              key:@"sponsor.skip" options:@[
             [self groupRow:CLDL(@"Предпросмотр и режим")],
@@ -3523,15 +3889,18 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         // «Офлайн-видео» убран из меню (0.54): выбор теперь в самом экране TikTok «Видео офлайн»
         // (прокрути ниже вариантов TikTok — там карточка MeowTok).
         [self groupRow:CLDL(@"Лента")],
-        // 2.1.6 (owner: «анимация пролистывания: стопка, куб — как твик на iOS для рабочих столов»).
-        [self valueRow:@"square.stack.3d.down.right" title:CLDL(@"Анимация листания")
+    ]];
+    if (!onFeedHome) {
+        // Inline segmented control + 3D preview button already live at the top of Feed Home; keep row for Search & Pinning.
+        [feedRows addObject:[self valueRow:@"square.stack.3d.down.right" title:CLDL(@"Анимация листания")
                  value:[self nameIn:@[CLDL(@"обычная"), CLDL(@"стопка"), CLDL(@"куб")] at:[CLDSettings.shared storedIntegerForKey:@"feed.scrollAnim"]] tap:^{
-            // 2.1.10 (owner: «интерактивный выбор анимации листания»): a live mini feed instead of a list.
             CLDShowScrollAnimPicker(ws, [CLDSettings.shared storedIntegerForKey:@"feed.scrollAnim"], ^(NSInteger i) {
                 [CLDSettings.shared setInteger:i forKey:@"feed.scrollAnim"];
                 [ws setNeedsRebuild];
             });
-        }],
+        }]];
+    }
+    [feedRows addObjectsFromArray:@[
         [self toggleRow:@"dot.radiowaves.left.and.right" title:CLDL(@"Без LIVE") subtitle:CLDL(@"прямые эфиры не попадают в ленту") key:@"feature.hideLive"],
         [self toggleRow:@"sparkles" title:CLDL(@"Без ИИ-видео") subtitle:CLDL(@"созданные ИИ — по метке TikTok") key:@"feature.hideAI"],
         [self fn:[self toggleRow:@"number" title:CLDL(@"Фильтр хэштегов") subtitle:CLDL(@"видео с этими хэштегами не попадают в ленту") key:@"feature.hashtagFilter"]
@@ -3544,6 +3913,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                    tap:^{ [ws editHandles:@"feed.blockedAuthors" title:CLDL(@"Скрытые авторы через пробел")]; }],
         [self toggleRow:@"square.stack" title:CLDL(@"Без подборок") subtitle:CLDL(@"видео из подборок не попадают в ленту") key:@"feed.hideMixes"],
     ]];
+    [self addSection:CLDL(@"Лента и видео") rows:feedRows];
     id commentsBgVal = [CLDSettings.shared objectForKey:@"comments.bg"];
     BOOL hasCommentsBg = [commentsBgVal isKindOfClass:NSString.class] && [(NSString *)commentsBgVal length] > 0;
     CLDRowView *(^liveInboxToggle)(NSString *, NSString *, NSString *, NSString *) = ^(NSString *sym, NSString *ttl, NSString *sub, NSString *k) {
@@ -3720,7 +4090,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         }],
     ]];
 
-    // Огонёк (Streak 2, 1.3.32): live status card + 1-tap extend + clean grouped settings.
+    // Огонёк (Streak 2, Expressive Bento Dashboard)
     CLDStreak *streak = CLDStreak.shared;
     if (CLDStreakClosed()) {
         if (!CLDFold(self.search.text ?: @"").length && !self.page) {
@@ -3728,32 +4098,42 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             [_tiles addObject:CLDL(@"Огонёк")];
         }
     } else {
-        if ([self.page isEqualToString:CLDL(@"Огонёк")]) {
+        BOOL onStreakPage = [self.page isEqualToString:CLDL(@"Огонёк")];
+        if (onStreakPage) {
             [self.stack addArrangedSubview:[self buildStreakStatusCard]];
         }
-        NSMutableArray *sRows = [NSMutableArray arrayWithArray:@[
-            [self groupRow:CLDL(@"Основное")],
-            [self toggleRow:@"flame" title:CLDL(@"Автоогонёк") subtitle:CLDL(@"сразу, как огонёк ждёт твоё сообщение") key:@"feature.streak"],
-            [self valueRow:@"person.2.wave.2" title:CLDL(@"Кому продлевать")
-                     value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)streak.consentCount, (unsigned long)streak.liveUIDs.count]
-                       tap:^{ [ws showStreakPeople]; }],
-            [self valueRow:@"clock" title:CLDL(@"Время продления")
-                     value:streak.anyTime ? CLDL(@"любое время") : [NSString stringWithFormat:@"%02ld:%02ld", (long)streak.scheduledHour, (long)streak.scheduledMinute] tap:^{
-                [CLDTimeWheel showFrom:ws done:^{ [ws rebuild]; }];
-            }],
-            [self groupRow:CLDL(@"Сообщение")],
-            [self valueRow:@"face.smiling.inverse" title:CLDL(@"Что отправлять") value:[self streakContentName] tap:^{ [ws pickStreakContent]; }],
-        ]];
+        NSMutableArray *sRows = [NSMutableArray array];
+        if (!onStreakPage) {
+            [sRows addObjectsFromArray:@[
+                [self groupRow:CLDL(@"Основное")],
+                [self toggleRow:@"flame" title:CLDL(@"Автоогонёк") subtitle:CLDL(@"сразу, как огонёк ждёт твоё сообщение") key:@"feature.streak"],
+                [self valueRow:@"person.2.wave.2" title:CLDL(@"Кому продлевать")
+                         value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)streak.consentCount, (unsigned long)streak.liveUIDs.count]
+                           tap:^{ [ws showStreakPeople]; }],
+                [self valueRow:@"clock" title:CLDL(@"Время продления")
+                         value:streak.anyTime ? CLDL(@"любое время") : [NSString stringWithFormat:@"%02ld:%02ld", (long)streak.scheduledHour, (long)streak.scheduledMinute] tap:^{
+                    [CLDTimeWheel showFrom:ws done:^{ [ws rebuild]; }];
+                }],
+                [self groupRow:CLDL(@"Сообщение")],
+                [self valueRow:@"face.smiling.inverse" title:CLDL(@"Что отправлять") value:[self streakContentName] tap:^{ [ws pickStreakContent]; }],
+            ]];
+        }
         if (streak.contentType != CLDStreakContentTypeSticker) {
             id rawStreakTxt = [CLDSettings.shared objectForKey:@"streak.text"];
             NSString *streakTxt = ([rawStreakTxt isKindOfClass:NSString.class] && [(NSString *)rawStreakTxt length]) ? rawStreakTxt : @"🔥";
+            if (onStreakPage) [sRows addObject:[self groupRow:CLDL(@"Текст сообщения")]];
             [sRows addObject:[self valueRow:@"text.bubble" title:CLDL(@"Текст") value:streakTxt tap:^{
                 [ws pickStreakText];
             }]];
+        } else if (onStreakPage) {
+            [sRows addObject:[self groupRow:CLDL(@"Стикер")]];
+            [sRows addObject:[self valueRow:@"face.smiling.inverse" title:CLDL(@"Выбрать стикер") value:[self streakContentName] tap:^{
+                [ws pickStreakContent];
+            }]];
         }
         [sRows addObjectsFromArray:@[
-            [self groupRow:CLDL(@"Проверка и диагностика")],
-            [self linkRow:@"paperplane" title:CLDL(@"Тест отправки") subtitle:CLDL(@"всем, с кем огонёк — проверить, что продление работает")
+            [self groupRow:CLDL(@"Проверка")],
+            [self linkRow:@"paperplane.fill" title:CLDL(@"Тест отправки") subtitle:CLDL(@"Всем, с кем огонёк")
                       tap:^{ [CLDStreak.shared sendTestMessageFrom:ws]; }],
             [self valueRow:@"list.bullet.rectangle" title:CLDL(@"Журнал и логи")
                      value:[NSString stringWithFormat:@"%lu", (unsigned long)streak.journalLines.count]
@@ -3976,8 +4356,13 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     if (!self.page && !CLDFold(self.search.text ?: @"").length) {
         [self addTiles];
         UIView *pins = [self pinnedArea];
-        if (pins) [self.stack insertArrangedSubview:pins atIndex:0];
-        [self.stack insertArrangedSubview:[self meowHeroBanner] atIndex:0];
+        if (pins) {
+            [self.stack insertArrangedSubview:pins atIndex:0];
+            [self.stack setCustomSpacing:12 afterView:pins];
+        }
+        UIView *hero = [self meowHeroBanner];
+        [self.stack insertArrangedSubview:hero atIndex:0];
+        [self.stack setCustomSpacing:12 afterView:hero];
     }
     if (self.page && CLDTheme.shared.design != CLDDesignMaterial) [self.stack addArrangedSubview:[self doneButton]];   // M3: the round back button
     if (!CLDFold(self.search.text ?: @"").length) [self.stack addArrangedSubview:[self signatureFooter]];
@@ -3987,14 +4372,20 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 - (UIView *)meowHeroBanner {
     CLDTheme *t = CLDTheme.shared;
     BOOL ny = CLDNewYearEnabled();
+    BOOL nothing = (t.design == CLDDesignNothing);
+    BOOL glass = (t.design == CLDDesignGlass);
     UIView *card = [UIView new];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.layer.name = @"cld.heroBanner";
-    card.backgroundColor = [t.accentBright colorWithAlphaComponent:ny ? 0.18 : 0.14];
+    card.backgroundColor = nothing
+        ? t.surface
+        : (glass ? [UIColor colorWithWhite:1 alpha:0.09] : [t.accentBright colorWithAlphaComponent:ny ? 0.18 : 0.14]);
     card.layer.cornerRadius = 24;
     card.layer.cornerCurve = kCACornerCurveContinuous;
     card.layer.borderWidth = 1.2;
-    card.layer.borderColor = [t.accentBright colorWithAlphaComponent:ny ? 0.48 : 0.35].CGColor;
+    card.layer.borderColor = (nothing
+        ? t.hairline
+        : (glass ? [UIColor colorWithWhite:1 alpha:0.22] : [t.accentBright colorWithAlphaComponent:ny ? 0.48 : 0.35])).CGColor;
     card.isAccessibilityElement = YES;
     card.accessibilityLabel = [NSString stringWithFormat:@"MeowTok v%@, @m3owmeres", CLDVersionString()];
     card.accessibilityTraits = UIAccessibilityTraitButton;
@@ -4002,14 +4393,14 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     [card.heightAnchor constraintEqualToConstant:82].active = YES;
 
     UIImage *rawLogo = [UIImage imageNamed:@"cld_logo"];
-    UIImageView *logo = [[UIImageView alloc] initWithImage:(rawLogo ? CLDAccentLogo(rawLogo) : nil)];
+    UIImageView *logo = [[UIImageView alloc] initWithImage:(rawLogo ? (nothing ? rawLogo : CLDAccentLogo(rawLogo)) : nil)];
     logo.translatesAutoresizingMaskIntoConstraints = NO;
     logo.contentMode = UIViewContentModeScaleAspectFill;
     logo.clipsToBounds = YES;
     logo.layer.cornerRadius = 16;
     logo.layer.cornerCurve = kCACornerCurveContinuous;
     logo.layer.borderWidth = 1.5;
-    logo.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.65].CGColor;
+    logo.layer.borderColor = (nothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.65]).CGColor;
     [card addSubview:logo];
 
     if (ny) {
@@ -4031,7 +4422,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 
     UIImageView *paw = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(ny ? @"snowflake" : @"pawprint.fill")
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold]]];
-    paw.tintColor = t.accentBright;
+    paw.tintColor = nothing ? t.textPrimary : t.accentBright;
     paw.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *title = [UILabel new];
@@ -4062,8 +4453,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     pill.translatesAutoresizingMaskIntoConstraints = NO;
     pill.text = [NSString stringWithFormat:@"  v%@  ", CLDVersionString()];
     pill.font = [t displayFontOfSize:12 weight:UIFontWeightBold];
-    pill.textColor = t.accentPillFg;
-    pill.backgroundColor = t.accentBright;
+    pill.textColor = nothing ? t.bg : t.accentPillFg;
+    pill.backgroundColor = nothing ? t.textPrimary : t.accentBright;
     pill.layer.cornerRadius = 12;
     pill.clipsToBounds = YES;
     [card addSubview:pill];
@@ -5393,41 +5784,176 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
 - (UIView *)buildStreakStatusCard {
     CLDTheme *t = CLDTheme.shared;
     CLDStreak *st = CLDStreak.shared;
+    __weak typeof(self) ws = self;
     NSArray<CLDStreakContactEntry *> *entries = st.currentEntries ?: @[];
     NSUInteger needMe = 0, doneToday = 0;
+    NSInteger maxDays = 0;
     for (CLDStreakContactEntry *e in entries) {
+        if (e.days > maxDays) maxDays = e.days;
         if (e.status == CLDStreakDialogStatusNeedsMyMessage) needMe++;
         else if (e.status == CLDStreakDialogStatusActiveToday || e.status == CLDStreakDialogStatusConfirmedExtended || e.status == CLDStreakDialogStatusSentToday || e.status == CLDStreakDialogStatusAlreadyWroteToday) doneToday++;
     }
 
-    CLDSurfaceView *card = [[CLDSurfaceView alloc] initWithRadius:22];
-    card.elevated = YES;
-    card.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *cv = card.contentView;
+    UIStackView *root = [UIStackView new];
+    root.axis = UILayoutConstraintAxisVertical;
+    root.spacing = 14;
+    root.translatesAutoresizingMaskIntoConstraints = NO;
 
-    // Header: Flame icon + live state + next run
-    UIView *dot = [UIView new];
-    dot.translatesAutoresizingMaskIntoConstraints = NO;
-    dot.layer.name = @"cld.streakDot";
-    dot.backgroundColor = st.isEnabled ? [CLDTheme colorFromHex:0x34D399] : t.textMuted;
-    dot.layer.cornerRadius = 5;
+    // 1. Top live status badges bar (left: max streak pill; right: schedule mode pill)
+    BOOL nothing = (t.design == CLDDesignNothing);
+    UIColor *tone = nothing ? t.textPrimary : t.accentBright;
+    UIView *badgeRow = [UIView new];
+    badgeRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [badgeRow.heightAnchor constraintEqualToConstant:30].active = YES;
 
-    UILabel *hdr = [UILabel new];
-    hdr.translatesAutoresizingMaskIntoConstraints = NO;
-    hdr.text = st.isEnabled ? CLDL(@"Автоогонёк активен") : CLDL(@"Автоогонёк выключен");
-    hdr.font = [t displayFontOfSize:16 weight:UIFontWeightBold];
-    hdr.textColor = t.textPrimary;
+    UIView *leftPill = [UIView new];
+    leftPill.translatesAutoresizingMaskIntoConstraints = NO;
+    leftPill.backgroundColor = [tone colorWithAlphaComponent:(nothing ? 0.08 : 0.16)];
+    leftPill.layer.cornerRadius = 15;
+    leftPill.layer.cornerCurve = kCACornerCurveContinuous;
+    leftPill.layer.borderWidth = 1.0;
+    leftPill.layer.borderColor = (nothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.32]).CGColor;
 
-    UILabel *sched = [UILabel new];
-    sched.translatesAutoresizingMaskIntoConstraints = NO;
-    sched.text = st.anyTime
-        ? CLDL(@"Отправка сразу, как только огонёк ждёт твоего сообщения")
-        : [NSString stringWithFormat:CLDL(@"Ежедневно в %02ld:%02ld (с досылом при открытии)"), (long)st.scheduledHour, (long)st.scheduledMinute];
-    sched.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
-    sched.textColor = t.textMuted;
-    sched.numberOfLines = 2;
+    UIImageView *flameIc = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"flame.fill"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]]];
+    flameIc.tintColor = tone;
+    flameIc.translatesAutoresizingMaskIntoConstraints = NO;
 
-    // 3 compact live stat pills
+    UILabel *daysLbl = [UILabel new];
+    daysLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    daysLbl.text = maxDays > 0
+        ? [NSString stringWithFormat:CLDL(@"%ld дн. макс."), (long)maxDays]
+        : [NSString stringWithFormat:CLDL(@"%lu активных"), (unsigned long)st.liveUIDs.count];
+    daysLbl.font = [t displayFontOfSize:12.5 weight:UIFontWeightBold];
+    daysLbl.textColor = t.textPrimary;
+    [leftPill addSubview:flameIc]; [leftPill addSubview:daysLbl];
+    [NSLayoutConstraint activateConstraints:@[
+        [flameIc.leadingAnchor constraintEqualToAnchor:leftPill.leadingAnchor constant:10],
+        [flameIc.centerYAnchor constraintEqualToAnchor:leftPill.centerYAnchor],
+        [daysLbl.leadingAnchor constraintEqualToAnchor:flameIc.trailingAnchor constant:5],
+        [daysLbl.trailingAnchor constraintEqualToAnchor:leftPill.trailingAnchor constant:-12],
+        [daysLbl.centerYAnchor constraintEqualToAnchor:leftPill.centerYAnchor],
+    ]];
+
+    UILabel *rightPill = [UILabel new];
+    rightPill.translatesAutoresizingMaskIntoConstraints = NO;
+    NSString *modeWord = (st.contentType == CLDStreakContentTypeSticker) ? CLDL(@"стикер") : CLDL(@"текст");
+    NSString *timeWord = st.anyTime ? CLDL(@"любое") : [NSString stringWithFormat:@"%02ld:%02ld", (long)st.scheduledHour, (long)st.scheduledMinute];
+    rightPill.text = [NSString stringWithFormat:@"  %@ · %@  ", modeWord, timeWord];
+    rightPill.font = [t displayFontOfSize:12 weight:UIFontWeightBold];
+    rightPill.textColor = nothing ? t.bg : (t.accentPillFg ?: t.bg);
+    rightPill.backgroundColor = nothing ? t.textPrimary : (t.accentPillBg ?: t.accentBright);
+    rightPill.layer.cornerRadius = 14;
+    rightPill.layer.cornerCurve = kCACornerCurveContinuous;
+    rightPill.clipsToBounds = YES;
+
+    [badgeRow addSubview:leftPill]; [badgeRow addSubview:rightPill];
+    [NSLayoutConstraint activateConstraints:@[
+        [leftPill.leadingAnchor constraintEqualToAnchor:badgeRow.leadingAnchor],
+        [leftPill.topAnchor constraintEqualToAnchor:badgeRow.topAnchor],
+        [leftPill.bottomAnchor constraintEqualToAnchor:badgeRow.bottomAnchor],
+        [rightPill.trailingAnchor constraintEqualToAnchor:badgeRow.trailingAnchor],
+        [rightPill.centerYAnchor constraintEqualToAnchor:badgeRow.centerYAnchor],
+        [rightPill.heightAnchor constraintEqualToConstant:28],
+        [leftPill.trailingAnchor constraintLessThanOrEqualToAnchor:rightPill.leadingAnchor constant:-8],
+    ]];
+    [root addArrangedSubview:badgeRow];
+
+    // 2. Hero Master Toggle Card
+    CLDSurfaceView *masterCard = [[CLDSurfaceView alloc] initWithRadius:24];
+    masterCard.elevated = YES;
+    masterCard.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *mc = masterCard.contentView;
+
+    CLDSparkChip *chip = [[CLDSparkChip alloc] initWithSymbol:@"flame.fill" soft:NO];
+    chip.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *mTitle = [UILabel new];
+    mTitle.text = CLDL(@"Автоогонёк");
+    mTitle.font = [t displayFontOfSize:17 weight:UIFontWeightBold];
+    mTitle.textColor = t.textPrimary;
+    mTitle.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *mSub = [UILabel new];
+    mSub.text = CLDL(@"Продлевает за вас каждый день");
+    mSub.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
+    mSub.textColor = t.textMuted;
+    mSub.translatesAutoresizingMaskIntoConstraints = NO;
+
+    CLDSealToggle *sw = [CLDSealToggle new];
+    sw.on = st.isEnabled;
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    __weak CLDSealToggle *wsw = sw;
+    [sw addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+        [CLDSettings.shared setBool:wsw.isOn forKey:@"feature.streak"];
+    }] forControlEvents:UIControlEventValueChanged];
+
+    for (UIView *v in @[chip, mTitle, mSub, sw]) [mc addSubview:v];
+    [NSLayoutConstraint activateConstraints:@[
+        [mc.heightAnchor constraintEqualToConstant:72],
+        [chip.leadingAnchor constraintEqualToAnchor:mc.leadingAnchor constant:16],
+        [chip.centerYAnchor constraintEqualToAnchor:mc.centerYAnchor],
+        [chip.widthAnchor constraintEqualToConstant:42],
+        [chip.heightAnchor constraintEqualToConstant:42],
+
+        [sw.trailingAnchor constraintEqualToAnchor:mc.trailingAnchor constant:-16],
+        [sw.centerYAnchor constraintEqualToAnchor:mc.centerYAnchor],
+        [sw.widthAnchor constraintEqualToConstant:54],
+        [sw.heightAnchor constraintEqualToConstant:34],
+
+        [mTitle.leadingAnchor constraintEqualToAnchor:chip.trailingAnchor constant:12],
+        [mTitle.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-8],
+        [mTitle.bottomAnchor constraintEqualToAnchor:mc.centerYAnchor constant:-1],
+
+        [mSub.leadingAnchor constraintEqualToAnchor:mTitle.leadingAnchor],
+        [mSub.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-8],
+        [mSub.topAnchor constraintEqualToAnchor:mc.centerYAnchor constant:2],
+    ]];
+    [root addArrangedSubview:masterCard];
+
+    // 3. «Как продлевать?» Split 2-column Bento action cards (Кому? | Время)
+    UIView *howLbl = [self groupLabel:CLDL(@"Как продлевать?")];
+    [root addArrangedSubview:howLbl];
+    [root setCustomSpacing:8 afterView:howLbl];
+
+    CLDBentoActionCard *whoCard = [[CLDBentoActionCard alloc]
+        initWithSymbol:@"person.2.fill"
+                 title:CLDL(@"Кому?")
+                 value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)st.consentCount, (unsigned long)st.liveUIDs.count]];
+    whoCard.onTap = ^{ [ws showStreakPeople]; };
+
+    CLDBentoActionCard *timeCard = [[CLDBentoActionCard alloc]
+        initWithSymbol:@"clock.fill"
+                 title:CLDL(@"Время")
+                 value:(st.anyTime ? CLDL(@"Любое") : [NSString stringWithFormat:@"%02ld:%02ld", (long)st.scheduledHour, (long)st.scheduledMinute])];
+    timeCard.onTap = ^{ [CLDTimeWheel showFrom:ws done:^{ [ws rebuild]; }]; };
+
+    UIStackView *splitRow = [[UIStackView alloc] initWithArrangedSubviews:@[whoCard, timeCard]];
+    splitRow.axis = UILayoutConstraintAxisHorizontal;
+    splitRow.distribution = UIStackViewDistributionFillEqually;
+    splitRow.spacing = 10;
+    [root addArrangedSubview:splitRow];
+
+    // 4. «Что отправлять?» Inline sliding segmented pill (Стикер | Текст)
+    UIView *whatLbl = [self groupLabel:CLDL(@"Что отправлять?")];
+    [root addArrangedSubview:whatLbl];
+    [root setCustomSpacing:8 afterView:whatLbl];
+
+    NSInteger curType = (st.contentType == CLDStreakContentTypeSticker) ? 0 : 1;
+    CLDSegments *typeSeg = [[CLDSegments alloc] initWithLabels:@[CLDL(@"Стикер"), CLDL(@"Текст")] chosen:curType];
+    typeSeg.translatesAutoresizingMaskIntoConstraints = NO;
+    [typeSeg.heightAnchor constraintEqualToConstant:44].active = YES;
+    typeSeg.onPick = ^(NSInteger idx) {
+        CLDStreak.shared.contentType = (idx == 0) ? CLDStreakContentTypeSticker : CLDStreakContentTypeText;
+        [ws setNeedsRebuild];
+    };
+    [root addArrangedSubview:typeSeg];
+
+    // 5. Compact 3-stat strip + 1-tap instant check button
+    CLDSurfaceView *statsCard = [[CLDSurfaceView alloc] initWithRadius:22];
+    statsCard.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *sc = statsCard.contentView;
+
     UIStackView *stats = [UIStackView new];
     stats.translatesAutoresizingMaskIntoConstraints = NO;
     stats.axis = UILayoutConstraintAxisHorizontal;
@@ -5436,7 +5962,7 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
 
     UIView *(^mkStat)(NSString *, NSString *, UIColor *) = ^UIView *(NSString *val, NSString *cap, UIColor *col) {
         UIView *box = [UIView new];
-        box.backgroundColor = [t.surface2 colorWithAlphaComponent:0.85];
+        box.backgroundColor = [t.surface2 ?: t.bg colorWithAlphaComponent:0.85];
         box.layer.cornerRadius = 14;
         box.layer.cornerCurve = kCACornerCurveContinuous;
         UILabel *v = [UILabel new];
@@ -5467,46 +5993,33 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu", (unsigned long)doneToday], CLDL(@"Продлено"), [CLDTheme colorFromHex:0x34D399])];
     [stats addArrangedSubview:mkStat([NSString stringWithFormat:@"%lu/%lu", (unsigned long)st.consentCount, (unsigned long)st.liveUIDs.count], CLDL(@"Выбрано"), t.accentBright)];
 
-    // 1-tap "Проверить и продлить сейчас" button
     UIButton *runBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     runBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [runBtn setTitle:CLDL(@"Проверить и продлить сейчас") forState:UIControlStateNormal];
     [runBtn setImage:[UIImage systemImageNamed:@"flame.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightBold]] forState:UIControlStateNormal];
     runBtn.titleLabel.font = [t displayFontOfSize:14.5 weight:UIFontWeightBold];
-    runBtn.tintColor = t.accentPillFg;
-    [runBtn setTitleColor:t.accentPillFg forState:UIControlStateNormal];
-    runBtn.backgroundColor = t.accentPillBg;
-    runBtn.layer.cornerRadius = 15;
+    runBtn.tintColor = nothing ? t.bg : t.accentPillFg;
+    [runBtn setTitleColor:(nothing ? t.bg : t.accentPillFg) forState:UIControlStateNormal];
+    runBtn.backgroundColor = nothing ? t.textPrimary : t.accentPillBg;
+    runBtn.layer.cornerRadius = 16;
     runBtn.layer.cornerCurve = kCACornerCurveContinuous;
     runBtn.imageEdgeInsets = UIEdgeInsetsMake(0, -6, 0, 6);
     [runBtn addTarget:self action:@selector(runStreakCheckNow:) forControlEvents:UIControlEventTouchUpInside];
 
-    for (UIView *v in @[dot, hdr, sched, stats, runBtn]) [cv addSubview:v];
+    [sc addSubview:stats]; [sc addSubview:runBtn];
     [NSLayoutConstraint activateConstraints:@[
-        [dot.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
-        [dot.centerYAnchor constraintEqualToAnchor:hdr.centerYAnchor],
-        [dot.widthAnchor constraintEqualToConstant:10],
-        [dot.heightAnchor constraintEqualToConstant:10],
-
-        [hdr.topAnchor constraintEqualToAnchor:cv.topAnchor constant:18],
-        [hdr.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:8],
-        [hdr.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
-
-        [sched.topAnchor constraintEqualToAnchor:hdr.bottomAnchor constant:4],
-        [sched.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
-        [sched.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
-
-        [stats.topAnchor constraintEqualToAnchor:sched.bottomAnchor constant:12],
-        [stats.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:14],
-        [stats.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-14],
-
-        [runBtn.topAnchor constraintEqualToAnchor:stats.bottomAnchor constant:12],
-        [runBtn.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:14],
-        [runBtn.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-14],
+        [stats.topAnchor constraintEqualToAnchor:sc.topAnchor constant:12],
+        [stats.leadingAnchor constraintEqualToAnchor:sc.leadingAnchor constant:12],
+        [stats.trailingAnchor constraintEqualToAnchor:sc.trailingAnchor constant:-12],
+        [runBtn.topAnchor constraintEqualToAnchor:stats.bottomAnchor constant:10],
+        [runBtn.leadingAnchor constraintEqualToAnchor:sc.leadingAnchor constant:12],
+        [runBtn.trailingAnchor constraintEqualToAnchor:sc.trailingAnchor constant:-12],
         [runBtn.heightAnchor constraintEqualToConstant:42],
-        [runBtn.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-14],
+        [runBtn.bottomAnchor constraintEqualToAnchor:sc.bottomAnchor constant:-12],
     ]];
-    return card;
+    [root addArrangedSubview:statsCard];
+
+    return root;
 }
 
 - (void)runStreakCheckNow:(UIButton *)btn {

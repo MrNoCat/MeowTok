@@ -107,8 +107,8 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
 - (void)build:(NSString *)title {
     CLDTheme *t = CLDTheme.shared;
     BOOL lightCard = t.nothingLight;
-    _cardColor = lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1];
-    _tileColor = CLDPMix(_cardColor, t.textPrimary, 0.06);
+    _cardColor = t.surface ?: (lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1]);
+    _tileColor = t.surface2 ?: CLDPMix(_cardColor, t.textPrimary, 0.06);
     _root = [CLDPanelView new];
     _root.owner = self;
     _root.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -121,6 +121,8 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
     _card.backgroundColor = _cardColor;
     _card.layer.cornerRadius = 28;
     _card.layer.cornerCurve = kCACornerCurveContinuous;
+    _card.layer.borderWidth = 1.0;
+    _card.layer.borderColor = (t.design == CLDDesignNothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.22]).CGColor;
     _card.clipsToBounds = YES;
     [_root addSubview:_card];
     _grip = [UIView new];
@@ -399,11 +401,19 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     return v.y > 0 && fabs(v.y) > fabs(v.x);
 }
 - (void)show {
-    UIWindow *win = nil;
+    UIWindow *win = nil, *fallback = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if (![s isKindOfClass:UIWindowScene.class] || s.activationState != UISceneActivationStateForegroundActive) continue;
-        for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
+        if (![s isKindOfClass:UIWindowScene.class]) continue;
+        BOOL fg = (s.activationState == UISceneActivationStateForegroundActive || s.activationState == UISceneActivationStateForegroundInactive);
+        if (!fg) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) {
+            if (w.hidden || !w.userInteractionEnabled || w.windowLevel != UIWindowLevelNormal) continue;
+            if (w.isKeyWindow) { win = w; break; }
+            if (!fallback) fallback = w;
+        }
+        if (win) break;
     }
+    if (!win) win = fallback;
     if (!win) return;
     _keep = self;
     [win addSubview:_root];

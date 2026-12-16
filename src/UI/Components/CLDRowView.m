@@ -13,14 +13,10 @@
 //                 with a light rim that stretches while the finger holds it and springs across;
 //  Nothing UI   — a monochrome pill outline with a dot: on, the pill fills with ink and the dot turns
 //                 paper-coloured; the dot travels with a precise, damped ease.
-@interface CLDSealToggle : UIControl
-@property (nonatomic, getter=isOn) BOOL on;
-- (void)setOn:(BOOL)on animated:(BOOL)animated;
-@end
-
 @implementation CLDSealToggle {
     CAShapeLayer *_track;       // glass / nothing / material / new year
     UIView *_knob;
+    UIImageView *_knobGlyph;    // crisp expressive check / cross glyph inside the knob
     CAGradientLayer *_knobRim;
     BOOL _pressed;
     NSInteger _builtFor;
@@ -41,6 +37,10 @@
         _knobRim.startPoint = CGPointMake(0.2, 0);
         _knobRim.endPoint = CGPointMake(0.8, 1);
         [_knob.layer addSublayer:_knobRim];
+        _knobGlyph = [UIImageView new];
+        _knobGlyph.contentMode = UIViewContentModeScaleAspectFit;
+        _knobGlyph.userInteractionEnabled = NO;
+        [_knob addSubview:_knobGlyph];
         [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
     }
     return self;
@@ -49,23 +49,29 @@
     CGRect hit = CGRectUnion(self.bounds, CGRectInset([self trackRect], -6, -8));
     return CGRectContainsPoint(hit, point);
 }
-- (CGSize)intrinsicContentSize { return CGSizeMake(48, 36); }
+- (CGSize)intrinsicContentSize { return CGSizeMake(52, 36); }
 
 // Track and knob rectangles (self coordinates; they may extend past the 34 pt control).
 - (CGRect)trackRect {
     CLDDesign d = CLDTheme.shared.design;
-    // MeowTok signature slim pill switch: 46 × 26 capsule track
-    if (d == CLDDesignMaterial) { CGRect b = self.bounds; return CGRectMake(CGRectGetMaxX(b) - 46, CGRectGetMidY(b) - 13, 46, 26); }
-    CGSize s = d == CLDDesignGlass ? CGSizeMake(46, 28) : CGSizeMake(42, 24);
+    // MeowTok Expressive pill switch: 52 × 30 capsule track
+    if (d == CLDDesignMaterial || d == CLDDesignNewYear) {
+        CGRect b = self.bounds;
+        return CGRectMake(CGRectGetMaxX(b) - 52, CGRectGetMidY(b) - 15, 52, 30);
+    }
+    CGSize s = d == CLDDesignGlass ? CGSizeMake(48, 28) : CGSizeMake(44, 24);
     CGRect b = self.bounds;
-    return CGRectMake(CGRectGetMaxX(b) - s.width + 4, CGRectGetMidY(b) - s.height / 2, s.width, s.height);
+    return CGRectMake(CGRectGetMaxX(b) - s.width + 2, CGRectGetMidY(b) - s.height / 2, s.width, s.height);
 }
 - (CGRect)knobRectOn:(BOOL)on {
     CLDDesign d = CLDTheme.shared.design;
     CGRect t = [self trackRect];
-    if (d == CLDDesignMaterial) {   // MeowTok floating pill knob (stretches slightly while pressed)
-        CGFloat h = 20, w = _pressed ? 24 : 20;
-        CGFloat x = on ? CGRectGetMaxX(t) - 3 - w : CGRectGetMinX(t) + 3;
+    if (d == CLDDesignMaterial || d == CLDDesignNewYear) {
+        // Expressive morphing thumb: 24 pt when ON, 20 pt when OFF, stretches smoothly while pressed
+        CGFloat h = on ? 24 : 20;
+        CGFloat w = _pressed ? (h + 6) : h;
+        CGFloat pad = on ? 3.0 : 5.0;
+        CGFloat x = on ? CGRectGetMaxX(t) - pad - w : CGRectGetMinX(t) + pad;
         return CGRectMake(x, CGRectGetMidY(t) - h / 2, w, h);
     }
     if (d == CLDDesignGlass) {
@@ -83,6 +89,27 @@
     [self paint];
 }
 
+- (void)updateKnobGlyph {
+    CLDTheme *t = CLDTheme.shared;
+    CLDDesign d = t.design;
+    BOOL show = (d == CLDDesignMaterial || d == CLDDesignNewYear);
+    _knobGlyph.hidden = !show;
+    if (!show) return;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:(self.on ? 11.5 : 9.5) weight:UIImageSymbolWeightBold];
+    _knobGlyph.image = [UIImage systemImageNamed:(self.on ? @"checkmark" : @"xmark") withConfiguration:cfg];
+    if (d == CLDDesignNewYear) {
+        _track.shadowOpacity = 0;
+        _track.shadowPath = nil;
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        _knobGlyph.tintColor = self.on ? [CLDTheme colorFromHex:pal.secondary] : [CLDTheme colorFromHex:pal.bg0];
+    } else {
+        _knobGlyph.tintColor = self.on ? t.accentPillFg : [t.bg colorWithAlphaComponent:0.85];
+    }
+    CGFloat gs = self.on ? 13 : 10;
+    _knobGlyph.frame = CGRectMake((_knob.bounds.size.width - gs) / 2, (_knob.bounds.size.height - gs) / 2, gs, gs);
+    _knobGlyph.alpha = self.on ? 1.0 : 0.72;
+}
+
 - (void)paint {
     CLDTheme *t = CLDTheme.shared;
     CLDDesign d = t.design;
@@ -95,6 +122,8 @@
     _track.frame = self.bounds;
     _track.path = [UIBezierPath bezierPathWithRoundedRect:tr cornerRadius:tr.size.height / 2].CGPath;
     if (d == CLDDesignNewYear) {
+        _track.shadowOpacity = 0;
+        _track.shadowPath = nil;
         CLDNewYearPalette pal = CLDNewYearCurrentPalette();
         UIColor *gold = [CLDTheme colorFromHex:pal.accent];
         _track.fillColor = (self.on ? [CLDTheme colorFromHex:pal.secondary] : [CLDTheme colorFromHex:pal.surface2]).CGColor;
@@ -118,6 +147,8 @@
         _knob.layer.shadowOffset = CGSizeMake(0, 2);
         _knobRim.hidden = YES;
     } else if (d == CLDDesignGlass) {
+        _track.shadowOpacity = 0;
+        _track.shadowPath = nil;
         _knob.layer.borderWidth = 0;
         _track.fillColor = (self.on ? [t.accentBright colorWithAlphaComponent:0.95] : [UIColor colorWithWhite:1 alpha:0.16]).CGColor;
         _track.strokeColor = [UIColor colorWithWhite:1 alpha:self.on ? 0.25 : 0.22].CGColor;
@@ -130,6 +161,8 @@
         _knobRim.hidden = NO;
         _knobRim.colors = @[ (id)[UIColor colorWithWhite:1 alpha:0.9].CGColor, (id)[UIColor colorWithWhite:1 alpha:0.0].CGColor ];
     } else {
+        _track.shadowOpacity = 0;
+        _track.shadowPath = nil;
         _knob.layer.borderWidth = 0;
         UIColor *ink = t.textPrimary;
         _track.fillColor = (self.on ? ink : UIColor.clearColor).CGColor;
@@ -149,16 +182,22 @@
         : nil;
     _knobRim.frame = _knob.bounds;
     _knobRim.cornerRadius = kr.size.height / 2;
+    [self updateKnobGlyph];
 }
 - (void)m3Track {
     CLDTheme *t = CLDTheme.shared;
     _track.fillColor = (self.on ? t.accentBright : [t.textPrimary colorWithAlphaComponent:0.10]).CGColor;
-    _track.strokeColor = (self.on ? [t.accentBright colorWithAlphaComponent:0.9] : [t.accentBright colorWithAlphaComponent:0.32]).CGColor;
-    _track.lineWidth = 1.25;
+    _track.strokeColor = (self.on ? [t.accentBright colorWithAlphaComponent:0.95] : [t.textMuted colorWithAlphaComponent:0.36]).CGColor;
+    _track.lineWidth = 1.3;
+    _track.shadowColor = self.on ? t.accentBright.CGColor : UIColor.clearColor.CGColor;
+    _track.shadowOpacity = self.on ? 0.35 : 0.0;
+    _track.shadowRadius = 7;
+    _track.shadowOffset = CGSizeZero;
+    _track.shadowPath = self.on ? _track.path : nil;
 }
 - (void)m3Knob {
     CLDTheme *t = CLDTheme.shared;
-    _knob.backgroundColor = self.on ? UIColor.whiteColor : [t.textPrimary colorWithAlphaComponent:0.78];
+    _knob.backgroundColor = self.on ? t.accentPillBg : [t.textMuted colorWithAlphaComponent:0.75];
 }
 
 - (void)setOn:(BOOL)on { [self setOn:on animated:NO]; }
@@ -172,10 +211,14 @@
     [CATransaction setAnimationDuration:d == CLDDesignGlass ? 0.3 : 0.22];
     [self paintTrackOnly];
     [CATransaction commit];
-    if (d == CLDDesignMaterial) {   // the thumb grows as it travels, the check fades in with it
-        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.5
+    if (d == CLDDesignMaterial || d == CLDDesignNewYear) {   // expressive spring travel with subtle glyph pop
+        _knobGlyph.transform = CGAffineTransformMakeScale(0.55, 0.55);
+        [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.6
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:^{ [self paintKnobOnly]; } completion:nil];
+                         animations:^{
+            [self paintKnobOnly];
+            self->_knobGlyph.transform = CGAffineTransformIdentity;
+        } completion:nil];
     } else if (d == CLDDesignGlass) {
         [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.68 initialSpringVelocity:0.6
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
@@ -223,6 +266,7 @@
         : nil;
     _knobRim.frame = _knob.bounds;
     _knobRim.cornerRadius = kr.size.height / 2;
+    [self updateKnobGlyph];
 }
 
 // Held: the glass knob grows and goes clearer (Apple's «lifted» glass); Nothing: a small, exact press.
@@ -408,8 +452,8 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     [CLDInfoCard showWithIcon:nil tint:nil title:_title.text body:_subtitle.text details:@[]];
 }
 static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
-// ON + a subtitle: the subtitle folds into ⓘ. Material 3 (2.1.24): a switch's words always live behind its (i).
-- (BOOL)folded { return _info && (_toggle.isOn || CLDM3()); }
+// Keep clean subtitles visible under titles in Expressive M3 & New Year (like modern cards).
+- (BOOL)folded { return NO; }
 - (void)setTileFill:(UIColor *)f { _tileFill = f; [self setNeedsLayout]; }
 - (void)setBelow:(UIView *)below {
     [_below removeFromSuperview];
@@ -477,23 +521,18 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 }
 - (void)touchDown {
     CLDDesign d = CLDTheme.shared.design;
-    BOOL reduce = NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
     if (!_tile.hidden) { [self holdTile:YES]; return; }
-    [UIView animateWithDuration:d == CLDDesignNothing ? 0.08 : 0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+    [UIView animateWithDuration:d == CLDDesignNothing ? 0.08 : 0.11 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         self->_highlight.alpha = 1;
-        if (!reduce && d != CLDDesignMaterial) self.transform = CGAffineTransformMakeScale(d == CLDDesignGlass ? 0.975 : 0.985, d == CLDDesignGlass ? 0.975 : 0.985);
+        CGFloat sc = (d == CLDDesignGlass) ? 0.975 : 0.986;
+        self.transform = CGAffineTransformMakeScale(sc, sc);
     } completion:nil];
 }
 - (void)touchUp {
     CLDDesign d = CLDTheme.shared.design;
     if (!_tile.hidden) { [self holdTile:NO]; return; }
-    if (d == CLDDesignGlass) {
-        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.5
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:^{ self->_highlight.alpha = 0; self.transform = CGAffineTransformIdentity; } completion:nil];
-        return;
-    }
-    [UIView animateWithDuration:d == CLDDesignNothing ? 0.16 : 0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+    [UIView animateWithDuration:d == CLDDesignNothing ? 0.18 : 0.38 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.45
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ self->_highlight.alpha = 0; self.transform = CGAffineTransformIdentity; } completion:nil];
 }
 
@@ -522,13 +561,16 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _chevron.tintColor = t.textMuted;
     _separator.backgroundColor = t.design == CLDDesignMaterial ? [t.textPrimary colorWithAlphaComponent:0.08] : t.hairline;
     _title.font = t.design == CLDDesignNothing ? [t bodyFontOfSize:15 weight:UIFontWeightMedium] : _title.font;
-    if (m3) {   // the reference's list type: 16 for the name, 14 for the words under it; a round, quiet (i)
-        _title.font = [t bodyFontOfSize:16 weight:UIFontWeightRegular];
-        _subtitle.font = [t bodyFontOfSize:14 weight:UIFontWeightRegular];
+    if (m3) {   // Expressive MeowTok row typography: crisp semibold title + clean readable subtitle
+        _title.font = [t displayFontOfSize:15.5 weight:UIFontWeightSemibold];
+        _subtitle.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
         _subtitle.numberOfLines = 2;
+        _valueLabel.backgroundColor = [t.accentBright colorWithAlphaComponent:0.18];
+        _valueLabel.textColor = t.accentBright;
+        _valueLabel.font = [t displayFontOfSize:12.5 weight:UIFontWeightBold];
         [_info setImage:[UIImage systemImageNamed:@"info.circle.fill" withConfiguration:
-                         [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightRegular]] forState:UIControlStateNormal];
-        _info.tintColor = [t.textMuted colorWithAlphaComponent:0.9];
+                         [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightRegular]] forState:UIControlStateNormal];
+        _info.tintColor = [t.textMuted colorWithAlphaComponent:0.75];
     } else {
         _subtitle.numberOfLines = 1;
         [_info setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:
@@ -635,32 +677,24 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     // 2.1.31 (owner: «убери значок в начале функций, по типу у конаты заяц, замени их на разные формы Material 3»): a row
     // starts with a Material 3 Expressive shape of its own (cookie, four-leaf, eight-leaf, burst, sunny — the same one
     // for the same row every time), in the accent's tonal colour, no picture in it.
-    BOOL hasIcon = _keepsIcon && _icon.image != nil;
-    _icon.hidden = !hasIcon;
-    _chip.hidden = hasIcon || !_symbolName.length;
-    if (hasIcon) _icon.frame = CGRectMake(pad, (top - 24) / 2, 24, 24);
+    // Unified MeowTok Expressive squircle icon chip on every row (no plain floating icons)
+    _icon.hidden = YES;
+    _chip.hidden = !_symbolName.length;
     if (!_chip.hidden) {
-        NSUInteger h = 0;
-        NSString *key = _title.text ?: _symbolName;
-        for (NSUInteger i = 0; i < key.length; i++) h = h * 31 + [key characterAtIndex:i];
-        NSInteger kind = 1 + (NSInteger)(h % 5);
-        if (_chip.shapeKind != kind) _chip.shapeKind = kind;
         if (!_chip.soft) _chip.soft = YES;
         _chip.glyph.hidden = NO;
     }
     _highlight.frame = self.bounds;
     _highlight.hidden = !_tile.hidden ? YES : NO;
     _separator.hidden = !_showSeparator;
-    CGFloat sepX = hasIcon ? 56 : (!_chip.hidden ? (pad + 38 + 14) : pad);
+    CGFloat sepX = !_chip.hidden ? (pad + 38 + 14) : pad;
     _separator.frame = CGRectMake(sepX, 0, MAX(0, W - sepX - pad), 1.0 / UIScreen.mainScreen.scale);
     if (!_chip.hidden) _chip.frame = CGRectMake(pad, (top - 38) / 2, 38, 38);
-    CGFloat textX = hasIcon ? 56 : (!_chip.hidden ? (pad + 38 + 14) : pad), rightX = W - pad;
-    if (_toggle) { _toggle.frame = CGRectMake(rightX - 52, (top - 32) / 2, 52, 32); rightX -= 52 + 6; }
+    CGFloat textX = !_chip.hidden ? (pad + 38 + 14) : pad, rightX = W - pad;
+    if (_toggle) { _toggle.frame = CGRectMake(rightX - 54, (top - 34) / 2, 54, 34); rightX -= 54 + 6; }
     if (_info) {
-        _info.transform = CGAffineTransformIdentity;
-        _info.alpha = 1;
-        _info.frame = CGRectMake(rightX - 36, (top - 36) / 2, 36, 36);
-        rightX -= 36 + 2;
+        _info.alpha = 0;
+        _info.hidden = YES;
     }
     if (_chevron) { _chevron.frame = CGRectMake(rightX - 9, (top - 15) / 2, 9, 15); rightX -= 20; }
     if (_preview) {
@@ -700,11 +734,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 }
 @end
 
-// 2.1.24: Material 3 segmented buttons (the reference's quality / speed choices right in the list).
+// Expressive MeowTok sliding capsule segmented control (floating pill indicator, crisp contrast, spring bounce).
 @implementation CLDSegments {
     NSArray<NSString *> *_labels;
     NSMutableArray<UILabel *> *_parts;
-    NSMutableArray<UIView *> *_lines;
     CAShapeLayer *_outline;
     UIView *_fill;
 }
@@ -712,25 +745,25 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     if ((self = [super initWithFrame:CGRectZero])) {
         _labels = [labels copy];
         _chosen = chosen;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
         _fill = [UIView new];
         _fill.layer.name = @"cld.segFill";
+        _fill.layer.cornerCurve = kCACornerCurveContinuous;
         _fill.userInteractionEnabled = NO;
         [self addSubview:_fill];
         _parts = [NSMutableArray array];
-        _lines = [NSMutableArray array];
         for (NSUInteger i = 0; i < labels.count; i++) {
             UILabel *l = [UILabel new];
             l.textAlignment = NSTextAlignmentCenter;
             l.adjustsFontSizeToFitWidth = YES;
-            l.minimumScaleFactor = 0.7;
+            l.minimumScaleFactor = 0.68;
             [self addSubview:l];
             [_parts addObject:l];
-            if (i) { UIView *line = [UIView new]; [self addSubview:line]; [_lines addObject:line]; }
         }
         _outline = [CAShapeLayer layer];
         _outline.name = @"cld.segOutline";
         _outline.fillColor = UIColor.clearColor.CGColor;
-        _outline.lineWidth = 1;
+        _outline.lineWidth = 1.0;
         [self.layer addSublayer:_outline];
         self.clipsToBounds = YES;
         [self addTarget:self action:@selector(tapped:forEvent:) forControlEvents:UIControlEventTouchUpInside];
@@ -741,27 +774,42 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 - (void)setChosen:(NSInteger)chosen { _chosen = chosen; [self paint]; [self setNeedsLayout]; }
 - (void)paint {
     CLDTheme *t = CLDTheme.shared;
-    _outline.strokeColor = [t.textMuted colorWithAlphaComponent:0.6].CGColor;
-    _fill.backgroundColor = CLDMixColor(t.surface, t.accentBright, 0.32);
-    for (UIView *line in _lines) line.backgroundColor = [t.textMuted colorWithAlphaComponent:0.6];
+    self.backgroundColor = [t.surface2 ?: t.surface colorWithAlphaComponent:0.95];
+    _outline.strokeColor = [t.accentBright colorWithAlphaComponent:0.22].CGColor;
+    _fill.backgroundColor = t.accentPillBg ?: t.accentBright;
+    _fill.layer.shadowColor = t.accentBright.CGColor;
+    _fill.layer.shadowOpacity = 0.28;
+    _fill.layer.shadowRadius = 8;
+    _fill.layer.shadowOffset = CGSizeMake(0, 2);
     for (NSUInteger i = 0; i < _parts.count; i++) {
         BOOL on = (NSInteger)i == _chosen;
-        _parts[i].text = on ? [@"✓ " stringByAppendingString:_labels[i]] : _labels[i];
-        _parts[i].font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
-        _parts[i].textColor = t.textPrimary;
+        NSString *lbl = _labels[i];
+        BOOL mono = [lbl.uppercaseString isEqualToString:@"NOTHING"] || [lbl.uppercaseString isEqualToString:@"NOTHING UI"];
+        _parts[i].text = on ? [@"✓ " stringByAppendingString:lbl] : lbl;
+        _parts[i].font = mono
+            ? [UIFont monospacedSystemFontOfSize:12.5 weight:(on ? UIFontWeightBold : UIFontWeightMedium)]
+            : [t displayFontOfSize:13.5 weight:(on ? UIFontWeightBold : UIFontWeightMedium)];
+        _parts[i].textColor = on ? (t.accentPillFg ?: t.bg) : t.textPrimary;
     }
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     if (W < 2 || H < 2) return;
-    CGFloat n = MAX(1, _parts.count), w = W / n;
+    CGFloat n = MAX(1, _parts.count), inset = 3.5;
+    CGFloat w = (W - inset * 2) / n;
     self.layer.cornerRadius = H / 2;
     _outline.frame = self.bounds;
     _outline.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0.5, 0.5) cornerRadius:MAX(0, H / 2 - 0.5)].CGPath;
-    for (NSUInteger i = 0; i < _parts.count; i++) _parts[i].frame = CGRectMake(i * w + 6, 0, MAX(0, w - 12), H);
-    for (NSUInteger i = 0; i < _lines.count; i++) _lines[i].frame = CGRectMake((i + 1) * w - 0.5, 0, 1, H);
-    if (_chosen >= 0 && _chosen < (NSInteger)_parts.count) _fill.frame = CGRectMake(_chosen * w, 0, w, H);
+    for (NSUInteger i = 0; i < _parts.count; i++) {
+        _parts[i].frame = CGRectMake(inset + i * w + 4, 0, MAX(0, w - 8), H);
+    }
+    if (_chosen >= 0 && _chosen < (NSInteger)_parts.count) {
+        CGRect f = CGRectMake(inset + _chosen * w, inset, w, H - inset * 2);
+        _fill.frame = f;
+        _fill.layer.cornerRadius = f.size.height / 2;
+        _fill.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_fill.bounds cornerRadius:_fill.layer.cornerRadius].CGPath;
+    }
     _fill.hidden = _chosen < 0 || _chosen >= (NSInteger)_parts.count;
 }
 - (void)tapped:(UIControl *)c forEvent:(UIEvent *)e {
@@ -772,8 +820,13 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     if (i < 0 || i >= (NSInteger)_parts.count || i == _chosen) return;
     [[UISelectionFeedbackGenerator new] selectionChanged];
     _chosen = i;
-    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.3 options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{ [self paint]; [self layoutSubviews]; } completion:nil];
+    _fill.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.68 initialSpringVelocity:0.55 options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        [self paint];
+        [self layoutSubviews];
+        self->_fill.transform = CGAffineTransformIdentity;
+    } completion:nil];
     if (self.onPick) self.onPick(i);
 }
 @end

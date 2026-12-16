@@ -1756,13 +1756,20 @@ static void CLDShowPillInternal(UIView *anchor, BOOL manual, double backTo, doub
 
     [l sizeToFit]; [b sizeToFit];
     CGFloat H = 38;
-    CGFloat maxL = w.bounds.size.width - b.bounds.size.width - voteW - 76;
-    CGFloat lw = MIN(l.bounds.size.width, MAX(72, maxL));
-    CGFloat W = 14 + 16 + 7 + lw + 10 + b.bounds.size.width + voteW + 10;
-    p.frame = CGRectMake((w.bounds.size.width - W) / 2, w.bounds.size.height - w.safeAreaInsets.bottom - 124, W, H);
+    CGFloat maxPillW = MAX(220.0, w.bounds.size.width - 24.0);
+    CGFloat btnW = MIN(b.bounds.size.width, floor(maxPillW * 0.40));
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.80;
+    l.adjustsFontSizeToFitWidth = YES;
+    l.minimumScaleFactor = 0.80;
+    CGFloat maxL = maxPillW - (14 + 16 + 7 + 10 + btnW + voteW + 10);
+    CGFloat lw = MIN(l.bounds.size.width, MAX(56.0, maxL));
+    CGFloat W = MIN(maxPillW, 14 + 16 + 7 + lw + 10 + btnW + voteW + 10);
+    p.frame = CGRectMake(round((w.bounds.size.width - W) / 2), w.bounds.size.height - w.safeAreaInsets.bottom - 124, W, H);
+    p.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
     ic.frame = CGRectMake(14, (H - 16) / 2, 16, 16);
     l.frame = CGRectMake(CGRectGetMaxX(ic.frame) + 7, 0, lw, H);
-    b.frame = CGRectMake(CGRectGetMaxX(l.frame) + 10, 0, b.bounds.size.width, H);
+    b.frame = CGRectMake(CGRectGetMaxX(l.frame) + 10, 0, btnW, H);
     [p addSubview:ic]; [p addSubview:l]; [p addSubview:b];
     if (up && down) {
         up.frame = CGRectMake(CGRectGetMaxX(b.frame) + 8, 0, 26, H);
@@ -2191,10 +2198,10 @@ static void CLDSponsorAudioSync(void) {
 static void CLDSponsorSyncPollTimer(BOOL foreground) {
     BOOL want = foreground && CLDSponsorOn();
     if (want && !gPollTimer) {
-        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(__unused NSTimer *t) {
+        gPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(__unused NSTimer *t) {
             @try { CLDSponsorPollTimerTick(); } @catch (__unused NSException *e) {}
         }];
-        gPollTimer.tolerance = 0.015;
+        gPollTimer.tolerance = 0.03;
     } else if (!want && gPollTimer) {
         [gPollTimer invalidate];
         gPollTimer = nil;

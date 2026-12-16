@@ -3,6 +3,8 @@
 #import "CLDSponsorDB.h"
 #import "CLDLogger.h"
 #import <sqlite3.h>
+#import <os/lock.h>
+#import <time.h>
 
 @implementation CLDSponsorSegment
 - (id)copyWithZone:(NSZone *)zone {
@@ -27,6 +29,13 @@
 @implementation CLDSponsorDB {
     sqlite3 *_db;
     dispatch_queue_t _q;
+    os_unfair_lock _cacheLock;
+    CLDSponsorStats *_cachedStats;
+    NSString *_cachedDay;
+    NSInteger _cachedSegCount;
+    BOOL _hasSegCount;
+    uint64_t _segGen;
+    uint64_t _statsGen;
 }
 
 + (instancetype)shared {
@@ -38,8 +47,12 @@
 
 - (instancetype)init {
     if ((self = [super init])) {
+        _cacheLock = OS_UNFAIR_LOCK_INIT;
         _q = dispatch_queue_create("com.meowtok.tiktokblock.db", DISPATCH_QUEUE_SERIAL);
-        dispatch_async(_q, ^{ [self openDB]; });
+        dispatch_async(_q, ^{
+            [self openDB];
+            [self reloadCacheOnQueue];
+        });
     }
     return self;
 }
@@ -95,14 +108,15 @@
     }
 }
 
+// Thread-safe, locale/calendar-independent YYYY-MM-DD key (avoids Buddhist/Japanese calendar & NSDateFormatter overhead).
 static NSString *CLDDayKeyNow(void) {
-    static NSDateFormatter *df;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        df = [NSDateFormatter new];
-        df.dateFormat = @"yyyy-MM-dd";
-    });
-    return [df stringFromDate:[NSDate date]] ?: @"1970-01-01";
+    time_t t = time(NULL);
+    struct tm lt;
+    memset(&lt, 0, sizeof(lt));
+    if (!localtime_r(&t, &lt)) return @"1970-01-01";
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%04d-%02d-%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+    return [NSString stringWithUTF8String:buf];
 }
 
 - (void)loadSegmentsForVideoID:(NSString *)videoID completion:(void (^)(NSArray<CLDSponsorSegment *> *))completion {
@@ -186,6 +200,7 @@ static NSString *CLDDayKeyNow(void) {
         // Keep cache bounded to the latest ~2000 segment rows.
         sqlite3_exec(self->_db, "DELETE FROM segments WHERE rowid NOT IN (SELECT rowid FROM segments ORDER BY created_at DESC LIMIT 2000);", NULL, NULL, NULL);
         sqlite3_exec(self->_db, "COMMIT;", NULL, NULL, NULL);
+        [self reloadSegmentCountOnQueue];
     });
 }
 
@@ -202,6 +217,7 @@ static NSString *CLDDayKeyNow(void) {
             sqlite3_step(del);
             sqlite3_finalize(del);
         }
+        [self reloadSegmentCountOnQueue];
     });
 }
 
@@ -229,74 +245,147 @@ static NSString *CLDDayKeyNow(void) {
             sqlite3_step(st);
             sqlite3_finalize(st);
         }
+        [self reloadStatsOnQueue];
     });
+}
+
+- (void)reloadSegmentCountOnQueueForGen:(uint64_t)expectedGen {
+    if (!_db) return;
+    NSInteger count = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(_db, "SELECT COUNT(*) FROM segments;", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) count = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+    }
+    os_unfair_lock_lock(&_cacheLock);
+    if (expectedGen == 0 || expectedGen == _segGen) {
+        _cachedSegCount = count;
+        _hasSegCount = YES;
+    }
+    os_unfair_lock_unlock(&_cacheLock);
+}
+
+- (void)reloadSegmentCountOnQueue {
+    os_unfair_lock_lock(&_cacheLock);
+    uint64_t gen = _segGen;
+    os_unfair_lock_unlock(&_cacheLock);
+    [self reloadSegmentCountOnQueueForGen:gen];
+}
+
+- (void)reloadStatsOnQueueForGen:(uint64_t)expectedGen {
+    if (!_db) return;
+    CLDSponsorStats *res = [CLDSponsorStats new];
+    NSString *today = CLDDayKeyNow();
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(_db, "SELECT COUNT(*), COALESCE(SUM(saved_sec),0), COALESCE(SUM(CASE WHEN is_manual=0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN is_manual=1 THEN 1 ELSE 0 END),0) FROM skip_events;", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            res.totalCount = sqlite3_column_int(st, 0);
+            res.totalSec = (NSInteger)llround(sqlite3_column_double(st, 1));
+            res.autoCount = sqlite3_column_int(st, 2);
+            res.manualCount = sqlite3_column_int(st, 3);
+        }
+        sqlite3_finalize(st);
+    }
+    if (sqlite3_prepare_v2(_db, "SELECT COUNT(*), COALESCE(SUM(saved_sec),0) FROM skip_events WHERE day_key = ?;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, today.UTF8String, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            res.todayCount = sqlite3_column_int(st, 0);
+            res.todaySec = (NSInteger)llround(sqlite3_column_double(st, 1));
+        }
+        sqlite3_finalize(st);
+    }
+    NSMutableDictionary *byCat = [NSMutableDictionary dictionary];
+    if (sqlite3_prepare_v2(_db, "SELECT category, COUNT(*), COALESCE(SUM(saved_sec),0) FROM skip_events GROUP BY category;", -1, &st, NULL) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const unsigned char *c = sqlite3_column_text(st, 0);
+            NSString *cat = c ? [NSString stringWithUTF8String:(const char *)c] : @"generic";
+            byCat[cat] = @[@(sqlite3_column_int(st, 1)), @((NSInteger)llround(sqlite3_column_double(st, 2)))];
+        }
+        sqlite3_finalize(st);
+    }
+    res.byCategory = [byCat copy];
+    os_unfair_lock_lock(&_cacheLock);
+    if (expectedGen == 0 || expectedGen == _statsGen) {
+        _cachedStats = res;
+        _cachedDay = [today copy];
+    }
+    os_unfair_lock_unlock(&_cacheLock);
+}
+
+- (void)reloadStatsOnQueue {
+    os_unfair_lock_lock(&_cacheLock);
+    uint64_t gen = _statsGen;
+    os_unfair_lock_unlock(&_cacheLock);
+    [self reloadStatsOnQueueForGen:gen];
+}
+
+- (void)reloadCacheOnQueue {
+    [self reloadSegmentCountOnQueue];
+    [self reloadStatsOnQueue];
 }
 
 - (CLDSponsorStats *)statsSnapshot {
-    __block CLDSponsorStats *res = [CLDSponsorStats new];
     NSString *today = CLDDayKeyNow();
+    os_unfair_lock_lock(&_cacheLock);
+    CLDSponsorStats *hit = (_cachedStats && [_cachedDay isEqualToString:today]) ? _cachedStats : nil;
+    os_unfair_lock_unlock(&_cacheLock);
+    if (hit) return hit;
+
     dispatch_sync(_q, ^{
         [self openDB];
-        if (!self->_db) return;
-        sqlite3_stmt *st = NULL;
-        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*), COALESCE(SUM(saved_sec),0), COALESCE(SUM(CASE WHEN is_manual=0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN is_manual=1 THEN 1 ELSE 0 END),0) FROM skip_events;", -1, &st, NULL) == SQLITE_OK) {
-            if (sqlite3_step(st) == SQLITE_ROW) {
-                res.totalCount = sqlite3_column_int(st, 0);
-                res.totalSec = (NSInteger)llround(sqlite3_column_double(st, 1));
-                res.autoCount = sqlite3_column_int(st, 2);
-                res.manualCount = sqlite3_column_int(st, 3);
-            }
-            sqlite3_finalize(st);
-        }
-        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*), COALESCE(SUM(saved_sec),0) FROM skip_events WHERE day_key = ?;", -1, &st, NULL) == SQLITE_OK) {
-            sqlite3_bind_text(st, 1, today.UTF8String, -1, SQLITE_TRANSIENT);
-            if (sqlite3_step(st) == SQLITE_ROW) {
-                res.todayCount = sqlite3_column_int(st, 0);
-                res.todaySec = (NSInteger)llround(sqlite3_column_double(st, 1));
-            }
-            sqlite3_finalize(st);
-        }
-        NSMutableDictionary *byCat = [NSMutableDictionary dictionary];
-        if (sqlite3_prepare_v2(self->_db, "SELECT category, COUNT(*), COALESCE(SUM(saved_sec),0) FROM skip_events GROUP BY category;", -1, &st, NULL) == SQLITE_OK) {
-            while (sqlite3_step(st) == SQLITE_ROW) {
-                const unsigned char *c = sqlite3_column_text(st, 0);
-                NSString *cat = c ? [NSString stringWithUTF8String:(const char *)c] : @"generic";
-                byCat[cat] = @[@(sqlite3_column_int(st, 1)), @((NSInteger)llround(sqlite3_column_double(st, 2)))];
-            }
-            sqlite3_finalize(st);
-        }
-        res.byCategory = byCat;
+        [self reloadStatsOnQueueForGen:0];
     });
-    return res;
+    os_unfair_lock_lock(&_cacheLock);
+    hit = _cachedStats ?: [CLDSponsorStats new];
+    os_unfair_lock_unlock(&_cacheLock);
+    return hit;
 }
 
 - (NSInteger)cachedSegmentCount {
-    __block NSInteger count = 0;
+    os_unfair_lock_lock(&_cacheLock);
+    BOOL has = _hasSegCount;
+    NSInteger val = _cachedSegCount;
+    os_unfair_lock_unlock(&_cacheLock);
+    if (has) return val;
+
     dispatch_sync(_q, ^{
         [self openDB];
-        if (!self->_db) return;
-        sqlite3_stmt *st = NULL;
-        if (sqlite3_prepare_v2(self->_db, "SELECT COUNT(*) FROM segments;", -1, &st, NULL) == SQLITE_OK) {
-            if (sqlite3_step(st) == SQLITE_ROW) count = sqlite3_column_int(st, 0);
-            sqlite3_finalize(st);
-        }
+        [self reloadSegmentCountOnQueueForGen:0];
     });
-    return count;
+    os_unfair_lock_lock(&_cacheLock);
+    val = _cachedSegCount;
+    os_unfair_lock_unlock(&_cacheLock);
+    return val;
 }
 
 - (void)clearSegmentCache {
+    os_unfair_lock_lock(&_cacheLock);
+    uint64_t gen = ++_segGen;
+    _cachedSegCount = 0;
+    _hasSegCount = YES;
+    os_unfair_lock_unlock(&_cacheLock);
     dispatch_async(_q, ^{
         [self openDB];
         if (!self->_db) return;
         sqlite3_exec(self->_db, "DELETE FROM segments;", NULL, NULL, NULL);
+        [self reloadSegmentCountOnQueueForGen:gen];
     });
 }
 
 - (void)resetStatistics {
+    CLDSponsorStats *empty = [CLDSponsorStats new];
+    empty.byCategory = @{};
+    NSString *today = CLDDayKeyNow();
+    os_unfair_lock_lock(&_cacheLock);
+    uint64_t gen = ++_statsGen;
+    _cachedStats = empty;
+    _cachedDay = [today copy];
+    os_unfair_lock_unlock(&_cacheLock);
     dispatch_async(_q, ^{
         [self openDB];
         if (!self->_db) return;
         sqlite3_exec(self->_db, "DELETE FROM skip_events;", NULL, NULL, NULL);
+        [self reloadStatsOnQueueForGen:gen];
     });
 }
 @end

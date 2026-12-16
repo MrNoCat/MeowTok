@@ -112,6 +112,8 @@ BOOL CLDModDisabled(void);
             @"konata.sound"       : @"",
             @"konata.image"       : @"",
             @"comments.copyNoAt"  : @YES,
+            @"ui.notchLogo"       : @YES,
+            @"ui.notchLogoMode"   : @0,
             @"feature.m3TabBar"   : @YES,
             @"feature.exactDates" : @YES,
             @"feature.m3Profile"  : @YES,
@@ -180,8 +182,9 @@ BOOL CLDModDisabled(void);
             [CLDSettings.shared setObject:@"auto" forKey:@"app.language"];
             [CLDSettings.shared setBool:YES forKey:@"app.languageFollows"];
         }
-        // 2.1.19: «Цвет акцента на все фоны» (feature.accentSurfaces) has its switch again, so it is no longer forced on.
-        for (NSString *k in @[@"feature.accentTint", @"feature.accentText", @"feature.seekWave",
+        // 2.1.19: «Цвет акцента на все фоны» (feature.accentSurfaces) and «Волнистая линия» (feature.seekWave) have
+        // explicit switches in the menu, so they are no longer forced back on at every launch.
+        for (NSString *k in @[@"feature.accentTint", @"feature.accentText",
                               @"feature.feedTopTabs", @"avatar.hideThoughts"])
             if (![CLDSettings.shared boolForKey:k]) [CLDSettings.shared setBool:YES forKey:k];
         CLDLog(@"meowtok %@ (сборка %d) loaded (mode=%ld accent=%ld custom=%@)", CLDVersionString(), CLD_BUILD,

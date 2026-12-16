@@ -43,6 +43,11 @@ typedef NS_ENUM(NSInteger, CLDRowTrailing) {
 @end
 
 // 2.1.24: Material 3 segmented buttons — one outlined capsule, the chosen part filled with a check before its name.
+@interface CLDSealToggle : UIControl
+@property (nonatomic, getter=isOn) BOOL on;
+- (void)setOn:(BOOL)on animated:(BOOL)animated;
+@end
+
 @interface CLDSegments : UIControl
 - (instancetype)initWithLabels:(NSArray<NSString *> *)labels chosen:(NSInteger)chosen;
 @property (nonatomic) NSInteger chosen;

@@ -128,9 +128,48 @@ static void CLDSheenPass(UIView *label) {
     [band addAnimation:a forKey:@"cld.sheen"];
 }
 
+static void CLDSheenStartTimerIfNeeded(void);
+
 static void CLDSheenTick(void) {
-    if (!CLDFXAllowed() || !CLDFXKey(@"nick.shimmer")) return;
-    for (UIView *l in gSheenLabels.allObjects) CLDSheenPass(l);
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+        [gSheenTimer invalidate];
+        gSheenTimer = nil;
+        return;
+    }
+    NSArray<UIView *> *live = gSheenLabels.allObjects;
+    if (!live.count || !CLDFXKey(@"nick.shimmer")) {
+        [gSheenTimer invalidate];
+        gSheenTimer = nil;
+        return;
+    }
+    if (!CLDFXAllowed()) return;
+    for (UIView *l in live) CLDSheenPass(l);
+}
+
+static void CLDSheenStartTimerIfNeeded(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            if (gSheenLabels.allObjects.count > 0 && CLDFXKey(@"nick.shimmer")) {
+                CLDSheenStartTimerIfNeeded();
+            }
+        }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            [gSheenTimer invalidate];
+            gSheenTimer = nil;
+        }];
+    });
+    if (!gSheenTimer && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
+        gSheenTimer = [NSTimer timerWithTimeInterval:4.2 repeats:YES block:^(__unused NSTimer *t) { CLDSheenTick(); }];
+        gSheenTimer.tolerance = 0.6;
+        [NSRunLoop.mainRunLoop addTimer:gSheenTimer forMode:NSRunLoopCommonModes];
+    }
 }
 
 void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
@@ -182,11 +221,7 @@ void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
             if (b && ![b.sublayers.firstObject animationForKey:@"cld.sheen"]) CLDSheenPass(l);
         });
     }
-    if (!gSheenTimer) {
-        gSheenTimer = [NSTimer timerWithTimeInterval:4.2 repeats:YES block:^(__unused NSTimer *t) { CLDSheenTick(); }];
-        gSheenTimer.tolerance = 0.6;
-        [NSRunLoop.mainRunLoop addTimer:gSheenTimer forMode:NSRunLoopCommonModes];
-    }
+    CLDSheenStartTimerIfNeeded();
 }
 
 #pragma mark - particles

@@ -34,7 +34,8 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
     if ((self = [super init])) {
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         [nc addObserver:self selector:@selector(refresh) name:CLDSettingsDidChangeNotification object:nil];
-        [nc addObserver:self selector:@selector(reapply) name:UIApplicationDidBecomeActiveNotification object:nil];
+        [nc addObserver:self selector:@selector(didBecomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+        [nc addObserver:self selector:@selector(didEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
         [nc addObserver:self selector:@selector(reapply) name:UIWindowDidBecomeVisibleNotification object:nil];
     }
     return self;
@@ -100,6 +101,18 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
     CLDLog(@"OLED anti burn-in: held for a system window");
 }
 
+- (void)didBecomeActive {
+    [self refresh];
+    [self reapply];
+}
+
+- (void)didEnterBackground {
+    if (_timer) {
+        [_timer invalidate];
+        _timer = nil;
+    }
+}
+
 // New window, or back from background: put it at the current offset at once.
 - (void)reapply {
     extern BOOL CLDSystemSheetUp(void);
@@ -126,7 +139,12 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
         if (![s isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) {
             NSString *cls = NSStringFromClass(w.class);
-            if ([cls containsString:@"Keyboard"] || [cls containsString:@"TextEffects"] || [cls containsString:@"CLDLock"]) continue;
+            NSString *ln = w.layer.name ?: @"";
+            // Never pixel-shift hardware-cutout aligned windows (CLDNotchLogoWindow), splash, lock, or snow overlay windows!
+            if ([cls containsString:@"Keyboard"] || [cls containsString:@"TextEffects"] ||
+                [cls containsString:@"CLDLock"] || [cls containsString:@"CLDNotchLogo"] ||
+                [cls containsString:@"CLDNewYear"] || [ln isEqualToString:@"cld.notch.win"] ||
+                [ln isEqualToString:@"cld.splash.win"]) continue;
             BOOL ours = objc_getAssociatedObject(w, kShiftedKey) != nil;
             if (!ours && !CGAffineTransformIsIdentity(w.transform)) continue;
             if (!ours && reset) continue;

@@ -56,6 +56,10 @@ static _Atomic int gPerf = -1;   // -1: not read since the last change
         [_db registerDefaults:@{
             @"deleted.badge": @YES,
             @"ui.notchLogo": @YES,
+            @"ui.notchLogoMode": @0,
+            @"feature.hideAds": @YES,
+            @"comments.repost": @YES,
+            @"feature.seekWave": @YES,
             @"sponsor.markers": @YES,
             @"sponsor.subtitles": @YES,
             @"sponsor.merge": @YES,
@@ -73,6 +77,8 @@ static _Atomic int gPerf = -1;   // -1: not read since the last change
             atomic_store_explicit(&gPerf, -1, memory_order_relaxed);
             CLDCacheClear();
         }];
+        [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationDidEnterBackgroundNotification" object:nil queue:nil
+                                                    usingBlock:^(__unused NSNotification *x) { [db synchronize]; }];
         [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationWillTerminateNotification" object:nil queue:nil
                                                     usingBlock:^(__unused NSNotification *x) { [db synchronize]; }];
     }
@@ -159,13 +165,13 @@ static BOOL CLDHeavyInt(NSString *k) { return [k isEqualToString:@"feed.scrollAn
     return v;
 }
 
-// 2.1.16 (owner: «без рекламы, без повторов, копировать без @, репост комментариев, прочитать всё, счётчик лайков,
-// переливание ников, частицы у бейджей работают всегда, убери переключатели»): these are always on, whatever was stored.
+// Features with no menu toggle remain always on; features with an explicit user toggle (such as
+// feature.hideAds and comments.repost) default to YES via registerDefaults so turning them off persists.
 static BOOL CLDAlwaysOn(NSString *key) {
     static NSSet<NSString *> *keys;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        keys = [NSSet setWithArray:@[@"feature.hideAds", @"feed.noRepeats", @"comments.copyNoAt", @"comments.repost",
+        keys = [NSSet setWithArray:@[@"feed.noRepeats", @"comments.copyNoAt",
                                      @"feature.readAll", @"story.likeCount", @"nick.shimmer", @"nick.particles"]];
     });
     return key && [keys containsObject:key];

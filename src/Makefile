@@ -30,6 +30,7 @@ MeowTok_FILES = Tweak.x \
                   UI/Components/CLDSectionArt.m \
                   UI/Components/CLDSurfaceView.m \
                   UI/Components/CLDRowView.m \
+                  UI/Components/CLDBentoUI.m \
                   UI/Components/CLDPreviewArt.m \
                   UI/Components/CLDSheet.m \
                   UI/Components/CLDPickerHost.m \

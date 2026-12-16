@@ -76,9 +76,11 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         [self addSubview:_dim];
         _card = [UIView new];
         _card.layer.name = @"cld.cpCard";
-        _card.backgroundColor = lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1];
+        _card.backgroundColor = t.surface ?: (lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1]);
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
+        _card.layer.borderWidth = 1.0;
+        _card.layer.borderColor = (t.design == CLDDesignNothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.24]).CGColor;
         _card.clipsToBounds = YES;
         [self addSubview:_card];
         _title = [UILabel new];
@@ -286,11 +288,19 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
 
 @implementation CLDColorPicker
 + (void)showWithTitle:(NSString *)title initial:(UIColor *)initial onPick:(void (^)(UIColor *))onPick onCancel:(void (^)(void))onCancel {
-    UIWindow *win = nil;
+    UIWindow *win = nil, *fallback = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-        if (![s isKindOfClass:UIWindowScene.class] || s.activationState != UISceneActivationStateForegroundActive) continue;
-        for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) win = w;
+        if (![s isKindOfClass:UIWindowScene.class]) continue;
+        BOOL fg = (s.activationState == UISceneActivationStateForegroundActive || s.activationState == UISceneActivationStateForegroundInactive);
+        if (!fg) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) {
+            if (w.hidden || !w.userInteractionEnabled || w.windowLevel != UIWindowLevelNormal) continue;
+            if (w.isKeyWindow) { win = w; break; }
+            if (!fallback) fallback = w;
+        }
+        if (win) break;
     }
+    if (!win) win = fallback;
     if (!win) { if (onCancel) onCancel(); return; }
     for (UIView *sub in [win.subviews copy]) {
         if ([sub isKindOfClass:CLDColorPickerView.class]) [sub removeFromSuperview];
