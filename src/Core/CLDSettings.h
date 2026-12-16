@@ -23,6 +23,17 @@ typedef NS_ENUM(NSInteger, CLDMode) {
 extern NSString * const CLDSettingsDidChangeNotification;
 BOOL CLDPerfMode(void);   // 2.1.40: «Режим производительности»
 
+// Secure Keychain storage for secrets (tokens, PIN hashes, session cookies).
+// Uses kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly (never included in backups).
+NSString *CLDSecretGet(NSString *account);
+BOOL CLDSecretSet(NSString *account, NSString *value);   // nil deletes
+void CLDSecretDelete(NSString *account);
+NSString *CLDSecretMigrateFromDefaults(NSString *account, NSUserDefaults *defaults, NSString *legacyKey);
+
+// Strict HTTPS URL validator (blocks cleartext http://, file://, credentials in URL, loopback/private IPs).
+BOOL CLDIsSafeHTTPSURL(NSURL *url);
+BOOL CLDIsSafeHost(NSString *host);
+
 @interface CLDSettings : NSObject
 
 + (instancetype)shared;

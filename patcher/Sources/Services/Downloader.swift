@@ -37,6 +37,9 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
 
     func download(_ url: URL, to dest: URL, headers: [String: String] = [:],
                   progress: @escaping (Int64, Int64) -> Void) async throws -> URL {
+        guard url.scheme?.lowercased() == "https" else {
+            throw DownloadError.http(0)
+        }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
                 if Task.isCancelled {
@@ -61,6 +64,28 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
             self.lock.unlock()
             t?.cancel()
         }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let newURL = request.url, newURL.scheme?.lowercased() == "https" else {
+            completionHandler(nil)
+            return
+        }
+        let origHost = task.originalRequest?.url?.host?.lowercased()
+        let nextHost = newURL.host?.lowercased()
+        if origHost != nextHost {
+            var sanitized = request
+            for h in ["Authorization", "X-MeowTok-Session", "X-MeowTok-Device",
+                      "X-MeowTok-Key", "X-MeowTok-Nonce", "X-MeowTok-Sig"] {
+                sanitized.setValue(nil, forHTTPHeaderField: h)
+            }
+            completionHandler(sanitized)
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,

@@ -5,6 +5,7 @@
 #import "CLDNewYearTheme.h"
 #import "CLDShapes.h"
 #import "CLDInfoCard.h"
+#import "CLDLoc.h"
 
 // The menu's switch. 0.85: one per design system, drawn in the same 34 pt control (its touch area never
 // changes; the drawing may reach a little past it):
@@ -42,8 +43,15 @@
         _knobGlyph.userInteractionEnabled = NO;
         [_knob addSubview:_knobGlyph];
         [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        self.accessibilityValue = CLDL(@"Выключено");
     }
     return self;
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    self.alpha = enabled ? 1.0 : 0.42;
 }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     CGRect hit = CGRectUnion(self.bounds, CGRectInset([self trackRect], -6, -8));
@@ -203,9 +211,15 @@
 - (void)setOn:(BOOL)on { [self setOn:on animated:NO]; }
 - (void)setOn:(BOOL)on animated:(BOOL)animated {
     _on = on;
+    self.accessibilityValue = on ? CLDL(@"Включено") : CLDL(@"Выключено");
     CLDDesign d = CLDTheme.shared.design;
-    BOOL reduce = NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
-    if (!animated || reduce) { [self paint]; return; }
+    if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self paint];
+        [CATransaction commit];
+        return;
+    }
     // The track colour cross-fades (layer action), the knob travels.
     [CATransaction begin];
     [CATransaction setAnimationDuration:d == CLDDesignGlass ? 0.3 : 0.22];
@@ -274,8 +288,12 @@
     if (_pressed == p) return;
     _pressed = p;
     CLDDesign d = CLDTheme.shared.design;
-    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) return;
-    if (d == CLDDesignMaterial) {
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        _knob.transform = CGAffineTransformIdentity;
+        [self paintKnobOnly];
+        return;
+    }
+    if (d == CLDDesignMaterial || d == CLDDesignNewYear) {
         [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{ [self paintKnobOnly]; } completion:nil];
@@ -361,6 +379,7 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
     UIView *_separator;
     UIView *_highlight;
     UIButton *_info;
+    CFTimeInterval _lastTapAt;
 }
 
 - (instancetype)initWithSymbol:(NSString *)symbol
@@ -428,14 +447,42 @@ static UIColor *CLDMixColor(UIColor *a, UIColor *b, CGFloat t) {
         [self addTarget:self action:@selector(touchUp)   forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         [self addTarget:self action:@selector(fire)      forControlEvents:UIControlEventTouchUpInside];
 
+        self.isAccessibilityElement = (trailing != CLDTrailingNone);
         [self applyTheme];
+        [self updateAccessibility];
     }
     return self;
+}
+
+- (void)updateAccessibility {
+    self.isAccessibilityElement = (_below == nil) && (_title.text.length > 0 || _trailing != CLDTrailingNone);
+    if (!self.isAccessibilityElement) return;
+    self.accessibilityLabel = _title.text ?: @"";
+    if (_trailing == CLDTrailingToggle) {
+        self.accessibilityValue = _toggle.isOn ? CLDL(@"Включено") : CLDL(@"Выключено");
+        self.accessibilityHint = _subtitle.text.length ? _subtitle.text : nil;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+    } else if (_trailing == CLDTrailingValueChevron) {
+        self.accessibilityValue = _valueLabel.text ?: @"";
+        self.accessibilityHint = _subtitle.text.length ? _subtitle.text : nil;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+    } else {
+        self.accessibilityValue = nil;
+        self.accessibilityHint = _subtitle.text.length ? _subtitle.text : nil;
+        self.accessibilityTraits = self.onTap ? UIAccessibilityTraitButton : UIAccessibilityTraitStaticText;
+    }
+}
+
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    self.alpha = enabled ? 1.0 : 0.45;
+    _toggle.enabled = enabled;
 }
 
 - (void)setValue:(NSString *)value {
     _value = [value copy];
     _valueLabel.text = value;
+    [self updateAccessibility];
     [self setNeedsLayout];
 }
 - (void)setPreview:(UIView *)preview {
@@ -459,41 +506,60 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     [_below removeFromSuperview];
     _below = below;
     if (below) [self addSubview:below];
+    [self updateAccessibility];
     [self setNeedsLayout];
 }
 - (CGFloat)preferredHeight {
     CLDTheme *t = CLDTheme.shared;
     CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 40;
     if (_below && !_title.text.length && !_symbolName.length) return bh + 24;   // 2.1.26: a preview tile — the picture only
-    if (!CLDM3()) return t.rowHeight + (_below ? bh + 14 : 0);
-    if (_below) return 56 + bh + 14;
-    if (_subtitle.superview && ![self folded]) {
-        CGFloat w = UIScreen.mainScreen.bounds.size.width - 32 - 56 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 90 : 0);
-        CGFloat h = [_subtitle.text boundingRectWithSize:CGSizeMake(MAX(60, w), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
-                                              attributes:@{NSFontAttributeName: [t bodyFontOfSize:14 weight:UIFontWeightRegular]} context:nil].size.height;
-        return h > 22 ? 88 : 72;
+    CGFloat baseW = self.bounds.size.width > 60 ? self.bounds.size.width : MIN(680.0, UIScreen.mainScreen.bounds.size.width - 32.0);
+    CGFloat titleH = _title.font ? ceil(_title.font.lineHeight) : 20.0;
+    if (!CLDM3()) {
+        CGFloat rowBase = MAX(t.rowHeight, titleH + (_subtitle.superview ? 34.0 : 28.0));
+        return rowBase + (_below ? bh + 14 : 0);
     }
-    return 56;
+    if (_below) return MAX(56.0, titleH + 30.0) + bh + 14;
+    if (_subtitle.superview && ![self folded]) {
+        CGFloat w = baseW - 56 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 90 : 0);
+        UIFont *subFont = _subtitle.font ?: [t bodyFontOfSize:13 weight:UIFontWeightRegular];
+        CGFloat h = [_subtitle.text boundingRectWithSize:CGSizeMake(MAX(60, w), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
+                                              attributes:@{NSFontAttributeName: subFont} context:nil].size.height;
+        CGFloat needed = titleH + MIN(h, subFont.lineHeight * 2.2) + 26.0;
+        return MAX(68.0, MIN(96.0, ceil(needed)));
+    }
+    return MAX(58.0, titleH + 34.0);
 }
 - (CLDRowTrailing)trailingKind { return _trailing; }
 - (BOOL)isOn { return _toggle.isOn; }
 - (NSString *)titleText { return _title.text; }
 - (NSString *)subtitleText { return _subtitle.text; }
-- (void)setOn:(BOOL)on { [_toggle setOn:on animated:NO]; [self setNeedsLayout]; }
+- (void)setOn:(BOOL)on { [_toggle setOn:on animated:NO]; [self updateAccessibility]; [self setNeedsLayout]; }
 - (void)setShowSeparator:(BOOL)show { _showSeparator = show; _separator.hidden = !show; }
 
 - (void)toggleChanged {
     [[UISelectionFeedbackGenerator new] selectionChanged];
+    [self updateAccessibility];
     if (_info) {
         [self setNeedsLayout];
-        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4
-                            options:UIViewAnimationOptionBeginFromCurrentState animations:^{ [self layoutIfNeeded]; } completion:nil];
+        if (UIAccessibilityIsReduceMotionEnabled()) [self layoutIfNeeded];
+        else [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4
+                                  options:UIViewAnimationOptionBeginFromCurrentState animations:^{ [self layoutIfNeeded]; } completion:nil];
     }
     if (self.onToggle) self.onToggle(_toggle.isOn);
 }
 - (void)fire {
+    if (_toggle && !self.onTap) {
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        [_toggle setOn:!_toggle.isOn animated:YES];
+        [self toggleChanged];
+        return;
+    }
+    // Prevent accidental rapid double-tap from pushing duplicate screens or double-opening sheets
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - _lastTapAt < 0.24) return;
+    _lastTapAt = now;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    if (_toggle && !self.onTap) { [_toggle setOn:!_toggle.isOn animated:YES]; [self toggleChanged]; return; }
     if (self.onTap) self.onTap();
 }
 
@@ -504,7 +570,14 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _held = held;
     CGPathRef to = CLDTilePath(self.bounds, held ? 16 : _tileTop, held ? 16 : _tileBottom).CGPath;
     UIColor *fill = held ? CLDMixColor(_tileFill, CLDTheme.shared.textPrimary, 0.08) : _tileFill;
-    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { _tile.path = to; _tile.fillColor = fill.CGColor; return; }
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _tile.path = to;
+        _tile.fillColor = fill.CGColor;
+        [CATransaction commit];
+        return;
+    }
     CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"path"];
     a.fromValue = (__bridge id)(_tile.presentationLayer.path ?: _tile.path);
     a.toValue = (__bridge id)to;
@@ -522,6 +595,11 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 - (void)touchDown {
     CLDDesign d = CLDTheme.shared.design;
     if (!_tile.hidden) { [self holdTile:YES]; return; }
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        _highlight.alpha = 1;
+        self.transform = CGAffineTransformIdentity;
+        return;
+    }
     [UIView animateWithDuration:d == CLDDesignNothing ? 0.08 : 0.11 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         self->_highlight.alpha = 1;
         CGFloat sc = (d == CLDDesignGlass) ? 0.975 : 0.986;
@@ -531,6 +609,11 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 - (void)touchUp {
     CLDDesign d = CLDTheme.shared.design;
     if (!_tile.hidden) { [self holdTile:NO]; return; }
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        _highlight.alpha = 0;
+        self.transform = CGAffineTransformIdentity;
+        return;
+    }
     [UIView animateWithDuration:d == CLDDesignNothing ? 0.18 : 0.38 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.45
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ self->_highlight.alpha = 0; self.transform = CGAffineTransformIdentity; } completion:nil];
@@ -767,6 +850,8 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         [self.layer addSublayer:_outline];
         self.clipsToBounds = YES;
         [self addTarget:self action:@selector(tapped:forEvent:) forControlEvents:UIControlEventTouchUpInside];
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
         [self paint];
     }
     return self;
@@ -774,13 +859,42 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
 - (void)setChosen:(NSInteger)chosen { _chosen = chosen; [self paint]; [self setNeedsLayout]; }
 - (void)paint {
     CLDTheme *t = CLDTheme.shared;
-    self.backgroundColor = [t.surface2 ?: t.surface colorWithAlphaComponent:0.95];
-    _outline.strokeColor = [t.accentBright colorWithAlphaComponent:0.22].CGColor;
-    _fill.backgroundColor = t.accentPillBg ?: t.accentBright;
-    _fill.layer.shadowColor = t.accentBright.CGColor;
-    _fill.layer.shadowOpacity = 0.28;
-    _fill.layer.shadowRadius = 8;
-    _fill.layer.shadowOffset = CGSizeMake(0, 2);
+    BOOL nothing = (t.design == CLDDesignNothing);
+    BOOL glass = (t.design == CLDDesignGlass);
+    BOOL ny = (t.design == CLDDesignNewYear);
+    if (nothing) {
+        self.backgroundColor = t.surface2 ?: t.surface;
+        _outline.strokeColor = t.hairline.CGColor;
+        _fill.backgroundColor = t.textPrimary;
+        _fill.layer.shadowOpacity = 0.0;
+    } else if (glass) {
+        self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.08];
+        _outline.strokeColor = [UIColor colorWithWhite:1 alpha:0.22].CGColor;
+        _fill.backgroundColor = [t.accentBright colorWithAlphaComponent:0.88];
+        _fill.layer.shadowColor = t.accentBright.CGColor;
+        _fill.layer.shadowOpacity = 0.24;
+        _fill.layer.shadowRadius = 8;
+        _fill.layer.shadowOffset = CGSizeMake(0, 2);
+    } else if (ny) {
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        UIColor *gold = [CLDTheme colorFromHex:pal.accent];
+        self.backgroundColor = [[CLDTheme colorFromHex:pal.surface2] colorWithAlphaComponent:0.95];
+        _outline.strokeColor = [gold colorWithAlphaComponent:0.35].CGColor;
+        _fill.backgroundColor = [CLDTheme colorFromHex:pal.secondary];
+        _fill.layer.shadowColor = gold.CGColor;
+        _fill.layer.shadowOpacity = 0.28;
+        _fill.layer.shadowRadius = 8;
+        _fill.layer.shadowOffset = CGSizeMake(0, 2);
+    } else {
+        self.backgroundColor = [(t.surface2 ?: t.surface) colorWithAlphaComponent:0.95];
+        _outline.strokeColor = [t.accentBright colorWithAlphaComponent:0.22].CGColor;
+        _fill.backgroundColor = t.accentPillBg ?: t.accentBright;
+        _fill.layer.shadowColor = t.accentBright.CGColor;
+        _fill.layer.shadowOpacity = 0.28;
+        _fill.layer.shadowRadius = 8;
+        _fill.layer.shadowOffset = CGSizeMake(0, 2);
+    }
+    UIColor *activeFg = nothing ? t.bg : (glass ? UIColor.whiteColor : (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().frost] : (t.accentPillFg ?: t.bg)));
     for (NSUInteger i = 0; i < _parts.count; i++) {
         BOOL on = (NSInteger)i == _chosen;
         NSString *lbl = _labels[i];
@@ -789,7 +903,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         _parts[i].font = mono
             ? [UIFont monospacedSystemFontOfSize:12.5 weight:(on ? UIFontWeightBold : UIFontWeightMedium)]
             : [t displayFontOfSize:13.5 weight:(on ? UIFontWeightBold : UIFontWeightMedium)];
-        _parts[i].textColor = on ? (t.accentPillFg ?: t.bg) : t.textPrimary;
+        _parts[i].textColor = on ? activeFg : t.textPrimary;
+    }
+    if (_chosen >= 0 && _chosen < (NSInteger)_labels.count) {
+        self.accessibilityValue = _labels[(NSUInteger)_chosen];
     }
 }
 - (void)layoutSubviews {
@@ -820,13 +937,19 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     if (i < 0 || i >= (NSInteger)_parts.count || i == _chosen) return;
     [[UISelectionFeedbackGenerator new] selectionChanged];
     _chosen = i;
-    _fill.transform = CGAffineTransformMakeScale(0.94, 0.94);
-    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.68 initialSpringVelocity:0.55 options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
+    if (UIAccessibilityIsReduceMotionEnabled()) {
         [self paint];
         [self layoutSubviews];
-        self->_fill.transform = CGAffineTransformIdentity;
-    } completion:nil];
+    } else {
+        _fill.transform = CGAffineTransformMakeScale(0.94, 0.94);
+        [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.68 initialSpringVelocity:0.55
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            [self paint];
+            [self layoutSubviews];
+            self->_fill.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
     if (self.onPick) self.onPick(i);
 }
 @end
@@ -949,7 +1072,13 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
     [[UISelectionFeedbackGenerator new] selectionChanged];
     _chosen = i;
     _needsStyle = YES;
-    [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.3 options:0 animations:^{ [self refreshTiles]; } completion:nil];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [self refreshTiles];
+    } else {
+        [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.3
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ [self refreshTiles]; } completion:nil];
+    }
     if (self.onPick) self.onPick(i);
 }
 @end

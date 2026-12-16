@@ -360,9 +360,15 @@ BOOL CLDModDisabled(void);
         CLDFlexApply();
         [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) { CLDFlexApply(); }];
-        // The log survives a crash / relaunch: saved whenever TikTok leaves the screen.
+        // The log survives a crash / relaunch only when the developer inspector is explicitly enabled.
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) {
+            if (![CLDSettings.shared boolForKey:kFlexKey]) {
+                if ([NSUserDefaults.standardUserDefaults objectForKey:@"cld.flex.lastLog"]) {
+                    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"cld.flex.lastLog"];
+                }
+                return;
+            }
             NSString *d = [CLDLogger dump];
             if (d.length > 200000) d = [d substringFromIndex:d.length - 200000];
             [NSUserDefaults.standardUserDefaults setObject:d forKey:@"cld.flex.lastLog"];

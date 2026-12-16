@@ -133,6 +133,7 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 
 // Auto-publish (granting device only)
 - (BOOL)hasPublishToken;
+- (NSString *)publishToken;
 - (void)setPublishToken:(NSString *)token;      // empty → forget
 - (NSString *)publishStatus;                    // last result, for the panel
 - (void)publishNow;

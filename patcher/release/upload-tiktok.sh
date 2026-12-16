@@ -22,9 +22,15 @@ WSL() { "$@"; }   # was: wsl -d Ubuntu-24.04 -u dev -e … ; now runs directly
 # 0.91: the own server keeps the IPA as ONE file (/var/lib/meowtok/tiktok/<name>, streamed with Range support);
 # only the feed is a "key" (/var/lib/meowtok/releases/releases.json). No chunks any more.
 KVPUT() {
+  local key="$1"
+  if [[ ! "$key" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$key" == *..* ]] || [[ "$key" == /* ]]; then
+    echo "bad key: $key" >&2; return 1
+  fi
+  local qkey
+  printf -v qkey '%q' "$key"
   local i
   for i in 1 2 3; do
-    ssh "${SSHK[@]}" "$SRV" "set -e; f='/var/lib/meowtok/releases/$1'; mkdir -p \"\$(dirname \"\$f\")\"; cat > \"\$f.up\"; chown meowtok:meowtok \"\$f.up\"; mv \"\$f.up\" \"\$f\"" < "$2" && return 0
+    ssh "${SSHK[@]}" "$SRV" "set -e; f=\"/var/lib/meowtok/releases/\"$qkey; mkdir -p \"\$(dirname \"\$f\")\"; cat > \"\$f.up\"; chown meowtok:meowtok \"\$f.up\"; mv \"\$f.up\" \"\$f\"" < "$2" && return 0
     echo "  retry $i for $1"; sleep $((i * 3))
   done
   return 1
@@ -59,16 +65,24 @@ EOF
 echo "$META"
 VER="$(echo "$META" | sed 's/.*"version": "\([^"]*\)".*/\1/')"
 N="$(echo "$META" | sed 's/.*"chunks": \([0-9]*\).*/\1/')"
+SHA="$(echo "$META" | sed 's/.*"sha256": "\([0-9a-f]*\)".*/\1/')"
+if [[ ! "$VER" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+  echo "invalid TikTok CFBundleShortVersionString: $VER" >&2; exit 1
+fi
+if [[ ! "$SHA" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "invalid SHA-256 digest: $SHA" >&2; exit 1
+fi
 NAME="TikTok-$VER.ipa"
 
 # 2. The whole file (rsync resumes a dropped upload), checked by SHA-256 on the server, then renamed into
 #    place: the file is only served once it is complete and correct.
-SHA="$(echo "$META" | sed 's/.*"sha256": "\([0-9a-f]*\)".*/\1/')"
 for i in 1 2 3; do
   rsync -e "ssh ${SSHK[*]}" --partial --inplace -t "$IPA" "$SRV:/var/lib/meowtok/tiktok/.$NAME.up" && break
   echo "  retry $i"; sleep $((i * 5))
 done
-ssh "${SSHK[@]}" "$SRV" "set -e; cd /var/lib/meowtok/tiktok; echo '$SHA  .$NAME.up' | sha256sum -c --quiet; chown meowtok:meowtok '.$NAME.up'; mv '.$NAME.up' '$NAME'" \
+printf -v QNAME '%q' "$NAME"
+printf -v QSHA '%q' "$SHA"
+ssh "${SSHK[@]}" "$SRV" "set -e; cd /var/lib/meowtok/tiktok; printf '%s  .%s.up\n' $QSHA $QNAME | sha256sum -c --quiet; chown meowtok:meowtok \".$NAME.up\"; mv \".$NAME.up\" $QNAME" \
   || { echo "upload/checksum failed"; exit 1; }
 
 # 3. Feed: asset on every release built for this TikTok version.

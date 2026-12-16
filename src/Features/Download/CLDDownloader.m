@@ -222,13 +222,57 @@ static NSInteger CLDGearHeight(NSString *gear) {
     [self startURL:urlStr expected:[CLDDownloader expectedSizeForAweme:aweme] title:CLDL(@"Видео") subtitle:CLDL(@"без водяного знака")];
 }
 
+static NSURL *CLDSafeMediaURL(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class] || !raw.length || raw.length > 4096) return nil;
+    NSURL *u = [NSURL URLWithString:raw];
+    if (!u) return nil;
+    NSString *sc = u.scheme.lowercaseString;
+    if ([sc isEqualToString:@"http"]) {
+        NSURLComponents *c = [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO];
+        c.scheme = @"https";
+        u = c.URL;
+    }
+    return CLDIsSafeHTTPSURL(u) ? u : nil;
+}
+
+static BOOL CLDHasFreeDiskSpace(uint64_t requiredBytes) {
+    NSURL *tmp = [NSURL fileURLWithPath:NSTemporaryDirectory()];
+    NSNumber *avail = nil;
+    if ([tmp getResourceValue:&avail forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil] && avail) {
+        return avail.unsignedLongLongValue >= requiredBytes;
+    }
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfFileSystemForPath:NSTemporaryDirectory() error:nil];
+    NSNumber *freeSize = attrs[NSFileSystemFreeSize];
+    return !freeSize || freeSize.unsignedLongLongValue >= requiredBytes;
+}
+
+static BOOL CLDHasValidAudioHeader(NSURL *fileURL) {
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingFromURL:fileURL error:nil];
+    if (!fh) return NO;
+    NSData *head = [fh readDataOfLength:16];
+    [fh closeFile];
+    if (head.length < 12) return NO;
+    const uint8_t *b = head.bytes;
+    if (!memcmp(b, "ID3", 3)) return YES;                         // MP3 with ID3
+    if (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) return YES;        // MP3 / AAC ADTS frame sync
+    if (!memcmp(b + 4, "ftyp", 4)) return YES;                    // M4A / MP4 audio
+    if (!memcmp(b, "OggS", 4) || !memcmp(b, "fLaC", 4)) return YES;
+    if (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVE", 4)) return YES;
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:fileURL options:nil];
+    return [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
+}
+
+static const int64_t kCLDMaxVideoBytes = 500LL * 1024 * 1024;
+static const int64_t kCLDMaxAudioBytes = 50LL * 1024 * 1024;
+static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
+
 - (void)downloadAudioFromAweme:(AWEAwemeModel *)aweme {
     if (self.busy) { return; }
     NSString *urlStr = nil, *name = nil;
     long long size = 0;
     @try {
         AWEMusicModel *m = aweme.music;
-        for (NSString *u in m.playURL.URLList) { if ([u hasPrefix:@"http"]) { urlStr = u; break; } }
+        for (NSString *u in m.playURL.URLList) { if (CLDSafeMediaURL(u)) { urlStr = u; break; } }
         name = m.musicName;
         size = m.playURL.remoteFileSize;
     } @catch (NSException *e) { CLDLog(@"resolve audio failed: %@", e.reason); }
@@ -236,16 +280,27 @@ static NSInteger CLDGearHeight(NSString *gear) {
 
     NSString *ext = [NSURL URLWithString:urlStr].pathExtension.lowercaseString;
     if (![@[@"mp3", @"m4a", @"aac", @"wav"] containsObject:ext]) ext = @"m4a";
-    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:?%*|\"<>\n\r"];
-    NSString *base = [[(name.length ? name : @"TikTok sound") componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
-    if (base.length > 60) base = [base substringToIndex:60];
+    NSMutableCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:@"/\\:?%*|\"<>\n\r\0"] mutableCopy];
+    [bad formUnionWithCharacterSet:NSCharacterSet.controlCharacterSet];
+    NSString *rawName = name.length ? name : @"TikTok sound";
+    NSString *base = [[rawName componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
+    base = [base stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@". "]];
+    if (base.length > 60) {
+        NSRange rng = [base rangeOfComposedCharacterSequenceAtIndex:60];
+        base = [base substringToIndex:rng.location];
+    }
+    if (!base.length) base = @"TikTok sound";
     self.audioFileName = [NSString stringWithFormat:@"%@.%@", base, ext];
     [self startURL:urlStr expected:size title:CLDL(@"Аудио") subtitle:name.length ? name : CLDL(@"звук из видео")];
 }
 
 - (void)startURL:(NSString *)urlStr expected:(long long)expected title:(NSString *)title subtitle:(NSString *)subtitle {
-    NSURL *url = [NSURL URLWithString:urlStr];
+    NSURL *url = CLDSafeMediaURL(urlStr);
     if (!url) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Некорректная ссылка")]; return; }
+    int64_t limit = self.audioFileName ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
+    if (expected > limit) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Файл слишком большой")]; return; }
+    uint64_t needSpace = (uint64_t)(expected > 0 ? expected * 2LL : 20LL * 1024 * 1024) + (80ULL * 1024 * 1024);
+    if (!CLDHasFreeDiskSpace(needSpace)) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Недостаточно места на диске")]; return; }
 
     self.busy = YES;
     self.expectedBytes = expected;
@@ -257,7 +312,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
         cfg.timeoutIntervalForRequest = 25.0;
         cfg.timeoutIntervalForResource = 120.0;
         cfg.HTTPAdditionalHeaders = @{ @"User-Agent": kCLDMobileUA };
-        self.session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
+        self.session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:NSOperationQueue.mainQueue];
     }
     [[self.session downloadTaskWithURL:url] resume];
     CLDLog(@"download started: %@", url.host);
@@ -267,7 +322,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
     while (self.videoFallbacks.count > 0) {
         NSString *next = self.videoFallbacks.firstObject;
         [self.videoFallbacks removeObjectAtIndex:0];
-        NSURL *u = [NSURL URLWithString:next];
+        NSURL *u = CLDSafeMediaURL(next);
         if (u) {
             CLDLog(@"download: trying fallback url (%lu left): %@", (unsigned long)self.videoFallbacks.count, u.host);
             [[self.session downloadTaskWithURL:u] resume];
@@ -385,7 +440,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
 
 - (void)fetchURLs:(NSArray<NSString *> *)urls index:(NSUInteger)k withReferer:(BOOL)withRef done:(void (^)(UIImage *))done {
     if (k >= urls.count) { done(nil); return; }
-    NSURL *url = [NSURL URLWithString:urls[k]];
+    NSURL *url = CLDSafeMediaURL(urls[k]);
     if (!url) { [self fetchURLs:urls index:k + 1 withReferer:NO done:done]; return; }
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
     r.timeoutInterval = 18.0;
@@ -393,7 +448,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
     if (withRef) [r setValue:@"https://www.tiktok.com/" forHTTPHeaderField:@"Referer"];
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        UIImage *img = (d.length > 32 && code < 400) ? CLDDecodeImageData(d) : nil;
+        UIImage *img = (d.length > 32 && d.length <= kCLDMaxPhotoBytes && code >= 200 && code < 300) ? CLDDecodeImageData(d) : nil;
         if (img) {
             done(img);
         } else if (!withRef && (code == 403 || code == 401)) {
@@ -411,39 +466,58 @@ static NSInteger CLDGearHeight(NSString *gear) {
                                            didWriteData:(int64_t)bytesWritten
                                       totalBytesWritten:(int64_t)total
                               totalBytesExpectedToWrite:(int64_t)expected {
+    int64_t limit = self.audioFileName ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
+    if (total > limit || (expected > 0 && expected > limit)) {
+        CLDLog(@"download aborted: size exceeded cap (%lld / %lld)", total, limit);
+        [task cancel];
+        return;
+    }
     int64_t denom = expected > 0 ? expected : self.expectedBytes;
     double frac = denom > 0 ? (double)total / (double)denom : 0.0;
-    dispatch_async(dispatch_get_main_queue(), ^{ [self.hud setProgress:frac]; });
+    [self.hud setProgress:frac];
 }
 
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task
                               didFinishDownloadingToURL:(NSURL *)location {
-    NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 200;
-    if (status >= 400) {
+    NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 0;
+    if (status < 200 || status >= 300) {
         CLDLog(@"download http %ld", (long)status);
         if (!self.audioFileName && [self tryNextVideoFallback]) return;
-        dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:[NSString stringWithFormat:CLDL(@"Сервер ответил %ld"), (long)status]]; [self finishBusy]; });
+        [self.hud failWithTitle:[NSString stringWithFormat:CLDL(@"Сервер ответил %ld"), (long)status]];
+        [self finishBusy];
         return;
     }
     // Move into tmp under a real extension (location is deleted when this returns).
-    NSString *name = self.audioFileName ?: [NSString stringWithFormat:@"meowtok_%.0f.mp4", NSDate.date.timeIntervalSince1970];
-    NSURL *dst = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name]];
+    NSString *name = self.audioFileName ?: [NSString stringWithFormat:@"meowtok_%@.mp4", NSUUID.UUID.UUIDString];
+    NSURL *dst = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name.lastPathComponent]];
     [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
     NSError *moveErr = nil;
     [NSFileManager.defaultManager moveItemAtURL:location toURL:dst error:&moveErr];
     if (moveErr) {
         if (!self.audioFileName && [self tryNextVideoFallback]) return;
-        dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка файла")]; [self finishBusy]; });
+        [self.hud failWithTitle:CLDL(@"Ошибка файла")];
+        [self finishBusy];
         return;
     }
     unsigned long long fsize = [[NSFileManager.defaultManager attributesOfItemAtPath:dst.path error:nil] fileSize];
-    if (fsize < 4096) {
+    int64_t limit = self.audioFileName ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
+    if (fsize < 4096 || (int64_t)fsize > limit) {
         [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
         if (!self.audioFileName && [self tryNextVideoFallback]) return;
-        dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Пустой файл с сервера")]; [self finishBusy]; });
+        [self.hud failWithTitle:CLDL(@"Пустой файл с сервера")];
+        [self finishBusy];
         return;
     }
-    if (self.audioFileName) { [self shareAudioFile:dst]; return; }
+    if (self.audioFileName) {
+        if (!CLDHasValidAudioHeader(dst)) {
+            [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+            [self.hud failWithTitle:CLDL(@"Некорректный аудиофайл")];
+            [self finishBusy];
+            return;
+        }
+        [self shareAudioFile:dst];
+        return;
+    }
     // Check that the downloaded MP4 actually has video + audio tracks and is compatible with iOS Photos
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
     BOOL hasVideo = [asset tracksWithMediaType:AVMediaTypeVideo].count > 0;
@@ -459,7 +533,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
         AVAssetExportSession *exp = [AVAssetExportSession exportSessionWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
         if (exp) {
             NSURL *compat = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-                             [NSString stringWithFormat:@"meowtok_compat_%.0f.mp4", NSDate.date.timeIntervalSince1970]]];
+                             [NSString stringWithFormat:@"meowtok_compat_%@.mp4", NSUUID.UUID.UUIDString]]];
             [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
             exp.outputURL = compat;
             exp.outputFileType = AVFileTypeMPEG4;
@@ -495,7 +569,11 @@ static NSInteger CLDGearHeight(NSString *gear) {
         [self.hud finishWithTitle:CLDL(@"Готово") subtitle:CLDL(@"выберите, куда сохранить")];
         [self finishBusy];
         UIViewController *top = [CLDDownloader topViewController];
-        if (!top) { CLDLog(@"audio: no presenter"); return; }
+        if (!top) {
+            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+            CLDLog(@"audio: no presenter");
+            return;
+        }
         UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[ fileURL ] applicationActivities:nil];
         avc.completionWithItemsHandler = ^(__unused UIActivityType type, __unused BOOL done, __unused NSArray *items, __unused NSError *err) {
             [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];

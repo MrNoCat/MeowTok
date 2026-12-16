@@ -81,26 +81,18 @@ static BOOL CLDCheckInternetReachable(void) {
     return (reachable && !needsConn);
 }
 
-#pragma mark - Dynamic Keychain Helper (via dlsym, No Extra Linker Flags Needed)
-
-static NSString * const kKeychainService = @"com.meowtok.streak.server.auth";
+#pragma mark - Keychain Token Cleanup Helper
 
 static void CLDKeychainSaveToken(NSString *accountUID, NSString * _Nullable token) {
     if (!accountUID.length) return;
     NSUserDefaults *db = [[NSUserDefaults alloc] initWithSuiteName:kSuite] ?: NSUserDefaults.standardUserDefaults;
-    NSString *fallbackKey = [NSString stringWithFormat:@"streak.auth.token.%@", accountUID];
+    NSString *key = [NSString stringWithFormat:@"streak.auth.token.%@", accountUID];
     if (token.length) {
-        [db setObject:token forKey:fallbackKey];
+        if (CLDSecretSet(key, token)) [db removeObjectForKey:key];
     } else {
-        [db removeObjectForKey:fallbackKey];
+        CLDSecretDelete(key);
+        [db removeObjectForKey:key];
     }
-}
-
-static NSString * _Nullable CLDKeychainLoadToken(NSString *accountUID) {
-    if (!accountUID.length) return nil;
-    NSUserDefaults *db = [[NSUserDefaults alloc] initWithSuiteName:kSuite] ?: NSUserDefaults.standardUserDefaults;
-    NSString *fallbackKey = [NSString stringWithFormat:@"streak.auth.token.%@", accountUID];
-    return [db stringForKey:fallbackKey];
 }
 
 #pragma mark - Model Implementations
@@ -2748,73 +2740,19 @@ static NSString *CLDConfiguredText(NSString *raw) {
 }
 
 - (void)markSettingsModifiedForServerSync {
-    NSString *endpoint = [_db stringForKey:kServerEndpointKey];
-    if (!endpoint.length) return;
-    NSString *hash = NSUUID.UUID.UUIDString;
-    [_db setObject:hash forKey:kServerPendingHashKey];
-    [_db setInteger:CLDStreakServerSyncStatePendingOffline forKey:kServerSyncStateKey];
-    if (self.isNetworkReachable) {
-        [self syncSettingsWithServerIfPossible];
-    }
+    // Legacy server sync disabled: wipe any stale endpoint/token from previous versions.
+    if ([_db objectForKey:kServerEndpointKey]) [_db removeObjectForKey:kServerEndpointKey];
+    if ([_db objectForKey:kServerPendingHashKey]) [_db removeObjectForKey:kServerPendingHashKey];
+    [_db setInteger:CLDStreakServerSyncStateDisabled forKey:kServerSyncStateKey];
 }
 
 - (void)syncSettingsWithServerIfPossible {
-    NSString *endpoint = [_db stringForKey:kServerEndpointKey];
-    NSString *pendingHash = [_db stringForKey:kServerPendingHashKey];
-    if (!endpoint.length || !pendingHash.length || !self.isNetworkReachable) return;
-
+    // Legacy unvalidated server sync disabled to prevent credential/contact exfiltration.
+    if ([_db objectForKey:kServerEndpointKey]) [_db removeObjectForKey:kServerEndpointKey];
+    if ([_db objectForKey:kServerPendingHashKey]) [_db removeObjectForKey:kServerPendingHashKey];
     NSString *acc = [self currentAccountUID];
-    NSString *token = CLDKeychainLoadToken(acc);
-    if (!token.length) {
-        [_db setInteger:CLDStreakServerSyncStateAuthExpired forKey:kServerSyncStateKey];
-        return;
-    }
-
-    NSURL *url = [NSURL URLWithString:endpoint];
-    if (!url) {
-        [_db setInteger:CLDStreakServerSyncStateError forKey:kServerSyncStateKey];
-        return;
-    }
-
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
-                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                   timeoutInterval:10.0];
-    req.HTTPMethod = @"POST";
-    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    [req setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
-
-    NSDictionary *payload = @{
-        @"accountUID": acc,
-        @"enabled": @(self.isEnabled),
-        @"hour": @(self.scheduledHour),
-        @"minute": @(self.scheduledMinute),
-        @"timeZone": NSTimeZone.localTimeZone.name,
-        @"recipientMode": @(self.recipientMode),
-        @"excludedUIDs": [[self excludedUIDSetForAccount:acc] allObjects],
-        @"selectedUIDs": [[self selectedUIDSetForAccount:acc] allObjects],
-        @"contentType": @(self.contentType),
-        @"stickerID": self.selectedStickerID ?: @"",
-        @"customText": self.customText ?: @"🔥",
-        @"syncHash": pendingHash
-    };
-    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
-
-    [[NSURLSession.sharedSession dataTaskWithRequest:req
-                                   completionHandler:^(__unused NSData *data, NSURLResponse *resp, NSError *err) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSHTTPURLResponse *http = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
-            if (!err && http.statusCode >= 200 && http.statusCode < 300) {
-                if ([[self->_db stringForKey:kServerPendingHashKey] isEqualToString:pendingHash]) {
-                    [self->_db removeObjectForKey:kServerPendingHashKey];
-                    [self->_db setInteger:CLDStreakServerSyncStateSynced forKey:kServerSyncStateKey];
-                }
-            } else if (http.statusCode == 401 || http.statusCode == 403) {
-                [self->_db setInteger:CLDStreakServerSyncStateAuthExpired forKey:kServerSyncStateKey];
-            } else {
-                [self->_db setInteger:CLDStreakServerSyncStateError forKey:kServerSyncStateKey];
-            }
-        });
-    }] resume];
+    if (acc.length) CLDKeychainSaveToken(acc, nil);
+    [_db setInteger:CLDStreakServerSyncStateDisabled forKey:kServerSyncStateKey];
 }
 
 #pragma mark - Built-In Self-Test Verification Suite (All 11 Required Scenarios)

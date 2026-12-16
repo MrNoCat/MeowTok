@@ -164,7 +164,13 @@ enum IPAPatcher {
                 dup.append(empty)
             }
         }
-        defer { dup.forEach { free($0) } }
+        defer {
+            for p in dup {
+                let n = strlen(p)
+                if n > 0 { _ = memset(p, 0, n) }
+                free(p)
+            }
+        }
         return body(dup.map { UnsafePointer($0) })
     }
 

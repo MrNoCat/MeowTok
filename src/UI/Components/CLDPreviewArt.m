@@ -61,6 +61,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
         self.isAccessibilityElement = YES;
         self.accessibilityLabel = CLDL(@"Как выглядит лента");
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:CLDSettingsDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reduceMotionChanged:) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     }
     return self;
 }
@@ -77,6 +78,13 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     dispatch_async(dispatch_get_main_queue(), ^{ [self readSettings:self.window != nil]; });
 }
 
+- (void)reduceMotionChanged:(__unused NSNotification *)n {
+    if (!UIAccessibilityIsReduceMotionEnabled()) return;
+    [_link invalidate];
+    _link = nil;
+    [self readSettings:NO];
+}
+
 - (void)readSettings:(BOOL)animate {
     CLDSettings *s = CLDSettings.shared;
     _ambient.want = [s boolForKey:@"video.ambient"];
@@ -87,7 +95,7 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
     CLDEase *all[] = { &_ambient, &_liked, &_date, &_info, &_capsule };
     BOOL moves = NO;
     for (int i = 0; i < 5; i++) if (fabs(all[i]->want - all[i]->now) > 0.001) moves = YES;
-    if (!animate || NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) {
+    if (!animate || UIAccessibilityIsReduceMotionEnabled()) {
         for (int i = 0; i < 5; i++) all[i]->now = all[i]->want;
         [self setNeedsDisplay];
         return;

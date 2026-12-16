@@ -57,17 +57,50 @@
     return self;
 }
 
+- (BOOL)checkIntegrityAndMigrate {
+    if (!_db) return NO;
+    BOOL healthy = NO;
+    sqlite3_stmt *qst = NULL;
+    if (sqlite3_prepare_v2(_db, "PRAGMA quick_check(1);", -1, &qst, NULL) == SQLITE_OK) {
+        if (sqlite3_step(qst) == SQLITE_ROW) {
+            const unsigned char *res = sqlite3_column_text(qst, 0);
+            healthy = (res && strcmp((const char *)res, "ok") == 0);
+        }
+        sqlite3_finalize(qst);
+    }
+    return healthy;
+}
+
 - (void)openDB {
     if (_db) return;
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
     NSString *dir = [docs stringByAppendingPathComponent:@"meowtok"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES
+                                             attributes:@{ NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication }
+                                                  error:nil];
     NSString *path = [dir stringByAppendingPathComponent:@"tiktokblock.sqlite"];
-    if (sqlite3_open(path.UTF8String, &_db) != SQLITE_OK) {
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION;
+    if (sqlite3_open_v2(path.UTF8String, &_db, flags, NULL) != SQLITE_OK) {
         CLDLog(@"tiktokblock db: open failed");
         if (_db) { sqlite3_close(_db); _db = NULL; }
         return;
     }
+    sqlite3_busy_timeout(_db, 3000);
+    if (![self checkIntegrityAndMigrate]) {
+        CLDLog(@"tiktokblock db: corruption detected, recreating database");
+        sqlite3_close(_db);
+        _db = NULL;
+        for (NSString *suf in @[@"", @"-wal", @"-shm"]) {
+            [NSFileManager.defaultManager removeItemAtPath:[path stringByAppendingString:suf] error:nil];
+        }
+        if (sqlite3_open_v2(path.UTF8String, &_db, flags, NULL) != SQLITE_OK) {
+            if (_db) { sqlite3_close(_db); _db = NULL; }
+            return;
+        }
+        sqlite3_busy_timeout(_db, 3000);
+    }
+    // Exclude viewing-history cache DB from iCloud/iTunes backups.
+    [[NSURL fileURLWithPath:path] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     const char *schema =
         "PRAGMA journal_mode=WAL;"
         "CREATE TABLE IF NOT EXISTS segments ("
@@ -92,8 +125,11 @@
         "  is_manual INTEGER NOT NULL DEFAULT 0,"
         "  day_key TEXT NOT NULL,"
         "  created_at REAL NOT NULL"
-        ");";
-    sqlite3_exec(_db, schema, NULL, NULL, NULL);
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_skip_events_day ON skip_events(day_key);";
+    if (sqlite3_exec(_db, schema, NULL, NULL, NULL) != SQLITE_OK) {
+        CLDLog(@"tiktokblock db: schema init error");
+    }
     // Schema migration v2 (MeowTok 1.3.0): add segment_id column & purge legacy <3.5s / old subtitle false positives.
     int uver = 0;
     sqlite3_stmt *vst = NULL;
@@ -168,14 +204,17 @@ static NSString *CLDDayKeyNow(void) {
     dispatch_async(_q, ^{
         [self openDB];
         if (!self->_db) return;
-        sqlite3_exec(self->_db, "BEGIN TRANSACTION;", NULL, NULL, NULL);
+        if (sqlite3_exec(self->_db, "BEGIN IMMEDIATE TRANSACTION;", NULL, NULL, NULL) != SQLITE_OK) return;
+        BOOL txOK = YES;
         sqlite3_stmt *del = NULL;
         if (sqlite3_prepare_v2(self->_db, "DELETE FROM segments WHERE video_id = ?;", -1, &del, NULL) == SQLITE_OK) {
             sqlite3_bind_text(del, 1, vid.UTF8String, -1, SQLITE_TRANSIENT);
-            sqlite3_step(del);
+            if (sqlite3_step(del) != SQLITE_DONE) txOK = NO;
             sqlite3_finalize(del);
+        } else {
+            txOK = NO;
         }
-        if (copy.count) {
+        if (txOK && copy.count) {
             sqlite3_stmt *ins = NULL;
             const char *sql = "INSERT INTO segments(video_id, start_sec, end_sec, category, source, language, confidence, verified, created_at, segment_id) VALUES(?,?,?,?,?,?,?,?,?,?);";
             if (sqlite3_prepare_v2(self->_db, sql, -1, &ins, NULL) == SQLITE_OK) {
@@ -192,14 +231,22 @@ static NSString *CLDDayKeyNow(void) {
                     sqlite3_bind_int(ins, 8, s.verified ? 1 : 0);
                     sqlite3_bind_double(ins, 9, now);
                     sqlite3_bind_text(ins, 10, (s.segmentID ?: @"").UTF8String, -1, SQLITE_TRANSIENT);
-                    sqlite3_step(ins);
+                    if (sqlite3_step(ins) != SQLITE_DONE) { txOK = NO; break; }
                 }
                 sqlite3_finalize(ins);
+            } else {
+                txOK = NO;
             }
         }
         // Keep cache bounded to the latest ~2000 segment rows.
-        sqlite3_exec(self->_db, "DELETE FROM segments WHERE rowid NOT IN (SELECT rowid FROM segments ORDER BY created_at DESC LIMIT 2000);", NULL, NULL, NULL);
-        sqlite3_exec(self->_db, "COMMIT;", NULL, NULL, NULL);
+        if (txOK) {
+            sqlite3_exec(self->_db, "DELETE FROM segments WHERE rowid NOT IN (SELECT rowid FROM segments ORDER BY created_at DESC LIMIT 2000);", NULL, NULL, NULL);
+            if (sqlite3_exec(self->_db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+                sqlite3_exec(self->_db, "ROLLBACK;", NULL, NULL, NULL);
+            }
+        } else {
+            sqlite3_exec(self->_db, "ROLLBACK;", NULL, NULL, NULL);
+        }
         [self reloadSegmentCountOnQueue];
     });
 }
@@ -245,6 +292,8 @@ static NSString *CLDDayKeyNow(void) {
             sqlite3_step(st);
             sqlite3_finalize(st);
         }
+        // Keep skip_events bounded to latest 10,000 rows to prevent unbounded growth.
+        sqlite3_exec(self->_db, "DELETE FROM skip_events WHERE id NOT IN (SELECT id FROM skip_events ORDER BY id DESC LIMIT 10000);", NULL, NULL, NULL);
         [self reloadStatsOnQueue];
     });
 }

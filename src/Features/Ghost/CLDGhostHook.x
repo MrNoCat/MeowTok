@@ -716,12 +716,17 @@ static void CLDInstallGhostNetworkFilter(void) {
             NSString *lp = u.path.lowercaseString;
             NSString *kind = nil;
             if (!CLDGhostShouldDropPath(lp, &kind)) return;
-            NSURLComponents *comp = [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO];
-            if (!comp) return;
-            comp.path = @"/aweme/v1/cld_ghost_drop";
-            NSURL *nu = comp.URL;
-            if (nu && [req respondsToSelector:@selector(setURL:)]) {
-                [req setURL:nu];
+            // Sinkhole dropped requests to non-routable loopback with scrubbed query/body/headers
+            // so zero telemetry, identifiers, or mod path fingerprints ever leave the device.
+            NSURL *sink = [NSURL URLWithString:@"https://127.0.0.1:1/"];
+            if (sink && [req respondsToSelector:@selector(setURL:)]) {
+                [req setURL:sink];
+                if ([req respondsToSelector:@selector(setHTTPBody:)]) {
+                    @try { [req setHTTPBody:nil]; } @catch (__unused NSException *e) {}
+                }
+                if ([req respondsToSelector:@selector(setAllHTTPHeaderFields:)]) {
+                    @try { [req setAllHTTPHeaderFields:@{}]; } @catch (__unused NSException *e) {}
+                }
                 CLDGhostNote(kind ?: @"ghost request");
             }
         } @catch (__unused NSException *e) {}

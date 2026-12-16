@@ -16,9 +16,12 @@ static NSUInteger CLDMoveAll(NSURL *from, NSURL *to, NSSet<NSString *> *skip) {
     NSUInteger n = 0;
     for (NSString *name in items) {
         if ([skip containsObject:name.lowercaseString]) continue;
+        NSURL *src = [from URLByAppendingPathComponent:name];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:src.path error:nil];
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) continue;
         NSURL *dst = [to URLByAppendingPathComponent:name];
         if ([fm fileExistsAtPath:dst.path]) continue;
-        if ([fm moveItemAtURL:[from URLByAppendingPathComponent:name] toURL:dst error:nil]) n++;
+        if ([fm moveItemAtURL:src toURL:dst error:nil]) n++;
     }
     return n;
 }
@@ -59,8 +62,16 @@ NSURL *CLDFilesDir(NSString *sub) {
         // 0.68: the hang detector is gone, and its records with it.
         [NSFileManager.defaultManager removeItemAtURL:[CLDDocs() URLByAppendingPathComponent:@"meowtok/hangs" isDirectory:YES] error:nil];
     });
-    NSURL *root = [CLDDocs() URLByAppendingPathComponent:@"meowtok" isDirectory:YES];
-    NSURL *dir = sub.length ? [root URLByAppendingPathComponent:sub isDirectory:YES] : root;
-    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *root = [[CLDDocs() URLByAppendingPathComponent:@"meowtok" isDirectory:YES] URLByStandardizingPath];
+    NSURL *dir = root;
+    if (sub.length && ![sub containsString:@".."] && ![sub containsString:@"/"] && ![sub containsString:@"\\"]) {
+        NSURL *cand = [[root URLByAppendingPathComponent:sub isDirectory:YES] URLByStandardizingPath];
+        if ([cand.path hasPrefix:[root.path stringByAppendingString:@"/"]]) {
+            dir = cand;
+        }
+    }
+    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES
+                                            attributes:@{ NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication }
+                                                 error:nil];
     return dir;
 }

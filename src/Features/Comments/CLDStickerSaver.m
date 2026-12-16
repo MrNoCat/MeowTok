@@ -13,6 +13,7 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "CLDLogger.h"
+#import "CLDSettings.h"
 #import <objc/message.h>
 
 // 0.84 (owner: «видео стикеры или даже просто анимированные качаются фотом — пофикси наконец»): the
@@ -89,12 +90,16 @@ static CLDStickerKind CLDSniff(NSData *d) {
         return CLDStickerVideo;
     }
     if (!memcmp(b, "GIF8", 4)) return CLDStickerGIF;
-    return CLDStickerImage;   // WebP, PNG/APNG, JPEG, HEIF — CGImageSource reads them
+    if (!memcmp(b, "\x89PNG", 4)) return CLDStickerImage;                          // PNG / APNG
+    if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return CLDStickerImage;     // JPEG
+    if (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) return CLDStickerImage; // WebP
+    return CLDStickerUnknown;
 }
 
 static NSURL *CLDTmp(NSString *ext) {
+    NSString *safeExt = [ext isEqualToString:@"mp4"] ? @"mp4" : @"gif";
     return [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"sticker-%u.%@", arc4random(), ext]]];
+            [NSString stringWithFormat:@"sticker-%@.%@", NSUUID.UUID.UUIDString, safeExt]]];
 }
 
 // Frames + per-frame delays of an image file (one frame for a still picture).
@@ -168,11 +173,12 @@ static void CLDFramesToMP4(NSArray<UIImage *> *frames, NSArray<NSNumber *> *dela
     int loops = one > 0 ? MAX(1, MIN(10, (int)ceil(3.0 / one))) : 1;
     for (int l = 0; l < loops; l++) {
         for (NSUInteger i = 0; i < useFrames.count; i++) {
-            while (!in.readyForMoreMediaData) {
+            int waitTicks = 0;
+            while (!in.readyForMoreMediaData && waitTicks++ < 5000) {
                 if (w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
                 usleep(2000);
             }
-            if (w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
+            if (!in.readyForMoreMediaData || w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
             CVPixelBufferRef pb = CLDPixelBuffer(useFrames[i], size);
             if (pb) { [ad appendPixelBuffer:pb withPresentationTime:CMTimeMakeWithSeconds(t, 600)]; CVPixelBufferRelease(pb); }
             t += i < useDelays.count ? [useDelays[i] doubleValue] : 0.1;
@@ -256,11 +262,28 @@ static void CLDToPhotos(NSURL *file, BOOL video, void (^done)(BOOL)) {
     }];
 }
 
+static BOOL CLDIsAllowedLocalCacheFile(NSURL *url) {
+    if (!url.isFileURL) return NO;
+    NSString *p = url.URLByResolvingSymlinksInPath.path;
+    if (!p.length) return NO;
+    NSString *tmp = [NSURL fileURLWithPath:NSTemporaryDirectory()].URLByResolvingSymlinksInPath.path;
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *cachesReal = caches ? [NSURL fileURLWithPath:caches].URLByResolvingSymlinksInPath.path : nil;
+    return (tmp.length && [p hasPrefix:tmp]) || (cachesReal.length && [p hasPrefix:cachesReal]);
+}
+
 // asVideo: MP4 to Photos; else a GIF (Photos keeps it animated).
 void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok)) {
     void (^finish)(BOOL) = ^(BOOL ok) { dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(ok); }); };
+    if (!url) { finish(NO); return; }
+    static const NSUInteger kMaxStickerBytes = 25U * 1024 * 1024;
     void (^handle)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *r, NSError *e) {
         @autoreleasepool {
+            if (r) {
+                NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+                if (e || code < 200 || code >= 300) { finish(NO); return; }
+            }
+            if (!data.length || data.length > kMaxStickerBytes) { finish(NO); return; }
             CLDStickerKind kind = CLDSniff(data);
             CLDLog(@"sticker save: %lu bytes, kind %d, as %@", (unsigned long)data.length, kind, asVideo ? @"video" : @"gif");
             if (kind == CLDStickerUnknown) { finish(NO); return; }
@@ -301,12 +324,25 @@ void CLDStickerSave(NSURL *url, BOOL asVideo, void (^done)(BOOL ok)) {
             });
         }
     };
-    // A video sticker's own player file (0.46) is local: read it directly.
+    // A video sticker's own player file (0.46) is local: only read from sandbox tmp/Caches.
     if (url.isFileURL) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ handle([NSData dataWithContentsOfURL:url], nil, nil); });
+        if (!CLDIsAllowedLocalCacheFile(url)) { finish(NO); return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            unsigned long long sz = [[NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil] fileSize];
+            if (sz == 0 || sz > kMaxStickerBytes) { finish(NO); return; }
+            handle([NSData dataWithContentsOfURL:url], nil, nil);
+        });
         return;
     }
-    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:handle] resume];
+    NSURL *reqURL = url;
+    if ([reqURL.scheme.lowercaseString isEqualToString:@"http"]) {
+        NSURLComponents *c = [NSURLComponents componentsWithURL:reqURL resolvingAgainstBaseURL:NO];
+        c.scheme = @"https";
+        reqURL = c.URL;
+    }
+    if (!CLDIsSafeHTTPSURL(reqURL)) { finish(NO); return; }
+    NSURLRequest *req = [NSURLRequest requestWithURL:reqURL cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:20.0];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:handle] resume];
 }
 
 // 0.83 (owner: «видео стикеры в комментариях качаются как фото»): TikTok shows them with its own

@@ -3,42 +3,65 @@
 #import "CLDBadgeView.h"
 #import "CLDLoc.h"
 #import "CLDRegistry.h"
+#import "CLDSettings.h"
 #import "CLDTheme.h"
 #import "CLDBadgeAssets.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <os/lock.h>
 
 static CGFloat CLDGap(CGFloat h) { return floor(h * 0.25); }
+
+static NSString *CLDBadgeCacheFilename(NSString *url) {
+    NSData *d = [url dataUsingEncoding:NSUTF8StringEncoding];
+    uint8_t md[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(d.bytes, (CC_LONG)d.length, md);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2 + 4];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", md[i]];
+    [hex appendString:@".img"];
+    return hex;
+}
 
 // Custom badge pictures: memory + Caches/meowtok-badges (URLs are versioned, so a file
 // never goes stale). The callback runs on the main queue, possibly right away.
 void CLDBadgeImage(NSString *url, void (^cb)(UIImage *img)) {
     static NSCache *mem;
     static NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ mem = [NSCache new]; waiting = [NSMutableDictionary dictionary]; });
-    if (!url.length) return;
+    dispatch_once(&once, ^{ mem = [NSCache new]; mem.countLimit = 160; waiting = [NSMutableDictionary dictionary]; });
+    if (!url.length || !cb) return;
     UIImage *hit = [mem objectForKey:url];
     if (hit) { cb(hit); return; }
     NSString *dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject
                      stringByAppendingPathComponent:@"meowtok-badges"];
-    NSString *file = [dir stringByAppendingPathComponent:
-        [[url componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@"_"]];
+    NSString *file = [dir stringByAppendingPathComponent:CLDBadgeCacheFilename(url)];
     UIImage *disk = [UIImage imageWithContentsOfFile:file];
     if (disk) { [mem setObject:disk forKey:url]; cb(disk); return; }
     NSURL *reqURL = [NSURL URLWithString:url];
-    if (!reqURL) return;
-    if (waiting[url]) { [waiting[url] addObject:[cb copy]]; return; }
+    if (!CLDIsSafeHTTPSURL(reqURL)) return;
+    os_unfair_lock_lock(&lock);
+    if (waiting[url]) {
+        [waiting[url] addObject:[cb copy]];
+        os_unfair_lock_unlock(&lock);
+        return;
+    }
     waiting[url] = [NSMutableArray arrayWithObject:[cb copy]];
-    [[NSURLSession.sharedSession dataTaskWithURL:reqURL completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        UIImage *img = d.length && d.length < 512 * 1024 ? [UIImage imageWithData:d] : nil;
+    os_unfair_lock_unlock(&lock);
+    NSURLRequest *req = [NSURLRequest requestWithURL:reqURL cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:15];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        UIImage *img = (code >= 200 && code < 300 && d.length && d.length < 512 * 1024) ? [UIImage imageWithData:d] : nil;
         if (img) {
             [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
             [d writeToFile:file atomically:YES];
         }
+        os_unfair_lock_lock(&lock);
+        NSArray *cbs = waiting[url];
+        [waiting removeObjectForKey:url];
+        os_unfair_lock_unlock(&lock);
+        if (!img || !cbs.count) return;
+        [mem setObject:img forKey:url];
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSArray *cbs = waiting[url];
-            [waiting removeObjectForKey:url];
-            if (!img) return;
-            [mem setObject:img forKey:url];
             for (void (^c)(UIImage *) in cbs) c(img);
         });
     }] resume];

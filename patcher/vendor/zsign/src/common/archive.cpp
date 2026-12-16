@@ -144,10 +144,12 @@ bool Zip::_EnumZipItems(const char* zip_file, enum_zip_items_callback callback)
 	unz_file_info64 fi = { 0 };
 	char szPath[PATH_MAX] = { 0 };
 	for (uint64_t i = 0; i < gi.number_entry; i++) {
-		if (UNZ_OK != unzGetCurrentFileInfo64(uf, &fi, szPath, PATH_MAX, NULL, 0, NULL, 0)) {
+		memset(szPath, 0, sizeof(szPath));
+		if (UNZ_OK != unzGetCurrentFileInfo64(uf, &fi, szPath, sizeof(szPath) - 1, NULL, 0, NULL, 0)) {
 			bRet = false;
 			break;
 		}
+		szPath[sizeof(szPath) - 1] = '\0';
 
 		string strPath = szPath;
 		ZUtil::StringTrim(strPath);

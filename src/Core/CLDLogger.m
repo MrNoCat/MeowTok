@@ -1,6 +1,7 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 #import "CLDLogger.h"
 #import <os/log.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 static const NSUInteger kRingCap = 500;
@@ -8,20 +9,24 @@ static const NSUInteger kRingCap = 500;
 // 2.1.30: the last lines also go to a plain byte ring, so the crash catcher (CLDCrashCatch.m) can write them out from a
 // signal handler, where no Objective-C may run.
 static char gTail[12288];
-static size_t gTailPos;
-static int gTailFull;
+static _Atomic size_t gTailPos = 0;
+static _Atomic int gTailFull = 0;
 static void CLDTailPut(const char *s, size_t n) {
     const size_t cap = sizeof gTail;
     if (n >= cap) { s += n - (cap - 1); n = cap - 1; }
-    size_t first = n < cap - gTailPos ? n : cap - gTailPos;
-    memcpy(gTail + gTailPos, s, first);
+    size_t pos = atomic_load_explicit(&gTailPos, memory_order_relaxed);
+    size_t first = n < cap - pos ? n : cap - pos;
+    memcpy(gTail + pos, s, first);
     memcpy(gTail, s + first, n - first);
-    if (gTailPos + n >= cap) gTailFull = 1;
-    gTailPos = (gTailPos + n) % cap;
+    if (pos + n >= cap) atomic_store_explicit(&gTailFull, 1, memory_order_release);
+    atomic_store_explicit(&gTailPos, (pos + n) % cap, memory_order_release);
 }
 void CLDLogTailWrite(int fd) {
-    if (gTailFull) write(fd, gTail + gTailPos, sizeof gTail - gTailPos);
-    write(fd, gTail, gTailPos);
+    size_t pos = atomic_load_explicit(&gTailPos, memory_order_acquire);
+    int full = atomic_load_explicit(&gTailFull, memory_order_acquire);
+    if (pos > sizeof gTail) pos = 0;
+    if (full && pos < sizeof gTail) (void)write(fd, gTail + pos, sizeof gTail - pos);
+    if (pos > 0) (void)write(fd, gTail, pos);
 }
 
 @implementation CLDLogger
@@ -52,7 +57,7 @@ void CLDLogTailWrite(int fd) {
     va_start(args, format);
     NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
-    os_log(self.log_, "[meowtok] %{public}@", msg);
+    os_log(self.log_, "[meowtok] %{private}@", msg);
 
     NSMutableArray *ring = self.ring_;
     @synchronized (ring) {
@@ -72,7 +77,12 @@ void CLDLogTailWrite(int fd) {
 
 + (void)clear {
     NSMutableArray *ring = self.ring_;
-    @synchronized (ring) { [ring removeAllObjects]; }
+    @synchronized (ring) {
+        [ring removeAllObjects];
+        atomic_store_explicit(&gTailFull, 0, memory_order_release);
+        atomic_store_explicit(&gTailPos, 0, memory_order_release);
+        memset(gTail, 0, sizeof gTail);
+    }
 }
 
 @end

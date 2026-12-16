@@ -38,6 +38,32 @@ static NSString *const kPrefYMPlaylistTitle = @"meowtok.music.ymPlaylistTitle";
 static NSString *const kDesktopSafariUA = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 static NSString *const kYMOAuthURL      = @"https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d";
 
+static NSString *CLDMusicLoadSecret(NSString *key) {
+    return CLDSecretMigrateFromDefaults(key, NSUserDefaults.standardUserDefaults, key);
+}
+static void CLDMusicSaveSecret(NSString *key, NSString *val) {
+    if (!val.length) {
+        CLDSecretDelete(key);
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+        return;
+    }
+    if (CLDSecretSet(key, val)) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+    } else {
+        [NSUserDefaults.standardUserDefaults setObject:val forKey:key];
+    }
+}
+static void CLDMusicDeleteSecret(NSString *key) {
+    CLDSecretDelete(key);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+}
+static BOOL CLDHostMatchesDomain(NSString *host, NSString *domain) {
+    if (!host.length || !domain.length) return NO;
+    NSString *h = [host.lowercaseString stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"."]];
+    NSString *d = domain.lowercaseString;
+    return [h isEqualToString:d] || [h hasSuffix:[@"." stringByAppendingString:d]];
+}
+
 #pragma mark - Helpers (Top VC, Query Encoding, Sanitizing)
 
 static UIViewController *CLDMusicRootVC(void) {
@@ -622,7 +648,7 @@ static void CLDSpotifyHasSessionCookie(void (^cb)(BOOL hasCookie)) {
         BOOL found = NO;
         for (NSHTTPCookie *c in cookies) {
             if ([c.name isEqualToString:@"sp_dc"] && c.value.length > 10
-                && [c.domain.lowercaseString containsString:@"spotify.com"]) {
+                && CLDHostMatchesDomain(c.domain, @"spotify.com")) {
                 found = YES;
                 break;
             }
@@ -638,7 +664,7 @@ static void CLDSpotifyClearCookies(void (^done)(void)) {
     [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         dispatch_group_t grp = dispatch_group_create();
         for (NSHTTPCookie *c in cookies) {
-            if ([c.domain.lowercaseString containsString:@"spotify.com"]) {
+            if (CLDHostMatchesDomain(c.domain, @"spotify.com")) {
                 dispatch_group_enter(grp);
                 [store deleteCookie:c completionHandler:^{ dispatch_group_leave(grp); }];
             }
@@ -651,7 +677,7 @@ static void CLDSpotifyClearCookies(void (^done)(void)) {
 
 static void CLDSpotifyLogout(void (^done)(void)) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    [ud removeObjectForKey:kPrefSpotifyToken];
+    CLDMusicDeleteSecret(kPrefSpotifyToken);
     [ud removeObjectForKey:kPrefSpotifyTokenExp];
     [ud removeObjectForKey:kPrefSpotifyUID];
     [ud removeObjectForKey:kPrefSpotifyPlaylistID];
@@ -664,9 +690,8 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
     double now = NSDate.date.timeIntervalSince1970;
     double expSec = (expMs > 1000000000000.0) ? (expMs / 1000.0) : (expMs > now ? expMs : (now + 3000.0));
     if (expSec < now + 120.0) expSec = now + 3000.0;
-    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    [ud setObject:token forKey:kPrefSpotifyToken];
-    [ud setDouble:expSec forKey:kPrefSpotifyTokenExp];
+    CLDMusicSaveSecret(kPrefSpotifyToken, token);
+    [NSUserDefaults.standardUserDefaults setDouble:expSec forKey:kPrefSpotifyTokenExp];
 }
 
 // Built-in dark Spotify Login sheet (authentic iOS Safari UA on accounts.spotify.com,
@@ -1014,6 +1039,12 @@ static void CLDSpotifySaveToken(NSString *token, double expMs) {
 
 - (void)userContentController:(__unused WKUserContentController *)ucc didReceiveScriptMessage:(WKScriptMessage *)message {
     if (self.finished || ![message.body isKindOfClass:NSDictionary.class]) return;
+    WKSecurityOrigin *orig = message.frameInfo.securityOrigin;
+    if (!message.frameInfo.isMainFrame ||
+        ![orig.protocol.lowercaseString isEqualToString:@"https"] ||
+        ![orig.host.lowercaseString isEqualToString:@"open.spotify.com"]) {
+        return;
+    }
     NSDictionary *d = (NSDictionary *)message.body;
     NSString *tok = [d[@"token"] isKindOfClass:NSString.class] ? d[@"token"] : nil;
     BOOL anon = [d[@"anon"] boolValue];
@@ -1036,7 +1067,8 @@ decidePolicyForNavigationAction:(WKNavigationAction *)action
                 decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences *))decisionHandler {
     NSURL *u = action.request.URL;
     NSString *scheme = u.scheme.lowercaseString ?: @"";
-    if ([scheme isEqualToString:@"spotify"] || [scheme isEqualToString:@"itms-apps"] || [scheme isEqualToString:@"itms-appss"]) {
+    // Restrict login WebView strictly to HTTPS (allow about:blank for internal WebKit frames).
+    if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"about"])) {
         decisionHandler(WKNavigationActionPolicyCancel, preferences);
         return;
     }
@@ -1248,7 +1280,7 @@ static void CLDSpotifyPresentLogin(BOOL clearExisting, void (^completion)(NSStri
 
 static void CLDSpotifyEnsureToken(BOOL forceRefresh, BOOL allowLogin, void (^completion)(NSString *token)) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    NSString *cached = [ud stringForKey:kPrefSpotifyToken];
+    NSString *cached = CLDMusicLoadSecret(kPrefSpotifyToken);
     double exp = [ud doubleForKey:kPrefSpotifyTokenExp];
     double now = NSDate.date.timeIntervalSince1970;
     if (!forceRefresh && cached.length > 30 && exp > now + 90.0) {
@@ -1843,7 +1875,7 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
     // Check if we already have token + playlist ready
     NSString *savedPlID = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistID];
     NSString *savedPlTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistTitle];
-    NSString *cachedTok = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyToken];
+    NSString *cachedTok = CLDMusicLoadSecret(kPrefSpotifyToken);
     double cachedExp = [NSUserDefaults.standardUserDefaults doubleForKey:kPrefSpotifyTokenExp];
     BOOL tokenHot = (cachedTok.length > 30 && cachedExp > NSDate.date.timeIntervalSince1970 + 90.0);
 
@@ -1874,7 +1906,7 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
                 if (!ready) { if (done) done(); return; }
                 NSString *newPlID = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistID];
                 NSString *newPlTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyPlaylistTitle];
-                NSString *freshTok = [NSUserDefaults.standardUserDefaults stringForKey:kPrefSpotifyToken] ?: token;
+                NSString *freshTok = CLDMusicLoadSecret(kPrefSpotifyToken) ?: token;
                 if (newPlID.length && freshTok.length) {
                     proceedWithAuthAndPlaylist(freshTok, newPlID, newPlTitle);
                 } else {
@@ -2037,7 +2069,7 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
 }
 
 - (void)doneTap {
-    [self captureCookiesAndFinishWithToken:[NSUserDefaults.standardUserDefaults stringForKey:kPrefYMToken]];
+    [self captureCookiesAndFinishWithToken:CLDMusicLoadSecret(kPrefYMToken)];
 }
 
 - (NSString *)extractAccessTokenFromURL:(NSURL *)url {
@@ -2057,14 +2089,13 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
         NSMutableArray<NSString *> *pairs = [NSMutableArray array];
         BOOL hasSession = NO;
         for (NSHTTPCookie *c in cookies) {
-            NSString *dom = c.domain.lowercaseString;
-            if ([dom containsString:@"yandex.ru"] || [dom containsString:@"yandex.net"]) {
+            if (CLDHostMatchesDomain(c.domain, @"yandex.ru") || CLDHostMatchesDomain(c.domain, @"yandex.net")) {
                 [pairs addObject:[NSString stringWithFormat:@"%@=%@", c.name, c.value]];
                 if ([c.name isEqualToString:@"Session_id"]) hasSession = YES;
             }
         }
-        if (token.length) [NSUserDefaults.standardUserDefaults setObject:token forKey:kPrefYMToken];
-        if (pairs.count) [NSUserDefaults.standardUserDefaults setObject:[pairs componentsJoinedByString:@"; "] forKey:kPrefYMCookie];
+        if (token.length) CLDMusicSaveSecret(kPrefYMToken, token);
+        if (pairs.count) CLDMusicSaveSecret(kPrefYMCookie, [pairs componentsJoinedByString:@"; "]);
         BOOL ok = (token.length > 0);
         (void)hasSession;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -2081,7 +2112,7 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
     if (_finished || _warmingMusicCookies) return;
     _warmingMusicCookies = YES;
     _capturedToken = [tok copy];
-    if (tok.length) [NSUserDefaults.standardUserDefaults setObject:tok forKey:kPrefYMToken];
+    if (tok.length) CLDMusicSaveSecret(kPrefYMToken, tok);
     [_spinner startAnimating];
     // Visit music.yandex.ru briefly so Yandex sets Session_id / yandexuid / _yasc cookies for ugc-upload.jsx
     [_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://music.yandex.ru/"]]];
@@ -2093,17 +2124,20 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     NSURL *u = navigationAction.request.URL;
-    NSString *tok = [self extractAccessTokenFromURL:u];
-    if (tok.length) {
-        [NSUserDefaults.standardUserDefaults setObject:tok forKey:kPrefYMToken];
+    NSString *scheme = u.scheme.lowercaseString ?: @"";
+    if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"about"])) {
         decisionHandler(WKNavigationActionPolicyCancel);
-        [self beginWarmMusicCookiesForToken:tok];
         return;
     }
-    // Keep all Yandex auth navigation inside our WKWebView (prevent universal-link jumps)
-    if (u.scheme && ![u.scheme isEqualToString:@"http"] && ![u.scheme isEqualToString:@"https"]) {
-        decisionHandler(WKNavigationActionPolicyCancel);
-        return;
+    if ([scheme isEqualToString:@"https"] &&
+        (CLDHostMatchesDomain(u.host, @"yandex.ru") || CLDHostMatchesDomain(u.host, @"yandex.net"))) {
+        NSString *tok = [self extractAccessTokenFromURL:u];
+        if (tok.length) {
+            CLDMusicSaveSecret(kPrefYMToken, tok);
+            decisionHandler(WKNavigationActionPolicyCancel);
+            [self beginWarmMusicCookiesForToken:tok];
+            return;
+        }
     }
     decisionHandler(WKNavigationActionPolicyAllow);
 }
@@ -2136,13 +2170,12 @@ static void CLDFetchYandexCookies(void (^completion)(NSString *cookieHeader)) {
         [WKWebsiteDataStore.defaultDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
             NSMutableArray<NSString *> *pairs = [NSMutableArray array];
             for (NSHTTPCookie *c in cookies) {
-                NSString *dom = c.domain.lowercaseString;
-                if ([dom containsString:@"yandex.ru"] || [dom containsString:@"yandex.net"]) {
+                if (CLDHostMatchesDomain(c.domain, @"yandex.ru") || CLDHostMatchesDomain(c.domain, @"yandex.net")) {
                     [pairs addObject:[NSString stringWithFormat:@"%@=%@", c.name, c.value]];
                 }
             }
-            NSString *hdr = pairs.count ? [pairs componentsJoinedByString:@"; "] : ([NSUserDefaults.standardUserDefaults stringForKey:kPrefYMCookie] ?: @"");
-            if (pairs.count) [NSUserDefaults.standardUserDefaults setObject:hdr forKey:kPrefYMCookie];
+            NSString *hdr = pairs.count ? [pairs componentsJoinedByString:@"; "] : (CLDMusicLoadSecret(kPrefYMCookie) ?: @"");
+            if (pairs.count) CLDMusicSaveSecret(kPrefYMCookie, hdr);
             completion(hdr);
         }];
     });
@@ -2160,7 +2193,7 @@ static void CLDYandexPresentLogin(void (^completion)(BOOL loggedIn)) {
 }
 
 static void CLDYandexFetchPlaylists(void (^completion)(NSString *uid, NSArray<NSDictionary *> *playlists, BOOL authError)) {
-    NSString *token = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMToken] ?: @"";
+    NSString *token = CLDMusicLoadSecret(kPrefYMToken) ?: @"";
     if (!token.length) { completion(nil, nil, YES); return; }
 
     NSMutableURLRequest *stReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.music.yandex.net/account/status"]];
@@ -2218,7 +2251,7 @@ static void CLDYandexFetchPlaylists(void (^completion)(NSString *uid, NSArray<NS
 }
 
 static void CLDYandexCreatePlaylist(NSString *uid, NSString *title, void (^completion)(NSNumber *kind, NSString *createdTitle)) {
-    NSString *token = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMToken] ?: @"";
+    NSString *token = CLDMusicLoadSecret(kPrefYMToken) ?: @"";
     if (!uid.length || !token.length) { completion(nil, nil); return; }
     NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.music.yandex.net/users/%@/playlists/create", uid]];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
@@ -2370,17 +2403,17 @@ static CLDYMWebFetcher *gYMWebFetcher = nil;
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     if (_done) return;
-    NSString *escaped = [_fetchPath stringByReplacingOccurrencesOfString:@"'" withString:@"\\'"];
-    NSString *js = [NSString stringWithFormat:
+    // Pass path via WKWebView arguments dictionary (never interpolate strings into JS source).
+    NSString *js =
         @"return await (async()=>{"
         @"try{"
-        @"const r=await fetch('%@',{credentials:'include',headers:{'X-Requested-With':'XMLHttpRequest','X-Retpath-Y':'https://music.yandex.ru'}});"
+        @"const r=await fetch(fetchPath,{credentials:'include',headers:{'X-Requested-With':'XMLHttpRequest','X-Retpath-Y':'https://music.yandex.ru'}});"
         @"const t=await r.text();"
         @"return JSON.stringify({code:r.status,body:t});"
         @"}catch(e){return JSON.stringify({code:0,err:String(e)});}"
-        @"})();", escaped];
+        @"})();";
     __weak typeof(self) ws = self;
-    [webView callAsyncJavaScript:js arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+    [webView callAsyncJavaScript:js arguments:@{ @"fetchPath": _fetchPath ?: @"" } inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
         if (!ws || ws.done) return;
         NSString *raw = [result isKindOfClass:NSString.class] ? (NSString *)result : nil;
         NSDictionary *wrap = raw.length ? [NSJSONSerialization JSONObjectWithData:[raw dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
@@ -2392,7 +2425,7 @@ static CLDYMWebFetcher *gYMWebFetcher = nil;
             [ws finishWithTarget:pt error:nil];
         } else {
             NSString *eMsg = CLDExtractErrorFromJSON(obj) ?: (error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)code]);
-            CLDLog(@"yandex wk fetch failed (%ld): %@", (long)code, body.length > 200 ? [body substringToIndex:200] : body);
+            CLDLog(@"yandex wk fetch failed (HTTP %ld)", (long)code);
             [ws finishWithTarget:nil error:eMsg];
         }
     }];
@@ -2416,19 +2449,26 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
                                      void (^completion)(BOOL ok, BOOL needAuth, NSString *errMsg)) {
     NSString *target = [postTarget hasPrefix:@"//"] ? [@"https:" stringByAppendingString:postTarget] : postTarget;
     NSURL *u = [NSURL URLWithString:target];
-    if (!u || !fileURL) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, NO, CLDL(@"Пустой аудиофайл для загрузки")); });
+    // Strict HTTPS + Yandex upload host allowlist so credentials/audio can never be sent to arbitrary hosts.
+    BOOL validHost = CLDIsSafeHTTPSURL(u) && (CLDHostMatchesDomain(u.host, @"yandex.net") || CLDHostMatchesDomain(u.host, @"yandex.ru"));
+    if (!validHost || !fileURL) {
+        if (fileURL) [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, NO, CLDL(@"Некорректный адрес загрузки")); });
         return;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSData *fileData = [NSData dataWithContentsOfURL:fileURL];
         if (!fileData.length) {
+            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
             dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, NO, CLDL(@"Пустой аудиофайл для загрузки")); });
             return;
         }
 
         NSString *boundary = [NSString stringWithFormat:@"----MeowTokYM%@", NSUUID.UUID.UUIDString];
-        NSString *fileName = fileURL.lastPathComponent ?: @"track.mp3";
+        NSCharacterSet *hdrBad = [NSCharacterSet characterSetWithCharactersInString:@"\"\\\r\n\0"];
+        NSString *rawFN = fileURL.lastPathComponent ?: @"track.mp3";
+        NSString *fileName = [[rawFN componentsSeparatedByCharactersInSet:hdrBad] componentsJoinedByString:@"_"];
+        if (!fileName.length) fileName = @"track.mp3";
         NSString *mime = [fileName.lowercaseString hasSuffix:@".m4a"] ? @"audio/mp4" : @"audio/mpeg";
 
         NSMutableData *body = [NSMutableData dataWithCapacity:fileData.length + 512];
@@ -2446,8 +2486,9 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
         [req setValue:kDesktopSafariUA forHTTPHeaderField:@"User-Agent"];
         [req setValue:@"https://music.yandex.ru" forHTTPHeaderField:@"Origin"];
         [req setValue:@"https://music.yandex.ru/" forHTTPHeaderField:@"Referer"];
-        if (cookieHdr.length) [req setValue:cookieHdr forHTTPHeaderField:@"Cookie"];
-        if (token.length && ![target containsString:@"sign="]) {
+        BOOL presigned = [target containsString:@"sign="];
+        if (cookieHdr.length && !presigned) [req setValue:cookieHdr forHTTPHeaderField:@"Cookie"];
+        if (token.length && !presigned) {
             [req setValue:[NSString stringWithFormat:@"OAuth %@", token] forHTTPHeaderField:@"Authorization"];
         }
 
@@ -2455,6 +2496,7 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
             NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
             NSString *respStr = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"";
             if (code == 401 || code == 403) {
+                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                 dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, YES, CLDL(@"Нужно войти в Яндекс заново")); });
                 return;
             }
@@ -2463,10 +2505,9 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
             NSString *errVal = CLDExtractErrorFromJSON(obj);
             BOOL ok = (!e && code >= 200 && code < 300 && !errVal.length &&
                        (!resVal.length || [resVal isEqualToString:@"CREATED"] || [resVal isEqualToString:@"UPLOADED"] || [respStr containsString:@"CREATED"]));
-            if (ok) {
-                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
-            } else {
-                CLDLog(@"yandex ugc post failed (%ld): %@ %@", (long)code, e.localizedDescription, respStr);
+            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+            if (!ok) {
+                CLDLog(@"yandex ugc post failed (HTTP %ld): %@", (long)code, e.localizedDescription ?: @"");
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(ok, NO, errVal.length ? errVal : (e.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)code]));
@@ -2564,7 +2605,7 @@ static void CLDYandexObtainUploadTarget(NSString *uid, NSNumber *kind, NSString 
 static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSString *playlistTitle,
                                            CLDDownloadHUD *hud, BOOL allowRelogin) {
     CLDFetchYandexCookies(^(NSString *cookieHdr) {
-        NSString *token = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMToken] ?: @"";
+        NSString *token = CLDMusicLoadSecret(kPrefYMToken) ?: @"";
         NSString *uid = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMUID] ?: @"";
         NSString *fileName = fileURL.lastPathComponent ?: @"track.mp3";
 
@@ -2726,7 +2767,7 @@ static void CLDDownloadAndDispatchYandex(id musicModel, id aweme, NSString *fall
         }
         NSNumber *kind = [NSUserDefaults.standardUserDefaults objectForKey:kPrefYMPlaylistKind];
         NSString *plTitle = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMPlaylistTitle] ?: @"MeowTok";
-        NSString *token = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMToken] ?: @"";
+        NSString *token = CLDMusicLoadSecret(kPrefYMToken) ?: @"";
         if (kind && token.length) {
             CLDYandexUploadAudioToPlaylist(fileURL, kind, plTitle, hud, YES);
         } else {
@@ -2988,9 +3029,9 @@ static UIImage *CLDSpotifyIcon(CGFloat sz) {
         if (idx == 0) CLDYandexPickPlaylist(nil);
         else if (idx == 1) CLDYandexPresentLogin(^(BOOL ok) { if (ok) CLDYandexPickPlaylist(nil); });
         else if (idx == 2) {
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefYMToken];
+            CLDMusicDeleteSecret(kPrefYMToken);
             [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefYMUID];
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefYMCookie];
+            CLDMusicDeleteSecret(kPrefYMCookie);
             [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefYMPlaylistKind];
             [NSUserDefaults.standardUserDefaults removeObjectForKey:kPrefYMPlaylistTitle];
         }

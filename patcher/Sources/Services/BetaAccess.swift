@@ -105,8 +105,14 @@ enum BetaAccess {
         return h
     }
 
-    /// Beta files (mod packages) need the same headers to download.
-    static func isBetaURL(_ url: URL) -> Bool { url.path.hasPrefix("/beta/") }
+    /// Beta files (mod packages) need the same headers to download — strictly scoped to our HTTPS release host.
+    static func isBetaURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let baseHost = URL(string: ReleaseSource.base)?.host?.lowercased(),
+              let host = url.host?.lowercased(),
+              host == baseHost else { return false }
+        return url.path.hasPrefix("/beta/")
+    }
 
     private struct Auth: Decodable { let role: BetaRole; let name: String? }
     private struct Tokens: Decodable { let tokens: [BetaToken] }

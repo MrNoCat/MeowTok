@@ -43,8 +43,12 @@ fi
 # This clang links libtinfo.so.5, which Ubuntu 24.04 no longer ships: take libtinfo5 from 22.04.
 if ldd "$THEOS/toolchain/linux/iphone/bin/clang" | grep -q 'libtinfo.so.5 => not found'; then
   T=$(mktemp -d)
-  curl -fsSL -o "$T/t5.deb" http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.3_amd64.deb \
-    && sudo dpkg -i "$T/t5.deb" || exit 1
+  curl -fsSL --proto '=https' --proto-redir '=https' -o "$T/t5.deb" \
+    https://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.3_amd64.deb \
+    && sudo dpkg -i "$T/t5.deb"
+  rc=$?
+  rm -rf "$T"
+  [ $rc -eq 0 ] || exit 1
 fi
 mkdir -p "$THEOS/sdks"
 for s in iPhoneOS16.5.sdk iPhoneOS15.6.sdk; do

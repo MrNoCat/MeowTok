@@ -7,15 +7,20 @@ Run: python meowtok-patcher/web_patcher.py
 """
 
 import argparse
+import atexit
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
 import http.server
 import json
 import os
+import re
+import secrets
 import shutil
 import socketserver
 import tempfile
 import threading
+import time
+import urllib.parse
 import uuid
 import webbrowser
 from pathlib import Path
@@ -24,6 +29,7 @@ from typing import Dict
 from meowtok_patcher import (
     DEFAULT_DISPLAY_NAME,
     DEFAULT_GITHUB_REPO,
+    MAX_DOWNLOAD_BYTES,
     download_file,
     fetch_github_releases,
     patch_ipa,
@@ -33,6 +39,34 @@ from meowtok_patcher import (
 JOBS: Dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 WORK_ROOT = Path(tempfile.mkdtemp(prefix="meowtok_web_"))
+CSRF_TOKEN = secrets.token_urlsafe(32)
+MAX_UPLOAD_BYTES = MAX_DOWNLOAD_BYTES
+JOB_TTL_SECONDS = 3600
+
+
+def _cleanup_work_root() -> None:
+    shutil.rmtree(WORK_ROOT, ignore_errors=True)
+
+
+atexit.register(_cleanup_work_root)
+
+
+def _prune_old_jobs() -> None:
+    now = time.time()
+    stale = []
+    with JOBS_LOCK:
+        for jid, info in list(JOBS.items()):
+            if info.get("state") != "running" and now - info.get("created_at", now) > JOB_TTL_SECONDS:
+                stale.append(jid)
+                JOBS.pop(jid, None)
+    for jid in stale:
+        shutil.rmtree(WORK_ROOT / jid, ignore_errors=True)
+
+
+def _safe_filename(name: str, fallback: str) -> str:
+    base = os.path.basename((name or "").strip())
+    clean = re.sub(r"[^A-Za-z0-9._-]", "_", base).lstrip(".")
+    return clean[:120] if clean else fallback
 
 HTML_PAGE = """<!doctype html>
 <html lang="ru">
@@ -159,30 +193,44 @@ const barFill = document.getElementById('barFill');
 const statusTitle = document.getElementById('statusTitle');
 const resultBox = document.getElementById('resultBox');
 
+const CSRF_TOKEN = '__CSRF_TOKEN__';
+
+function showError(msg) {
+  resultBox.textContent = '';
+  const div = document.createElement('div');
+  div.className = 'err';
+  div.textContent = msg || 'Неизвестная ошибка';
+  resultBox.appendChild(div);
+}
+
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   btn.disabled = true;
   card.style.display = 'block';
   logBox.textContent = 'Отправка данных на локальный патчер...\\n';
   barFill.style.width = '5%';
-  resultBox.innerHTML = '';
+  resultBox.textContent = '';
   statusTitle.textContent = 'Сборка MeowTok.ipa...';
 
   const fd = new FormData(form);
   try {
-    const r = await fetch('/api/patch', { method: 'POST', body: fd });
+    const r = await fetch('/api/patch', {
+      method: 'POST',
+      headers: { 'X-Patcher-Token': CSRF_TOKEN },
+      body: fd
+    });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || 'Ошибка запуска');
     poll(data.job_id);
   } catch (err) {
     statusTitle.textContent = 'Ошибка';
-    resultBox.innerHTML = '<div class="err">' + err.message + '</div>';
+    showError(err.message);
     btn.disabled = false;
   }
 });
 
 async function poll(id) {
-  const r = await fetch('/api/status/' + id);
+  const r = await fetch('/api/status/' + encodeURIComponent(id));
   const j = await r.json();
   logBox.textContent = (j.logs || []).join('\\n');
   logBox.scrollTop = logBox.scrollHeight;
@@ -192,11 +240,16 @@ async function poll(id) {
   } else if (j.state === 'done') {
     statusTitle.textContent = 'Готово!';
     barFill.style.width = '100%';
-    resultBox.innerHTML = '<a class="dl" href="/api/download/' + id + '">⬇ Скачать ' + j.filename + '</a>';
+    resultBox.textContent = '';
+    const a = document.createElement('a');
+    a.className = 'dl';
+    a.href = '/api/download/' + encodeURIComponent(id);
+    a.textContent = '⬇ Скачать ' + (j.filename || 'MeowTok.ipa');
+    resultBox.appendChild(a);
     btn.disabled = false;
   } else {
     statusTitle.textContent = 'Ошибка сборки';
-    resultBox.innerHTML = '<div class="err">' + (j.error || 'Неизвестная ошибка') + '</div>';
+    showError(j.error || 'Неизвестная ошибка');
     btn.disabled = false;
   }
 }
@@ -242,16 +295,21 @@ def _run_job(job_id: str, params: dict) -> None:
             log(f"Ищу последний релиз MeowTok в GitHub ({repo})...")
             releases = fetch_github_releases(repo)
             rel, asset = pick_mod_asset(releases)
-            mod_path = str(job_dir / asset["name"])
+            safe_asset = _safe_filename(asset.get("name", ""), "meowtok-mod.zip")
+            mod_path = str(job_dir / safe_asset)
             digest = asset.get("digest") or ""
             sha = digest[7:] if digest.startswith("sha256:") else None
             download_file(asset["browser_download_url"], mod_path, on_log=log, expected_sha256=sha)
             if rel.get("tag_name"):
-                display_version = rel["tag_name"].lstrip("v")
+                raw_ver = str(rel["tag_name"]).lstrip("v")
+                display_version = re.sub(r"[^A-Za-z0-9._-]", "_", raw_ver)[:40]
 
         ver_suffix = f"_{display_version}" if display_version else ""
-        filename = f"MeowTok{ver_suffix}.ipa"
-        output_ipa = str(job_dir / filename)
+        filename = _safe_filename(f"MeowTok{ver_suffix}.ipa", "MeowTok.ipa")
+        output_path = (job_dir / filename).resolve()
+        if not str(output_path).startswith(str(job_dir.resolve()) + os.sep):
+            raise ValueError("Invalid output path")
+        output_ipa = str(output_path)
 
         repo_icons = Path(__file__).resolve().parent.parent / "build" / "icons"
         patch_ipa(
@@ -292,9 +350,10 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/" or self.path.startswith("/?"):
-            raw = HTML_PAGE.encode("utf-8")
+            raw = HTML_PAGE.replace("__CSRF_TOKEN__", CSRF_TOKEN).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -324,10 +383,11 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
                 self.send_error(404, "IPA not ready")
                 return
             path = job["output"]
-            fname = job["filename"]
+            fname = _safe_filename(job.get("filename", ""), "MeowTok.ipa")
             size = os.path.getsize(path)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
             self.send_header("Content-Length", str(size))
             self.end_headers()
@@ -341,9 +401,25 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
         if self.path != "/api/patch":
             self.send_error(404)
             return
+        # CSRF + same-origin verification
+        token = self.headers.get("X-Patcher-Token", "")
+        if not secrets.compare_digest(token, CSRF_TOKEN):
+            self._send_json(403, {"error": "Invalid or missing CSRF token"})
+            return
+        origin = self.headers.get("Origin")
+        if origin:
+            o = urllib.parse.urlparse(origin)
+            host_hdr = (self.headers.get("Host") or "").lower()
+            if o.scheme != "http" or (o.netloc or "").lower() != host_hdr:
+                self._send_json(403, {"error": "Cross-origin request rejected"})
+                return
+        _prune_old_jobs()
         try:
             ctype = self.headers.get("Content-Type", "")
             clen = int(self.headers.get("Content-Length") or 0)
+            if clen <= 0 or clen > MAX_UPLOAD_BYTES:
+                self._send_json(413, {"error": "Upload size out of allowed bounds"})
+                return
             body = self.rfile.read(clen)
             msg = BytesParser(policy=email_default_policy).parsebytes(
                 f"Content-Type: {ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + body
@@ -365,7 +441,8 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
                     with open(ipa_path, "wb") as out:
                         out.write(payload)
                 elif name == "mod_file" and fname and payload:
-                    mod_path = str(job_dir / os.path.basename(fname))
+                    safe_mod = _safe_filename(fname, "mod.zip")
+                    mod_path = str(job_dir / safe_mod)
                     with open(mod_path, "wb") as out:
                         out.write(payload)
                 elif name:
@@ -381,7 +458,12 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
                 "strip_extensions": "strip_extensions" in fields,
             }
             with JOBS_LOCK:
-                JOBS[job_id] = {"state": "running", "progress": 10, "logs": ["Старт сборки MeowTok..."]}
+                JOBS[job_id] = {
+                    "state": "running",
+                    "progress": 10,
+                    "logs": ["Старт сборки MeowTok..."],
+                    "created_at": time.time(),
+                }
             threading.Thread(target=_run_job, args=(job_id, params), daemon=True).start()
             self._send_json(200, {"job_id": job_id})
         except Exception as e:

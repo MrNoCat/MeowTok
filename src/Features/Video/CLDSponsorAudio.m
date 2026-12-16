@@ -22,6 +22,7 @@
 #import <mach/mach_time.h>
 #import "CLDRebind.h"
 #import "CLDLogger.h"
+#import "CLDSettings.h"
 #import "CLDSponsorSounds.h"
 
 #define FP_SR    8000.0
@@ -65,28 +66,29 @@ static void CLDRingPush(uintptr_t source, const AudioStreamBasicDescription *f, 
         atomic_store(&gSource, source);
         atomic_store(&gSrcEngine, false);
     }
+    if (!abl || abl->mNumberBuffers < 1 || !f || f->mSampleRate < 8000.0 || f->mSampleRate > 192000.0) { os_unfair_lock_unlock(&gRingLock); return; }
     atomic_store_explicit(&gSourceAt, now, memory_order_relaxed);
     atomic_store_explicit(&gRingRate, (uint32_t)f->mSampleRate, memory_order_relaxed);
     BOOL isFloat = (f->mFormatFlags & kAudioFormatFlagIsFloat) != 0, nonInter = (f->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
-    uint32_t bits = f->mBitsPerChannel, ch = MAX(1u, f->mChannelsPerFrame);
+    uint32_t bits = f->mBitsPerChannel, ch = MAX(1u, MIN(f->mChannelsPerFrame, 16u));
     uint64_t w = atomic_load_explicit(&gWritten, memory_order_relaxed);
     for (uint32_t i = 0; i < frames; i++) {
         float s = 0;
         if (isFloat && bits == 32) {
             if (nonInter) {
                 uint32_t nb = MIN(abl->mNumberBuffers, 2u);
-                for (uint32_t b = 0; b < nb; b++) if (abl->mBuffers[b].mData && abl->mBuffers[b].mDataByteSize >= (i + 1) * 4) s += ((const float *)abl->mBuffers[b].mData)[i];
+                for (uint32_t b = 0; b < nb; b++) if (abl->mBuffers[b].mData && (uint64_t)abl->mBuffers[b].mDataByteSize >= ((uint64_t)i + 1u) * 4u) s += ((const float *)abl->mBuffers[b].mData)[i];
                 s /= MAX(1u, nb);
-            } else if (abl->mBuffers[0].mData && abl->mBuffers[0].mDataByteSize >= (i + 1) * ch * 4) {
-                const float *p = (const float *)abl->mBuffers[0].mData + i * ch;
+            } else if (abl->mBuffers[0].mData && (uint64_t)abl->mBuffers[0].mDataByteSize >= ((uint64_t)i + 1u) * (uint64_t)ch * 4u) {
+                const float *p = (const float *)abl->mBuffers[0].mData + (size_t)i * ch;
                 for (uint32_t c = 0; c < ch && c < 2; c++) s += p[c];
                 s /= MIN(ch, 2u);
             }
         } else if (!isFloat && bits == 16) {
             if (nonInter) {
-                if (abl->mBuffers[0].mData && abl->mBuffers[0].mDataByteSize >= (i + 1) * 2) s = ((const int16_t *)abl->mBuffers[0].mData)[i] / 32768.0f;
-            } else if (abl->mBuffers[0].mData && abl->mBuffers[0].mDataByteSize >= (i + 1) * ch * 2) {
-                const int16_t *p = (const int16_t *)abl->mBuffers[0].mData + i * ch;
+                if (abl->mBuffers[0].mData && (uint64_t)abl->mBuffers[0].mDataByteSize >= ((uint64_t)i + 1u) * 2u) s = ((const int16_t *)abl->mBuffers[0].mData)[i] / 32768.0f;
+            } else if (abl->mBuffers[0].mData && (uint64_t)abl->mBuffers[0].mDataByteSize >= ((uint64_t)i + 1u) * (uint64_t)ch * 2u) {
+                const int16_t *p = (const int16_t *)abl->mBuffers[0].mData + (size_t)i * ch;
                 s = (ch >= 2 ? (p[0] + p[1]) * 0.5f : p[0]) / 32768.0f;
             }
         } else { os_unfair_lock_unlock(&gRingLock); return; }   // a format the fingerprint does not read
@@ -910,7 +912,7 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
     CLDSponsorAudioCancelPreScan();
     uint64_t myGen = atomic_load_explicit(&gScanGen, memory_order_relaxed);
     NSURL *url = [NSURL URLWithString:urlStr];
-    if (!url) return;
+    if (!CLDIsSafeHTTPSURL(url)) return;
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.timeoutInterval = 8.0;
     [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" forHTTPHeaderField:@"User-Agent"];
@@ -918,8 +920,12 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
     void (^doneCopy)(NSArray<NSDictionary *> *) = [completion copy];
     NSURLSessionDownloadTask *task = [NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
         if (err || !loc || atomic_load(&gScanGen) != myGen) return;
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        if (code < 200 || code >= 300) return;
         if (resp.expectedContentLength > 5 * 1024 * 1024) return;
-        NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-prescan-%llu.mp4", myGen]];
+        unsigned long long actualSize = [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize];
+        if (actualSize == 0 || actualSize > 5ULL * 1024 * 1024) return;
+        NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-prescan-%@.mp4", NSUUID.UUID.UUIDString]];
         [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
         if (![NSFileManager.defaultManager copyItemAtURL:loc toURL:[NSURL fileURLWithPath:dst] error:nil]) return;
         dispatch_async(gScanQ, ^{
@@ -963,10 +969,10 @@ static void (^gOnBeat)(double power);
 static void CLDBeatAnalyse(void) {
     uint64_t w = atomic_load_explicit(&gWritten, memory_order_acquire);
     uint32_t rate = atomic_load_explicit(&gRingRate, memory_order_relaxed);
-    if (!rate) return;
+    if (rate < 8000 || rate > 192000) return;
     if (rate != gBRate || w < gBRead || w - gBRead > rate) { gBRate = rate; gBRead = w; gFrameN = 0; gFrameE = 0; gHistN = 0; return; }
     double a = exp(-2 * M_PI * 160.0 / rate);
-    int frame = (int)(rate / 100);
+    int frame = MAX(1, (int)(rate / 100));
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     while (gBRead < w) {
         float x = gRing[gBRead & (RING - 1)];

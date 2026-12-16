@@ -6,6 +6,7 @@
 #import "CLDSheet.h"
 #import "CLDTheme.h"
 #import "CLDSurfaceView.h"
+#import "CLDRowView.h"
 
 // ---- block target/action (controls keep their blocks alive) ----
 
@@ -105,11 +106,54 @@ static UIColor *CLDRowFill(void) {
 }
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.12 delay:0
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{ self->_fill.alpha = h ? 0.65 : 1; } completion:nil];
+        return;
+    }
     [UIView animateWithDuration:h ? 0.12 : 0.3 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self.transform = h ? CGAffineTransformMakeScale(0.98, 0.98) : CGAffineTransformIdentity;
         self->_fill.alpha = h ? 0.65 : 1;
+    } completion:nil];
+}
+@end
+
+// Unified tactile button for sheets: smooth press spring (or alpha dim under Reduce Motion),
+// clear disabled styling, and guaranteed 44x44 minimum hit area for compact icon buttons.
+@interface CLDSheetActionButton : UIButton
+@property (nonatomic) BOOL compactHitExpansion;
+@end
+
+@implementation CLDSheetActionButton
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.compactHitExpansion) {
+        CGFloat dx = MIN(0, (self.bounds.size.width - 44.0) * 0.5);
+        CGFloat dy = MIN(0, (self.bounds.size.height - 44.0) * 0.5);
+        return CGRectContainsPoint(CGRectInset(self.bounds, dx, dy), point);
+    }
+    return [super pointInside:point withEvent:event];
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    self.alpha = enabled ? 1.0 : 0.42;
+}
+- (void)setHighlighted:(BOOL)h {
+    [super setHighlighted:h];
+    if (!self.enabled) return;
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.12 delay:0
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{ self.alpha = h ? 0.68 : 1.0; } completion:nil];
+        return;
+    }
+    [UIView animateWithDuration:h ? 0.11 : 0.30 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self.transform = h ? CGAffineTransformMakeScale(0.965, 0.965) : CGAffineTransformIdentity;
+        self.alpha = h ? 0.84 : 1.0;
     } completion:nil];
 }
 @end
@@ -121,14 +165,22 @@ static UIColor *CLDRowFill(void) {
 - (BOOL)touchesShouldCancelInContentView:(UIView *)view { return ![view isKindOfClass:UISlider.class]; }
 @end
 
+static CGFloat CLDSheetButtonRadius(CLDTheme *t) {
+    if (t.design == CLDDesignNothing) return 12;
+    if (t.design == CLDDesignGlass) return 26;
+    return 16;
+}
+
 static UIButton *CLDPrimaryButton(NSString *title) {
     CLDTheme *t = CLDTheme.shared;
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    CLDSheetActionButton *b = [CLDSheetActionButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:t.controlOnFg forState:UIControlStateNormal];
     b.titleLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.85;
     b.backgroundColor = t.controlOn;
-    b.layer.cornerRadius = t.design == CLDDesignNothing ? 12 : t.design == CLDDesignGlass ? 26 : 16;
+    b.layer.cornerRadius = CLDSheetButtonRadius(t);
     b.layer.cornerCurve = kCACornerCurveContinuous;
     [b.heightAnchor constraintEqualToConstant:52].active = YES;
     return b;
@@ -138,13 +190,17 @@ static UIButton *CLDPrimaryButton(NSString *title) {
 
 static UIButton *CLDSecondaryButton(NSString *title) {
     CLDTheme *t = CLDTheme.shared;
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    CLDSheetActionButton *b = [CLDSheetActionButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:t.textPrimary forState:UIControlStateNormal];
     b.titleLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.85;
     b.backgroundColor = CLDRowFill();
-    b.layer.cornerRadius = 16;
+    b.layer.cornerRadius = CLDSheetButtonRadius(t);
     b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.07].CGColor;
     [b.heightAnchor constraintEqualToConstant:52].active = YES;
     return b;
 }
@@ -218,6 +274,7 @@ static UIButton *CLDSecondaryButton(NSString *title) {
 - (void)applyPicked:(BOOL)on animated:(BOOL)animated {
     _picked = on;
     CLDTheme *t = CLDTheme.shared;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
     void (^apply)(void) = ^{
         self->_check.backgroundColor = on ? t.accentBright : [UIColor colorWithWhite:0 alpha:0.28];
         self->_check.layer.borderColor = (on ? t.accentBright : UIColor.whiteColor).CGColor;
@@ -225,10 +282,10 @@ static UIButton *CLDSecondaryButton(NSString *title) {
         self->_image.alpha = on ? 1 : 0.82;
         self.layer.borderWidth = on ? 3 : 0;
         self.layer.borderColor = t.accentBright.CGColor;
-        self.transform = on ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
+        self.transform = (on && !reduce) ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
     };
     self.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
-    if (!animated) { apply(); return; }
+    if (!animated || reduce) { apply(); return; }
     [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0.4
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:apply completion:nil];
@@ -369,14 +426,15 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     grabber.translatesAutoresizingMaskIntoConstraints = NO;
     [c addSubview:grabber];
 
-    // Sleek circular dismiss button in top-right corner of every sheet
-    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    // Sleek circular dismiss button in top-right corner of every sheet (expanded 44x44 touch target)
+    CLDSheetActionButton *closeBtn = [CLDSheetActionButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.compactHitExpansion = YES;
     [closeBtn setImage:[UIImage systemImageNamed:@"xmark"
         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]]
               forState:UIControlStateNormal];
     closeBtn.tintColor = t.textMuted;
     closeBtn.backgroundColor = CLDRowFill();
-    closeBtn.layer.cornerRadius = 15;
+    closeBtn.layer.cornerRadius = 16;
     closeBtn.layer.cornerCurve = kCACornerCurveContinuous;
     closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
     closeBtn.accessibilityLabel = CLDL(@"Закрыть");
@@ -423,14 +481,15 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     _body.translatesAutoresizingMaskIntoConstraints = NO;
     [_scroll addSubview:_body];
 
-    NSLayoutConstraint *width = [_card.widthAnchor constraintEqualToAnchor:v.widthAnchor constant:-20];
+    NSLayoutConstraint *width = [_card.widthAnchor constraintEqualToAnchor:v.safeAreaLayoutGuide.widthAnchor constant:-20];
     width.priority = UILayoutPriorityDefaultHigh;
     NSLayoutConstraint *fit = [_scroll.heightAnchor constraintEqualToAnchor:_body.heightAnchor];
     fit.priority = UILayoutPriorityDefaultHigh;
     _cardBottom = [_card.bottomAnchor constraintEqualToAnchor:v.bottomAnchor constant:-12];
     [NSLayoutConstraint activateConstraints:@[
-        [_card.centerXAnchor constraintEqualToAnchor:v.centerXAnchor],
-        [_card.leadingAnchor constraintGreaterThanOrEqualToAnchor:v.leadingAnchor constant:10],
+        [_card.centerXAnchor constraintEqualToAnchor:v.safeAreaLayoutGuide.centerXAnchor],
+        [_card.leadingAnchor constraintGreaterThanOrEqualToAnchor:v.safeAreaLayoutGuide.leadingAnchor constant:10],
+        [_card.trailingAnchor constraintLessThanOrEqualToAnchor:v.safeAreaLayoutGuide.trailingAnchor constant:-10],
         [_card.widthAnchor constraintLessThanOrEqualToConstant:520],
         width, _cardBottom,
         [_card.topAnchor constraintGreaterThanOrEqualToAnchor:v.safeAreaLayoutGuide.topAnchor constant:10],
@@ -440,10 +499,10 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
         [grabber.widthAnchor constraintEqualToConstant:38],
         [grabber.heightAnchor constraintEqualToConstant:5],
 
-        [closeBtn.topAnchor constraintEqualToAnchor:c.topAnchor constant:18],
+        [closeBtn.topAnchor constraintEqualToAnchor:c.topAnchor constant:17],
         [closeBtn.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-16],
-        [closeBtn.widthAnchor constraintEqualToConstant:30],
-        [closeBtn.heightAnchor constraintEqualToConstant:30],
+        [closeBtn.widthAnchor constraintEqualToConstant:32],
+        [closeBtn.heightAnchor constraintEqualToConstant:32],
 
         [title.topAnchor constraintEqualToAnchor:c.topAnchor constant:22],
         [title.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20],
@@ -521,6 +580,10 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
 // Every design now reveals the rows and the dim; only the motion differs.
 - (void)revealRowsSpring:(BOOL)spring step:(NSTimeInterval)step duration:(NSTimeInterval)duration {
     [UIView animateWithDuration:0.25 animations:^{ self->_dim.alpha = 1; }];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        for (UIView *row in _body.arrangedSubviews) { row.alpha = 1; row.transform = CGAffineTransformIdentity; }
+        return;
+    }
     NSInteger i = 0;
     for (UIView *row in _body.arrangedSubviews) {
         NSTimeInterval delay = 0.05 + step * MIN(i, 10);
@@ -546,7 +609,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     if (_shown) return;
     [self updateGap];
     [self.view layoutIfNeeded];
-    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { _card.alpha = 0; return; }
+    if (UIAccessibilityIsReduceMotionEnabled()) { _card.alpha = 0; return; }
     _card.transform = CGAffineTransformMakeTranslation(0, CGRectGetHeight(self.view.bounds) + 40);
     if (CLDTheme.shared.design == CLDDesignGlass) { _card.transform = CGAffineTransformMakeScale(0.9, 0.9); _card.alpha = 0; }
     for (UIView *row in _body.arrangedSubviews) {
@@ -560,7 +623,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     if (_shown) return;
     _shown = YES;
     [self.view layoutIfNeeded];
-    if (NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) {
+    if (UIAccessibilityIsReduceMotionEnabled()) {
         [UIView animateWithDuration:0.2 animations:^{ self->_card.alpha = 1; self->_dim.alpha = 1; }];
     } else if (CLDTheme.shared.design == CLDDesignGlass) {
         // Liquid Glass: the panel condenses into place — scale and transparency, a soft spring.
@@ -599,7 +662,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     if (_closing) return;
     _closing = YES;
     [self.view endEditing:YES];
-    BOOL reduce = NO /* 2.1.31: Reduce Motion does not change the mod (owner) */;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
     CGFloat off = [self offscreenOffset];
     [UIView animateWithDuration:0.26 delay:0
                         options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
@@ -668,7 +731,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     for (UIView *v = touch.view; v && v != _card; v = v.superview) {
-        if ([v isKindOfClass:UISlider.class] || [v isKindOfClass:UISwitch.class] || [v isKindOfClass:UITextField.class]) return NO;
+        if ([v isKindOfClass:UISlider.class] || [v isKindOfClass:UISwitch.class] || [v isKindOfClass:CLDSealToggle.class] || [v isKindOfClass:UITextField.class]) return NO;
         if (v == _scroll && _scroll.scrollEnabled) return NO;
     }
     return YES;
@@ -684,15 +747,16 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
 
 static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     CLDTheme *t = CLDTheme.shared;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
     void (^apply)(void) = ^{
         row.fill.backgroundColor = on ? [t.controlOn colorWithAlphaComponent:t.design == CLDDesignNothing ? 0.11 : 0.17] : CLDRowFill();
         row.fill.layer.borderWidth = on ? 1.25 : 1.0;
         row.fill.layer.borderColor = (on ? [t.controlOn colorWithAlphaComponent:0.55] : [t.textPrimary colorWithAlphaComponent:0.06]).CGColor;
         row.trailing.alpha = on ? 1 : 0;
-        row.trailing.transform = on ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.4, 0.4);
+        row.trailing.transform = (on || reduce) ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.4, 0.4);
     };
     row.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
-    if (!animated) {
+    if (!animated || reduce) {
         apply();
         row.label.textColor = on ? t.controlOn : t.textPrimary;
         return;
@@ -793,7 +857,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         };
         __block float last = snap(value), committed = last;
 
-        // Sleek accent-tinted readout pill around the big numeric value
+        // Sleek accent-tinted readout pill with tabular digits so fast scrubbing never jitters horizontally
         UIView *badge = [UIView new];
         badge.backgroundColor = [t.controlOn colorWithAlphaComponent:0.14];
         badge.layer.cornerRadius = 18;
@@ -802,7 +866,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         badge.layer.borderColor = [t.controlOn colorWithAlphaComponent:0.30].CGColor;
         UILabel *big = [UILabel new];
         big.text = fmt ? fmt(last) : [NSString stringWithFormat:@"%g", last];
-        big.font = [t displayFontOfSize:34 weight:UIFontWeightBold];
+        big.font = [UIFont monospacedDigitSystemFontOfSize:34 weight:UIFontWeightBold];
         big.textColor = t.controlOn;
         big.textAlignment = NSTextAlignmentCenter;
         big.translatesAutoresizingMaskIntoConstraints = NO;
@@ -823,24 +887,27 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         slider.minimumTrackTintColor = t.controlOn;
         slider.maximumTrackTintColor = [t.textPrimary colorWithAlphaComponent:0.14];
         slider.accessibilityLabel = title;
+        slider.accessibilityValue = big.text;
 
-        UIButton *(^makeStepBtn)(NSString *) = ^UIButton *(NSString *sym) {
-            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        CLDSheetActionButton *(^makeStepBtn)(NSString *, NSString *) = ^CLDSheetActionButton *(NSString *sym, NSString *a11y) {
+            CLDSheetActionButton *b = [CLDSheetActionButton buttonWithType:UIButtonTypeSystem];
+            b.compactHitExpansion = YES;
             [b setImage:[UIImage systemImageNamed:sym
                 withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightBold]]
                forState:UIControlStateNormal];
             b.tintColor = t.textPrimary;
             b.backgroundColor = CLDRowFill();
-            b.layer.cornerRadius = 18;
+            b.layer.cornerRadius = t.design == CLDDesignNothing ? 12 : 21;
             b.layer.cornerCurve = kCACornerCurveContinuous;
             b.layer.borderWidth = 1.0;
             b.layer.borderColor = [t.textPrimary colorWithAlphaComponent:0.08].CGColor;
-            [b.widthAnchor constraintEqualToConstant:36].active = YES;
-            [b.heightAnchor constraintEqualToConstant:36].active = YES;
+            b.accessibilityLabel = a11y;
+            [b.widthAnchor constraintEqualToConstant:42].active = YES;
+            [b.heightAnchor constraintEqualToConstant:42].active = YES;
             return b;
         };
-        UIButton *minus = makeStepBtn(@"minus");
-        UIButton *plus = makeStepBtn(@"plus");
+        CLDSheetActionButton *minus = makeStepBtn(@"minus", CLDL(@"Уменьшить"));
+        CLDSheetActionButton *plus = makeStepBtn(@"plus", CLDL(@"Увеличить"));
         UIStackView *sliderLine = [[UIStackView alloc] initWithArrangedSubviews:@[minus, slider, plus]];
         sliderLine.alignment = UIStackViewAlignmentCenter;
         sliderLine.spacing = 12;
@@ -855,7 +922,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         UIStackView *caps = [[UIStackView alloc] initWithArrangedSubviews:@[lo, [UIView new], hi]];
         caps.distribution = UIStackViewDistributionEqualSpacing;
         caps.layoutMarginsRelativeArrangement = YES;
-        caps.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 48, 0, 48);
+        caps.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 54, 0, 54);
 
         UIStackView *track = [[UIStackView alloc] initWithArrangedSubviews:@[sliderLine, caps]];
         track.axis = UILayoutConstraintAxisVertical;
@@ -864,41 +931,66 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         track.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 6, 4, 6);
 
         __weak UISlider *wSlider = slider;
-        void (^updateTo)(float, BOOL) = ^(float rawVal, BOOL commitNow) {
+        __weak CLDSheetActionButton *wMinus = minus;
+        __weak CLDSheetActionButton *wPlus = plus;
+        void (^syncStepButtons)(float) = ^(float v) {
+            float eps = MAX(1e-5f, (max - min) * 1e-4f);
+            wMinus.enabled = (v > min + eps);
+            wPlus.enabled = (v < max - eps);
+        };
+        syncStepButtons(last);
+
+        // During drag, keep thumb silky smooth under the finger; snap visually on touch-up or +/- tap.
+        void (^updateTo)(float, BOOL, BOOL) = ^(float rawVal, BOOL syncSlider, BOOL commitNow) {
             float v = snap(rawVal);
-            wSlider.value = v;
-            if (v != last) {
+            if (syncSlider) {
+                [wSlider setValue:v animated:!UIAccessibilityIsReduceMotionEnabled()];
+            }
+            if (fabsf(v - last) > 1e-6f) {
                 last = v;
                 [[UISelectionFeedbackGenerator new] selectionChanged];
-                big.text = fmt ? fmt(v) : [NSString stringWithFormat:@"%g", v];
-                badge.transform = CGAffineTransformMakeScale(1.06, 1.06);
-                [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0
-                                    options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                                 animations:^{ badge.transform = CGAffineTransformIdentity; } completion:nil];
+                NSString *txt = fmt ? fmt(v) : [NSString stringWithFormat:@"%g", v];
+                big.text = txt;
+                wSlider.accessibilityValue = txt;
+                syncStepButtons(v);
+                if (!UIAccessibilityIsReduceMotionEnabled()) {
+                    badge.transform = CGAffineTransformMakeScale(1.05, 1.05);
+                    [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0
+                                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                                     animations:^{ badge.transform = CGAffineTransformIdentity; } completion:nil];
+                }
+            } else if (syncSlider) {
+                syncStepButtons(v);
             }
-            if (commitNow && last != committed) {
+            if (commitNow && fabsf(last - committed) > 1e-6f) {
                 committed = last;
                 if (change) change(last);
             }
         };
         float delta = step > 0 ? step : (max - min) / 20.0f;
-        CLDOn(minus, UIControlEventTouchUpInside, ^(__unused id sender) { updateTo(last - delta, YES); });
-        CLDOn(plus,  UIControlEventTouchUpInside, ^(__unused id sender) { updateTo(last + delta, YES); });
-        CLDOn(slider, UIControlEventValueChanged, ^(UISlider *sl) { updateTo(sl.value, NO); });
+        CLDOn(minus, UIControlEventTouchUpInside, ^(__unused id sender) { updateTo(last - delta, YES, YES); });
+        CLDOn(plus,  UIControlEventTouchUpInside, ^(__unused id sender) { updateTo(last + delta, YES, YES); });
+        CLDOn(slider, UIControlEventValueChanged, ^(UISlider *sl) { updateTo(sl.value, NO, NO); });
         void (^commit)(void) = ^{
-            if (last == committed) return;
+            [wSlider setValue:last animated:!UIAccessibilityIsReduceMotionEnabled()];
+            if (fabsf(last - committed) <= 1e-6f) return;
             committed = last;
             if (change) change(last);
         };
         CLDOn(slider, UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel,
-              ^(id sender) { commit(); });
+              ^(__unused id sender) { commit(); });
 
         [body addArrangedSubview:badgeWrap];
         [body addArrangedSubview:track];
         [body setCustomSpacing:16 afterView:badgeWrap];
 
         UIButton *done = CLDPrimaryButton(CLDL(@"Готово"));
-        CLDOn(done, UIControlEventTouchUpInside, ^(id sender) { commit(); [ws closeThen:nil]; });
+        CLDOn(done, UIControlEventTouchUpInside, ^(__unused id sender) {
+            CLDSheet *sh = ws;
+            if (!sh || sh->_closing) return;
+            commit();
+            [sh closeThen:nil];
+        });
         s->_footer = done;
     }];
     [sheet presentFrom:host];
@@ -950,23 +1042,32 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             [body addArrangedSubview:empty];
         }
         [items enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
-            UISwitch *sw = [UISwitch new];
-            sw.on = i < states.count && states[i].boolValue;
-            sw.onTintColor = t.controlOn;
+            BOOL isOn = i < states.count && states[i].boolValue;
+            CLDSealToggle *sw = [[CLDSealToggle alloc] initWithFrame:CGRectMake(0, 0, 52, 34)];
+            sw.userInteractionEnabled = NO;
+            sw.isAccessibilityElement = NO;
+            [sw.widthAnchor constraintEqualToConstant:52].active = YES;
+            [sw.heightAnchor constraintEqualToConstant:34].active = YES;
+            [sw setOn:isOn animated:NO];
             CLDSheetRow *row = [[CLDSheetRow alloc] initWithTitle:name lead:(i < leads.count ? leads[i] : nil) trailing:sw];
             row.tag = (NSInteger)i;
-            row.accessibilityValue = sw.on ? CLDL(@"включено") : CLDL(@"выключено");
+            row.accessibilityValue = isOn ? CLDL(@"включено") : CLDL(@"выключено");
             void (^tintRow)(CLDSheetRow *, BOOL) = ^(CLDSheetRow *r, BOOL on) {
                 r.fill.backgroundColor = on ? [t.controlOn colorWithAlphaComponent:0.12] : CLDRowFill();
                 r.fill.layer.borderColor = (on ? [t.controlOn colorWithAlphaComponent:0.35] : [t.textPrimary colorWithAlphaComponent:0.06]).CGColor;
             };
-            tintRow(row, sw.on);
+            tintRow(row, isOn);
             CLDOn(row, UIControlEventTouchUpInside, ^(CLDSheetRow *sender) {
-                if (!ws) return;
-                UISwitch *control = (UISwitch *)sender.trailing;
-                BOOL on = !control.on;
+                CLDSheet *sh = ws;
+                if (!sh || sh->_closing) return;
+                CLDSealToggle *control = (CLDSealToggle *)sender.trailing;
+                BOOL on = !control.isOn;
                 [control setOn:on animated:YES];
-                [UIView animateWithDuration:0.22 animations:^{ tintRow(sender, on); }];
+                if (UIAccessibilityIsReduceMotionEnabled()) {
+                    tintRow(sender, on);
+                } else {
+                    [UIView animateWithDuration:0.22 animations:^{ tintRow(sender, on); }];
+                }
                 sender.accessibilityValue = on ? CLDL(@"включено") : CLDL(@"выключено");
                 [[UISelectionFeedbackGenerator new] selectionChanged];
                 if (toggle) toggle(sender.tag, on);
@@ -974,7 +1075,11 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             [body addArrangedSubview:row];
         }];
         UIButton *done = CLDPrimaryButton(doneTitle ?: CLDL(@"Готово"));
-        CLDOn(done, UIControlEventTouchUpInside, ^(id sender) { [ws closeThen:finish]; });
+        CLDOn(done, UIControlEventTouchUpInside, ^(__unused id sender) {
+            CLDSheet *sh = ws;
+            if (!sh || sh->_closing) return;
+            [sh closeThen:finish];
+        });
         s->_footer = done;
     }];
     [sheet presentFrom:host];
@@ -1074,14 +1179,18 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
 
         void (^finish)(void) = ^{
             CLDSheet *sh = ws;
-            if (!sh) return;
+            if (!sh || sh->_closing) return;
             NSString *v = [wf.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             [sh closeThen:^{ if (done) done(v); }];
         };
-        CLDOn(f, UIControlEventEditingDidEndOnExit, ^(id sender) { finish(); });
+        CLDOn(f, UIControlEventEditingDidEndOnExit, ^(__unused id sender) { finish(); });
 
         UIButton *cancel = CLDSecondaryButton(CLDL(@"Отмена"));
-        CLDOn(cancel, UIControlEventTouchUpInside, ^(__unused id sender) { [ws closeThen:nil]; });
+        CLDOn(cancel, UIControlEventTouchUpInside, ^(__unused id sender) {
+            CLDSheet *sh = ws;
+            if (!sh || sh->_closing) return;
+            [sh closeThen:nil];
+        });
         UIButton *ok = CLDPrimaryButton(CLDL(@"Готово"));
         CLDOn(ok, UIControlEventTouchUpInside, ^(__unused id sender) { finish(); });
         UIStackView *pair = [[UIStackView alloc] initWithArrangedSubviews:@[cancel, ok]];
@@ -1159,12 +1268,18 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
     CLDSheet *sheet = [self sheetWithTitle:title subtitle:message fill:^(CLDSheet *s, UIStackView *body) {
         __weak CLDSheet *ws = s;
         UIButton *ok = CLDPrimaryButton(confirmTitle);
-        CLDOn(ok, UIControlEventTouchUpInside, ^(id sender) {
+        CLDOn(ok, UIControlEventTouchUpInside, ^(__unused id sender) {
+            CLDSheet *sh = ws;
+            if (!sh || sh->_closing) return;
             [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
-            [ws closeThen:yes];
+            [sh closeThen:yes];
         });
         UIButton *no = CLDSecondaryButton(cancelTitle);
-        CLDOn(no, UIControlEventTouchUpInside, ^(id sender) { [ws closeThen:nil]; });
+        CLDOn(no, UIControlEventTouchUpInside, ^(__unused id sender) {
+            CLDSheet *sh = ws;
+            if (!sh || sh->_closing) return;
+            [sh closeThen:nil];
+        });
         UIStackView *pair = [[UIStackView alloc] initWithArrangedSubviews:@[ok, no]];
         pair.axis = UILayoutConstraintAxisVertical;
         pair.spacing = 10;
@@ -1184,13 +1299,12 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
         NSHashTable<CLDPhotoTile *> *tiles = [NSHashTable weakObjectsHashTable];
         NSUInteger total = thumbURLs.count;
         UIButton *go = CLDPrimaryButton(doneTitle);
-        UIButton *all = CLDSecondaryButton(@"Выбрать все");
+        UIButton *all = CLDSecondaryButton(CLDL(@"Выбрать все"));
         __weak UIButton *wgo = go, *wall = all;
         void (^refresh)(void) = ^{
             NSUInteger n = picked.count;
             [wgo setTitle:n ? [NSString stringWithFormat:@"%@ (%lu)", doneTitle, (unsigned long)n] : doneTitle forState:UIControlStateNormal];
             wgo.enabled = n > 0;
-            wgo.alpha = n > 0 ? 1 : 0.4;
             [wall setTitle:n == total && n ? CLDL(@"Снять все") : CLDL(@"Выбрать все") forState:UIControlStateNormal];
         };
         const NSUInteger cols = 3;
@@ -1228,10 +1342,11 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             [[UISelectionFeedbackGenerator new] selectionChanged];
             refresh();
         });
-        CLDOn(go, UIControlEventTouchUpInside, ^(id sender) {
-            if (!picked.count) return;
+        CLDOn(go, UIControlEventTouchUpInside, ^(__unused id sender) {
+            CLDSheet *sh = ws;
+            if (!sh || sh->_closing || !picked.count) return;
             NSIndexSet *chosen = [picked copy];
-            [ws closeThen:^{ if (done) done(chosen); }];
+            [sh closeThen:^{ if (done) done(chosen); }];
         });
         UIStackView *pair = [[UIStackView alloc] initWithArrangedSubviews:@[all, go]];
         pair.axis = UILayoutConstraintAxisHorizontal;

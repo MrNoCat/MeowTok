@@ -40,10 +40,15 @@ PRUNE() {
 
 # Atomic write of one key on the server (upload to <key>.up, then rename), owned by the service user.
 KVPUT() {
-  case "$1" in *..*|/*|"") echo "bad key $1"; return 1;; esac
+  local key="$1"
+  if [[ ! "$key" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$key" == *..* ]] || [[ "$key" == /* ]]; then
+    echo "bad key: $key" >&2; return 1
+  fi
+  local qkey
+  printf -v qkey '%q' "$key"
   local i
   for i in 1 2 3; do
-    ssh "${SSHK[@]}" "$SRV" "set -e; f='/var/lib/meowtok/releases/$1'; mkdir -p \"\$(dirname \"\$f\")\"; cat > \"\$f.up\"; chown -R meowtok:meowtok /var/lib/meowtok/releases; mv \"\$f.up\" \"\$f\"" < "$2" && return 0
+    ssh "${SSHK[@]}" "$SRV" "set -e; f=\"/var/lib/meowtok/releases/\"$qkey; mkdir -p \"\$(dirname \"\$f\")\"; cat > \"\$f.up\"; chown -R meowtok:meowtok /var/lib/meowtok/releases; mv \"\$f.up\" \"\$f\"" < "$2" && return 0
     echo "  retry $i for $1"; sleep $((i * 3))
   done
   return 1

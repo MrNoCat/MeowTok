@@ -422,7 +422,11 @@ final class AccountStore: ObservableObject {
         do {
             let (d, _) = try await AccountAPI.call("POST", "/account/tg/start", auth: true)
             guard let s = (try JSONSerialization.jsonObject(with: d) as? [String: Any])?["url"] as? String,
-                  let url = URL(string: s) else { throw AccountError.server("url") }
+                  let url = URL(string: s),
+                  let scheme = url.scheme?.lowercased(),
+                  (scheme == "tg" || (scheme == "https" && url.host?.lowercased() == "t.me")) else {
+                throw AccountError.server("url")
+            }
             linkingTelegram = true
             await UIApplication.shared.open(url)
         } catch { fail(error) }

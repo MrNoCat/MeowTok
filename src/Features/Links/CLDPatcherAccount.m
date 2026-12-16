@@ -26,6 +26,15 @@ NSString *CLDVerifyToken(NSString *uid);   // CLDVerify.x (2.1.40)
 
 static NSString * const kAccountBase = @"https://github.com/MrNoCat/MeowTok";
 
+// Security guard: never send live Keychain verification tokens or profile data to github.com (not an API backend).
+static BOOL CLDAccEndpointReady(void) {
+    NSURL *u = [NSURL URLWithString:kAccountBase];
+    if (!CLDIsSafeHTTPSURL(u)) return NO;
+    NSString *h = u.host.lowercaseString;
+    if ([h isEqualToString:@"github.com"] || [h hasSuffix:@".github.com"]) return NO;
+    return YES;
+}
+
 static UIViewController *CLDAccTop(void) {
     UIWindow *w = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
@@ -36,6 +45,10 @@ static UIViewController *CLDAccTop(void) {
 }
 
 static void CLDAccPost(NSString *path, NSDictionary *body, void (^done)(NSInteger code, NSDictionary *json)) {
+    if (!CLDAccEndpointReady()) {
+        dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(0, nil); });
+        return;
+    }
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[kAccountBase stringByAppendingString:path]]];
     r.HTTPMethod = @"POST";
     r.timeoutInterval = 20;
@@ -43,7 +56,7 @@ static void CLDAccPost(NSString *path, NSDictionary *body, void (^done)(NSIntege
     r.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        id json = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        id json = (d && d.length <= 512 * 1024) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         if (err) CLDLog(@"patcher account: %@ failed (%@)", path, err.localizedDescription);
         dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(code, [json isKindOfClass:NSDictionary.class] ? json : nil); });
     }] resume];
@@ -71,9 +84,12 @@ static void CLDAccProfile(void (^done)(NSDictionary *profile)) {
     } @catch (__unused NSException *e) {}
     NSMutableDictionary *p = [@{ @"uid": uid, @"handle": handle, @"nick": nick ?: handle } mutableCopy];
     NSString *au = [urls isKindOfClass:NSArray.class] && [urls.firstObject isKindOfClass:NSString.class] ? urls.firstObject : nil;
-    if (!au.length) { done(p); return; }
-    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:au] completionHandler:^(NSData *d, __unused NSURLResponse *r, __unused NSError *e) {
-        UIImage *img = d ? [UIImage imageWithData:d] : nil;
+    NSURL *avatarURL = au.length ? [NSURL URLWithString:au] : nil;
+    if (!CLDIsSafeHTTPSURL(avatarURL)) { done(p); return; }
+    NSURLRequest *avReq = [NSURLRequest requestWithURL:avatarURL cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:12];
+    [[NSURLSession.sharedSession dataTaskWithRequest:avReq completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        UIImage *img = (code >= 200 && code < 300 && d && d.length <= 4 * 1024 * 1024) ? [UIImage imageWithData:d] : nil;
         NSString *b64 = nil;
         if (img.size.width > 1) {
             CGFloat side = 160;
@@ -137,7 +153,7 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
                 CLDAccPost(@"/account/login/confirm", body, ^(NSInteger http, NSDictionary *json) {
                     if (http == 200 && [json[@"ok"] boolValue]) {
                         [CLDSettings.shared setObject:profile[@"uid"] forKey:@"patcher.accountUID"];
-                        CLDLog(@"patcher account: logged in as @%@", profile[@"handle"]);
+                        CLDLog(@"patcher account: login confirmed");
                         CLDOpenPatcher(code, NO);
                         return;
                     }
@@ -159,12 +175,16 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
 #pragma mark - profile refresh
 
 static void CLDAccRefresh(void) {
+    if (!CLDAccEndpointReady()) return;
     NSString *acc = [CLDSettings.shared objectForKey:@"patcher.accountUID"];
     NSString *uid = CLDRegistry.shared.currentUID;
     if (![acc isKindOfClass:NSString.class] || !acc.length || ![acc isEqualToString:uid]) return;
     CLDAccProfile(^(NSDictionary *profile) {
         if (!profile) return;
-        CLDAccPost(@"/account/refresh", profile, ^(NSInteger http, NSDictionary *json) {
+        NSMutableDictionary *body = [profile mutableCopy];
+        NSString *proof = CLDVerifyToken(uid);
+        if (proof.length) body[@"verify"] = proof;
+        CLDAccPost(@"/account/refresh", body, ^(NSInteger http, NSDictionary *json) {
             if (http == 404 && [json isKindOfClass:NSDictionary.class]) { [CLDSettings.shared setObject:nil forKey:@"patcher.accountUID"]; CLDLog(@"patcher account: no account on the server, refresh off"); }
         });
     });
@@ -177,13 +197,14 @@ static CFAbsoluteTime gTGAt;
 static BOOL gTGLoading;
 
 static void CLDTGLoad(void) {
+    if (!CLDAccEndpointReady()) return;
     if (gTGLoading || (gTG && CFAbsoluteTimeGetCurrent() - gTGAt < 60)) return;
     gTGLoading = YES;
     NSURLRequest *r = [NSURLRequest requestWithURL:[NSURL URLWithString:[kAccountBase stringByAppendingString:@"/tg.json"]]
                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, __unused NSError *e) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        id json = d && code == 200 ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        id json = (d && d.length <= 2 * 1024 * 1024 && code == 200) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             gTGLoading = NO;
             gTGAt = CFAbsoluteTimeGetCurrent();
@@ -204,8 +225,11 @@ NSString *CLDTelegramFor(NSString *uid) {
 }
 
 void CLDTelegramOpen(NSString *username) {
-    if (!username.length) return;
-    NSURL *u = [NSURL URLWithString:[@"https://t.me/" stringByAppendingString:username]];
+    if (![username isKindOfClass:NSString.class]) return;
+    NSString *clean = [username stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"@ "]];
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"].invertedSet;
+    if (clean.length < 4 || clean.length > 40 || [clean rangeOfCharacterFromSet:bad].location != NSNotFound) return;
+    NSURL *u = [NSURL URLWithString:[@"https://t.me/" stringByAppendingString:clean]];
     if (u) [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
 }
 
@@ -213,7 +237,10 @@ void CLDTelegramOpen(NSString *username) {
 void CLDTelegramSetHidden(BOOL hidden, void (^done)(BOOL ok, NSString *msg)) {
     NSString *uid = CLDRegistry.shared.currentUID;
     if (!uid.length) { if (done) done(NO, CLDL(@"Сначала войди в TikTok.")); return; }
-    CLDAccPost(@"/account/tg/visibility", @{ @"uid": uid, @"hidden": @(hidden) }, ^(NSInteger http, NSDictionary *json) {
+    NSMutableDictionary *body = [@{ @"uid": uid, @"hidden": @(hidden) } mutableCopy];
+    NSString *proof = CLDVerifyToken(uid);
+    if (proof.length) body[@"verify"] = proof;
+    CLDAccPost(@"/account/tg/visibility", body, ^(NSInteger http, NSDictionary *json) {
         if (http == 200 && [json[@"ok"] boolValue]) {
             [CLDSettings.shared setBool:hidden forKey:@"tg.hidden"];
             gTGAt = 0;   // the list again on the next look

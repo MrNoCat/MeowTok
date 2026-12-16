@@ -100,6 +100,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     int nt = U16(b + 4);
     if (12 + nt * 16 > (int)L) return nil;
     CLDTable *tabs = calloc((size_t)nt, sizeof(CLDTable));
+    if (!tabs) return nil;
     for (int i = 0; i < nt; i++) {
         const uint8_t *r = b + 12 + i * 16;
         tabs[i] = (CLDTable){U32(r), U32(r + 8), U32(r + 12)};
@@ -108,7 +109,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     const CLDTable *cblc = CLDFind(tabs, nt, "CBLC"), *cbdt = CLDFind(tabs, nt, "CBDT"), *head = CLDFind(tabs, nt, "head"),
                    *hhea = CLDFind(tabs, nt, "hhea"), *hmtx = CLDFind(tabs, nt, "hmtx"), *maxp = CLDFind(tabs, nt, "maxp"),
                    *os2 = CLDFind(tabs, nt, "OS/2");
-    if (!cblc || !cbdt || !head || !hhea || !hmtx || !maxp || head->len < 54 || hhea->len < 36 || maxp->len < 6) { free(tabs); return nil; }
+    if (!cblc || !cbdt || !head || !hhea || !hmtx || !maxp || cblc->len < 8 || cbdt->len < 4 || head->len < 54 || hhea->len < 36 || maxp->len < 6) { free(tabs); return nil; }
     const uint8_t *C = b + cblc->off, *D = b + cbdt->off;
     uint16_t N = U16(b + maxp->off + 4), upem = U16(b + head->off + 18);
     uint32_t nSizes = U32(C + 4);
@@ -123,6 +124,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     // per glyph: PNG range in the font + picture size
     uint32_t *pngOff = calloc(N, 4), *pngLen = calloc(N, 4);
     uint8_t *gw = calloc(N, 1), *gh = calloc(N, 1);
+    if (!pngOff || !pngLen || !gw || !gh) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
     for (uint32_t s = 0; s < nSub; s++) {
         if ((uint64_t)arrOff + (uint64_t)s * 8 + 8 > cblc->len) break;
         const uint8_t *e = C + arrOff + s * 8;
@@ -134,55 +136,71 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
         uint32_t dataOff = U32(sub + 4);
         uint8_t bigH = 0, bigW = 0;
         for (uint32_t g = first; g <= last && g < N; g++) {
-            uint32_t at = 0, len = 0;
+            uint64_t at64 = 0, len64 = 0;
             BOOL have = NO;
             if (ixFmt == 1) {
                 if (sub + 16 + (uint64_t)(g - first) * 4 > cEnd) break;
                 uint32_t o0 = U32(sub + 8 + (g - first) * 4), o1 = U32(sub + 12 + (g - first) * 4);
-                at = dataOff + o0; len = o1 > o0 ? o1 - o0 : 0; have = o1 > o0;
+                at64 = (uint64_t)dataOff + o0; len64 = o1 > o0 ? (uint64_t)(o1 - o0) : 0; have = o1 > o0;
             } else if (ixFmt == 3) {
                 if (sub + 12 + (uint64_t)(g - first) * 2 > cEnd) break;
                 uint32_t o0 = U16(sub + 8 + (g - first) * 2), o1 = U16(sub + 10 + (g - first) * 2);
-                at = dataOff + o0; len = o1 > o0 ? o1 - o0 : 0; have = o1 > o0;
+                at64 = (uint64_t)dataOff + o0; len64 = o1 > o0 ? (uint64_t)(o1 - o0) : 0; have = o1 > o0;
             } else if (ixFmt == 2) {
                 if (sub + 14 > cEnd) break;
                 uint32_t sz = U32(sub + 8); bigH = sub[12]; bigW = sub[13];
-                at = dataOff + sz * (g - first); len = sz; have = sz > 0;
+                at64 = (uint64_t)dataOff + (uint64_t)sz * (uint64_t)(g - first); len64 = sz; have = sz > 0;
             } else break;   // 4 / 5 handled below
-            if (have && (uint64_t)at + len <= cbdt->len) {
-                const uint8_t *im = D + at;
+            if (have && at64 + len64 >= at64 && at64 + len64 <= cbdt->len) {
+                const uint8_t *im = D + at64;
                 uint32_t mlen = imgFmt == 17 ? 5 : imgFmt == 18 ? 8 : 0;
-                if ((imgFmt == 17 || imgFmt == 18 || imgFmt == 19) && mlen + 4 <= len) {
+                if ((imgFmt == 17 || imgFmt == 18 || imgFmt == 19) && (uint64_t)mlen + 4 <= len64) {
                     uint8_t h = mlen ? im[0] : bigH, w = mlen ? im[1] : bigW;
                     uint32_t plen = U32(im + mlen);
-                    if ((uint64_t)mlen + 4 + plen <= len) { pngOff[g] = cbdt->off + at + mlen + 4; pngLen[g] = plen; gw[g] = w; gh[g] = h; }
+                    uint64_t absOff = (uint64_t)cbdt->off + at64 + mlen + 4;
+                    if ((uint64_t)mlen + 4 + plen <= len64 && absOff + plen <= L && absOff <= UINT32_MAX) {
+                        pngOff[g] = (uint32_t)absOff; pngLen[g] = plen; gw[g] = w; gh[g] = h;
+                    }
                 }
             }
         }
         if (ixFmt == 4 || ixFmt == 5) {
             if (sub + (ixFmt == 4 ? 12 : 24) > cEnd) continue;
+            if (!(imgFmt == 17 || imgFmt == 18 || imgFmt == 19)) continue;
             uint32_t cnt = U32(sub + (ixFmt == 4 ? 8 : 20)), sz = ixFmt == 5 ? U32(sub + 8) : 0;
             if (ixFmt == 5) { bigH = sub[12]; bigW = sub[13]; }
             for (uint32_t k = 0; k < cnt; k++) {
-                uint32_t g, at, len;
+                uint32_t g = 0;
+                uint64_t at64 = 0, len64 = 0;
                 if (ixFmt == 4) {
                     if (sub + 12 + (uint64_t)k * 4 + 8 > cEnd) break;
                     const uint8_t *pr = sub + 12 + k * 4;
                     g = U16(pr); uint16_t o0 = U16(pr + 2), o1 = U16(pr + 6);
-                    at = dataOff + o0; len = o1 > o0 ? o1 - o0 : 0;
+                    at64 = (uint64_t)dataOff + o0; len64 = o1 > o0 ? (uint64_t)(o1 - o0) : 0;
                 } else {
                     if (sub + 24 + (uint64_t)k * 2 + 2 > cEnd) break;
-                    g = U16(sub + 24 + k * 2); at = dataOff + sz * k; len = sz;
+                    g = U16(sub + 24 + k * 2); at64 = (uint64_t)dataOff + (uint64_t)sz * k; len64 = sz;
                 }
-                if (g >= N || !len || (uint64_t)at + len > cbdt->len) continue;
-                const uint8_t *im = D + at;
+                if (g >= N || !len64 || at64 + len64 < at64 || at64 + len64 > cbdt->len) continue;
+                const uint8_t *im = D + at64;
                 uint32_t mlen = imgFmt == 17 ? 5 : imgFmt == 18 ? 8 : 0;
-                if (mlen + 4 > len) continue;
+                if ((uint64_t)mlen + 4 > len64) continue;
                 uint32_t plen = U32(im + mlen);
-                if ((uint64_t)mlen + 4 + plen > len) continue;
-                pngOff[g] = cbdt->off + at + mlen + 4; pngLen[g] = plen;
+                uint64_t absOff = (uint64_t)cbdt->off + at64 + mlen + 4;
+                if ((uint64_t)mlen + 4 + plen > len64 || absOff + plen > L || absOff > UINT32_MAX) continue;
+                pngOff[g] = (uint32_t)absOff; pngLen[g] = plen;
                 gw[g] = mlen ? im[1] : bigW; gh[g] = mlen ? im[0] : bigH;
             }
+        }
+    }
+    // Guard against glyph-aliasing amplification bombs (cap total sbix strike size at 128 MB).
+    uint64_t totalSbixBytes = 4ULL + 4ULL * ((uint64_t)N + 1ULL);
+    for (uint32_t g = 0; g < N; g++) {
+        if (!pngLen[g]) continue;
+        totalSbixBytes += 8ULL + (uint64_t)pngLen[g];
+        if (totalSbixBytes > (128ULL * 1024 * 1024) || totalSbixBytes > UINT32_MAX) {
+            free(tabs); free(pngOff); free(pngLen); free(gw); free(gh);
+            return nil;
         }
     }
     // typical height → strike size
@@ -229,6 +247,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     // the glyph's box; 0.65 left every box empty, so nothing was drawn.
     NSMutableData *glyf = [NSMutableData data];
     uint32_t *starts = calloc((size_t)N + 1, 4);
+    if (!starts) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
     int16_t yLow = (int16_t)lround((double)originY * upem / ppem), bxMax = 0, byMin = 0, byMax = 0;
     for (uint32_t g = 0; g < N; g++) {
         starts[g] = (uint32_t)glyf.length;
@@ -287,7 +306,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
 // right: joiners, selectors and tag characters → 0, spaces → 0.3 em. hmtx gets one entry per glyph
 // (Twemoji shares one advance between almost all of them), the font is written again.
 static uint32_t CLDCmapGlyph(const uint8_t *b, size_t len, const CLDTable *cmap, uint32_t cp) {
-    if (!cmap || cmap->off + 4 > len) return 0;
+    if (!cmap || cmap->len < 4 || (uint64_t)cmap->off + 4 > len) return 0;
     const uint8_t *c = b + cmap->off;
     int n = U16(c + 2);
     uint32_t best12 = 0, best4 = 0;

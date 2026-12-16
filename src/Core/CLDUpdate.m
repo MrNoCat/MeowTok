@@ -15,7 +15,13 @@ static NSString * const kLatestBuildKey = @"update.latestBuild";
 
 static NSString *CLDFeedURL(void) {
     NSString *custom = [NSUserDefaults.standardUserDefaults stringForKey:@"meowtok.feedURL"];
-    return (custom.length > 8 && [custom hasPrefix:@"https://"]) ? custom : kDefaultFeed;
+    if (custom.length > 8 && custom.length < 512) {
+        NSURL *u = [NSURL URLWithString:custom];
+        if (CLDIsSafeHTTPSURL(u) && [u.host.lowercaseString isEqualToString:@"api.github.com"]) {
+            return custom;
+        }
+    }
+    return kDefaultFeed;
 }
 
 static NSString *CLDCleanVersion(NSString *tag) {
@@ -53,14 +59,15 @@ static void CLDAnnounce(void) {
 }
 
 static void CLDUpdateCheck(void) {
+    if (![CLDSettings.shared boolForKey:@"update.notify"]) return;
     NSURL *url = [NSURL URLWithString:CLDFeedURL()];
-    if (!url) return;
+    if (!CLDIsSafeHTTPSURL(url)) return;
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
                                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
     [req setValue:@"MeowTok" forHTTPHeaderField:@"User-Agent"];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        if (code != 200 || !d) { CLDLog(@"update: HTTP %ld (%@)", (long)code, e); return; }
+        if (code != 200 || !d || d.length > (2 * 1024 * 1024)) { CLDLog(@"update: HTTP %ld (%@)", (long)code, e); return; }
         id json = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
         NSDictionary *first = nil;
         if ([json isKindOfClass:NSArray.class]) {
@@ -74,7 +81,7 @@ static void CLDUpdateCheck(void) {
             }
         }
         NSString *v = first ? CLDCleanVersion(first[@"tag_name"]) : nil;
-        if (!v.length) { CLDLog(@"update: feed not read (%@)", e); return; }
+        if (!v.length || v.length > 32) { CLDLog(@"update: feed not read (%@)", e); return; }
         id mb = first[@"mod_build"];
         NSNumber *build = [mb respondsToSelector:@selector(integerValue)] && [mb integerValue] > 0 ? @([mb integerValue]) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{

@@ -47,7 +47,9 @@ static UIImage *CLDDrawSmiley(CTFontRef f, CGFloat side, NSUInteger *inkOut) {
     CGGlyph g[2] = {0, 0};
     if (!f || !CTFontGetGlyphsForCharacters(f, ch, g, 2) || !g[0]) return nil;
     size_t W = (size_t)side;
+    if (!W || W > 2048) return nil;
     uint8_t *px = calloc(W * W * 4, 1);
+    if (!px) return nil;
     CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(px, W, W, 8, W * 4, sp, kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(sp);

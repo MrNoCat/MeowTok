@@ -345,5 +345,7 @@ extension Strings {
         "TikTok скачается с сервера": "TikTok will download from server",
         "Или выбери свой файл из Файлов": "Or pick your own file from Files",
         "Скачать TikTok IPA (ARMConverter)": "Download TikTok IPA (ARMConverter)",
+        "Некорректный CFBundleExecutable в Info.plist": "Invalid CFBundleExecutable in Info.plist",
+        "Исполняемый файл приложения недоступен или является ссылкой": "App executable is missing or is a symbolic link",
 ]
 }

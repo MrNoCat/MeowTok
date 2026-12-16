@@ -166,9 +166,16 @@ NSArray<CLDBadgeDef *> *CLDPeerDefs(NSString *uid) {
         if (CLDPeerHex(b[@"colour"], &hex)) { d.hasTint = YES; d.tintHex = hex; d.c1 = hex; d.c2 = hex; }
         else { d.c1 = 0x8DD1B0; d.c2 = 0x5FA88A; }   // the reference's own green when a badge has no colour
         NSString *img = [b[@"image"] isKindOfClass:NSString.class] ? b[@"image"] : nil;
-        // Paths only (no «..», no scheme): what the reference's list names, under its icon address.
-        if (img.length && img.length < 120 && ![img containsString:@".."] && ![img containsString:@"://"])
-            d.imageURL = [kPeerIcon stringByAppendingString:[img stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: img];
+        // Strict filename allowlist (no path separators, traversal, or schemes): prevents path injection.
+        static NSRegularExpression *safeImgRe;
+        static dispatch_once_t reOnce;
+        dispatch_once(&reOnce, ^{
+            safeImgRe = [NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z0-9._-]+(\\?v=[A-Za-z0-9._-]+)?$" options:0 error:nil];
+        });
+        if (img.length && img.length < 120 && ![img containsString:@".."] &&
+            [safeImgRe firstMatchInString:img options:0 range:NSMakeRange(0, img.length)]) {
+            d.imageURL = [kPeerIcon stringByAppendingString:img];
+        }
         [out addObject:d];
     }
     return out;

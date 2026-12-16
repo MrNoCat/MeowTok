@@ -407,7 +407,9 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     }
     std::string dylibName = mod["dylib"].as_cstr();
     std::string dylibSrc = std::string(cfg->modDir) + "/" + dylibName;
-    if (dylibName.empty() || dylibName.find('/') != std::string::npos || !ZFile::IsFileExists(dylibSrc.c_str())) {
+    if (dylibName.empty() || dylibName == "." || dylibName == ".." ||
+        dylibName.find('/') != std::string::npos || dylibName.find('\\') != std::string::npos ||
+        !ZFile::IsFileExists(dylibSrc.c_str())) {
         return Fail("В пакете мода нет dylib, указанного в mod.json", errBuf, errBufLen);
     }
     std::string modTarget = mod["tiktok"].as_cstr();
@@ -465,8 +467,16 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         Warn("Мод собран под TikTok " + modTarget + ", а выбран " + inVersion +
              ". Хуки могут не сработать; лого на экране запуска пропущено.");
     }
+    if (exe.empty() || exe == "." || exe == ".." ||
+        exe.find('/') != std::string::npos || exe.find('\\') != std::string::npos) {
+        return Fail("Некорректный CFBundleExecutable в Info.plist", errBuf, errBufLen);
+    }
     std::string exePath = app + "/" + exe;
-    int enc = exe.empty() ? -1 : IsEncrypted(exePath);
+    struct stat exeSt;
+    if (lstat(exePath.c_str(), &exeSt) != 0 || !S_ISREG(exeSt.st_mode)) {
+        return Fail("Исполняемый файл приложения недоступен или является ссылкой", errBuf, errBufLen);
+    }
+    int enc = IsEncrypted(exePath);
     if (enc < 0) return Fail("Не найден исполняемый файл приложения (" + exe + ")", errBuf, errBufLen);
     if (enc > 0) {
         return Fail("IPA зашифрован (из App Store, FairPlay). Нужен расшифрованный IPA TikTok — "

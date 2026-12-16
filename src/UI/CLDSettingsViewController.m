@@ -33,6 +33,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <stdatomic.h>
 UIImage *CLDAvatarFramePreview(NSInteger kind);
 NSString *CLDCrashReportText(NSUInteger maxFiles);
 BOOL CLDTikTokGlassOn(void);   // CLDTikTokGlass.x
@@ -164,7 +165,7 @@ BOOL CLDDeviceHas120Hz(void);
 
 static const NSInteger kSectionTag = 0x5EC7;   // a section title in the stack
 static const NSInteger kPinsTag    = 0x51AA;   // pinned tiles container on home screen
-static uint64_t gSettingsUIGen = 1;
+static _Atomic uint64_t gSettingsUIGen = 1;
 static NSString *CLDFold(NSString *s);
 
 // A section tile on the home screen: a scalloped chip, the name, what is inside.
@@ -177,6 +178,7 @@ void CLDTelegramSetHidden(BOOL hidden, void (^done)(BOOL ok, NSString *msg));   
 @implementation CLDMenuTile
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
+    if (UIAccessibilityIsReduceMotionEnabled()) { self.transform = CGAffineTransformIdentity; return; }
     [UIView animateWithDuration:h ? 0.12 : 0.35 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ self.transform = h ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity; }
@@ -290,7 +292,8 @@ static UIView *CLDPlank(CGFloat angle) {
 @interface CLDTimeWheel : UIViewController
 @property (nonatomic, copy) void (^done)(void);
 @property (nonatomic, strong) UIDatePicker *picker;
-@property (nonatomic, strong) UISwitch *any;
+@property (nonatomic, strong) CLDSealToggle *any;
+@property (nonatomic) BOOL closing;
 + (void)showFrom:(UIViewController *)from done:(void (^)(void))done;
 @end
 
@@ -317,14 +320,15 @@ static UIView *CLDPlank(CGFloat angle) {
     title.text = CLDL(@"Время продления");
     title.font = [t displayFontOfSize:22 weight:UIFontWeightBold];
     title.textColor = t.textPrimary;
+    title.accessibilityTraits = UIAccessibilityTraitHeader;
     UILabel *anyL = [UILabel new];
     anyL.text = CLDL(@"Любое время — сразу, как серия ждёт сообщения");
     anyL.numberOfLines = 2;
     anyL.font = [t bodyFontOfSize:15 weight:UIFontWeightMedium];
     anyL.textColor = t.textPrimary;
-    self.any = [UISwitch new];
-    self.any.onTintColor = t.accentBright;
-    self.any.on = st.anyTime;
+    self.any = [[CLDSealToggle alloc] initWithFrame:CGRectMake(0, 0, 52, 34)];
+    self.any.accessibilityLabel = anyL.text;
+    [self.any setOn:st.anyTime animated:NO];
     [self.any addTarget:self action:@selector(anyChanged) forControlEvents:UIControlEventValueChanged];
     self.picker = [UIDatePicker new];
     self.picker.datePickerMode = UIDatePickerModeTime;
@@ -340,7 +344,7 @@ static UIView *CLDPlank(CGFloat angle) {
     ok.titleLabel.font = [t bodyFontOfSize:17 weight:UIFontWeightSemibold];
     [ok setTitleColor:t.controlOnFg ?: UIColor.whiteColor forState:UIControlStateNormal];
     ok.backgroundColor = t.controlOn ?: t.accentBright;
-    ok.layer.cornerRadius = 24;
+    ok.layer.cornerRadius = t.design == CLDDesignNothing ? 12 : t.design == CLDDesignGlass ? 26 : 24;
     ok.layer.cornerCurve = kCACornerCurveContinuous;
     [ok addTarget:self action:@selector(okTapped) forControlEvents:UIControlEventTouchUpInside];
     for (UIView *v in @[title, anyL, self.any, self.picker, ok]) { v.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:v]; }
@@ -353,6 +357,8 @@ static UIView *CLDPlank(CGFloat angle) {
         [anyL.trailingAnchor constraintEqualToAnchor:self.any.leadingAnchor constant:-12],
         [self.any.centerYAnchor constraintEqualToAnchor:anyL.centerYAnchor],
         [self.any.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-22],
+        [self.any.widthAnchor constraintEqualToConstant:52],
+        [self.any.heightAnchor constraintEqualToConstant:34],
         [self.picker.topAnchor constraintEqualToAnchor:anyL.bottomAnchor constant:6],
         [self.picker.centerXAnchor constraintEqualToAnchor:g.centerXAnchor],
         [ok.topAnchor constraintGreaterThanOrEqualToAnchor:self.picker.bottomAnchor constant:6],
@@ -361,18 +367,26 @@ static UIView *CLDPlank(CGFloat angle) {
         [ok.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-22],
         [ok.heightAnchor constraintEqualToConstant:50],
     ]];
-    [self anyChanged];
+    self.picker.alpha = self.any.isOn ? 0.3 : 1;
+    self.picker.userInteractionEnabled = !self.any.isOn;
 }
 - (void)anyChanged {
-    [UIView animateWithDuration:0.25 animations:^{ self.picker.alpha = self.any.on ? 0.3 : 1; }];
-    self.picker.userInteractionEnabled = !self.any.on;
+    BOOL anyOn = self.any.isOn;
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        self.picker.alpha = anyOn ? 0.3 : 1;
+    } else {
+        [UIView animateWithDuration:0.25 animations:^{ self.picker.alpha = anyOn ? 0.3 : 1; }];
+    }
+    self.picker.userInteractionEnabled = !anyOn;
     [[UISelectionFeedbackGenerator new] selectionChanged];
 }
 - (void)okTapped {
+    if (self.closing) return;
+    self.closing = YES;
     CLDStreak *st = CLDStreak.shared;
     NSDateComponents *c = [[NSCalendar currentCalendar] components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:self.picker.date];
-    if (!self.any.on) [st setScheduledHour:c.hour minute:c.minute];
-    st.anyTime = self.any.on;
+    if (!self.any.isOn) [st setScheduledHour:c.hour minute:c.minute];
+    st.anyTime = self.any.isOn;
     void (^d)(void) = self.done;
     [self dismissViewControllerAnimated:YES completion:^{ if (d) d(); }];
 }
@@ -405,6 +419,9 @@ static CGFloat CLDScreenCornerRadius(void) {
     CLDTileGrid *_grid;         // 0.70: the section tiles (drag to reorder, resize)
     UIBarButtonItem *_rightBeforeEditing;
     BOOL _menuPressAdded;
+    CFTimeInterval _lastPushAt;
+    UILabel *_searchCountLabel;
+    CLDBentoSearchEmptyView *_searchEmptyView;
 }
 
 - (void)dealloc {
@@ -417,7 +434,9 @@ static CGFloat CLDScreenCornerRadius(void) {
     dispatch_once(&genOnce, ^{
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         for (NSString *n in @[CLDSettingsDidChangeNotification, CLDDesignDidChangeNotification, CLDNewYearDidChangeNotification, @"CLDSocialChanged"]) {
-            [nc addObserverForName:n object:nil queue:nil usingBlock:^(__unused NSNotification *x) { gSettingsUIGen++; }];
+            [nc addObserverForName:n object:nil queue:nil usingBlock:^(__unused NSNotification *x) {
+                atomic_fetch_add_explicit(&gSettingsUIGen, 1, memory_order_relaxed);
+            }];
         }
     });
     if (!self.page) [CLDTileGrid resetEditing];
@@ -445,6 +464,8 @@ static CGFloat CLDScreenCornerRadius(void) {
 
     self.search = [UISearchTextField new];
     self.search.placeholder = CLDL(@"Поиск по настройкам");
+    self.search.accessibilityLabel = CLDL(@"Поиск по настройкам");
+    self.search.accessibilityHint = CLDL(@"Введите название функции или настройки");
     self.search.translatesAutoresizingMaskIntoConstraints = NO;
     self.search.returnKeyType = UIReturnKeySearch;
     self.search.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -468,28 +489,48 @@ static CGFloat CLDScreenCornerRadius(void) {
     self.stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.scroll addSubview:self.stack];
 
-    UILayoutGuide *cg = self.scroll.contentLayoutGuide, *fg = self.scroll.frameLayoutGuide;
+    UILayoutGuide *cg = self.scroll.contentLayoutGuide, *fg = self.scroll.frameLayoutGuide, *sa = self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *scrollTop = self.page
         ? [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor]
         : [self.scroll.topAnchor constraintEqualToAnchor:self.search.bottomAnchor constant:10];
+    NSLayoutConstraint *searchFill = [self.search.widthAnchor constraintEqualToAnchor:sa.widthAnchor constant:-32];
+    searchFill.priority = UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *stackFill = [self.stack.widthAnchor constraintEqualToAnchor:sa.widthAnchor constant:-32];
+    stackFill.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
-        [self.search.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
-        [self.search.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
-        [self.search.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
+        [self.search.topAnchor constraintEqualToAnchor:sa.topAnchor constant:8],
+        [self.search.centerXAnchor constraintEqualToAnchor:sa.centerXAnchor],
+        [self.search.leadingAnchor constraintGreaterThanOrEqualToAnchor:sa.leadingAnchor constant:16],
+        [self.search.trailingAnchor constraintLessThanOrEqualToAnchor:sa.trailingAnchor constant:-16],
+        [self.search.widthAnchor constraintLessThanOrEqualToConstant:680],
+        searchFill,
         [self.search.heightAnchor constraintEqualToConstant:self.page ? 0 : 48],
         scrollTop,
         [self.scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
 
-        [self.stack.topAnchor constraintEqualToAnchor:cg.topAnchor constant:self.page ? 8 : 18],
+        [self.stack.topAnchor constraintEqualToAnchor:cg.topAnchor constant:self.page ? 8 : 16],
         [self.stack.bottomAnchor constraintEqualToAnchor:cg.bottomAnchor constant:-40],
-        [self.stack.leadingAnchor constraintEqualToAnchor:fg.leadingAnchor constant:16],
-        [self.stack.trailingAnchor constraintEqualToAnchor:fg.trailingAnchor constant:-16],
+        [self.stack.centerXAnchor constraintEqualToAnchor:fg.centerXAnchor],
+        [self.stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:fg.leadingAnchor constant:16],
+        [self.stack.trailingAnchor constraintLessThanOrEqualToAnchor:fg.trailingAnchor constant:-16],
+        [self.stack.widthAnchor constraintLessThanOrEqualToConstant:680],
+        stackFill,
     ]];
 
     [self rebuild];
     [self applyChrome];
+}
+
+- (void)pushSettingsVC:(UIViewController *)vc {
+    if (!vc || !self.navigationController) return;
+    if (self.navigationController.topViewController != self) return;
+    if (self.navigationController.transitionCoordinator != nil) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - _lastPushAt < 0.36) return;
+    _lastPushAt = now;
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)keyboardFrameChanged:(NSNotification *)n {
@@ -499,8 +540,17 @@ static CGFloat CLDScreenCornerRadius(void) {
     UIEdgeInsets in = self.scroll.contentInset;
     if (fabs(in.bottom - overlap) < 1) return;
     in.bottom = overlap;
-    self.scroll.contentInset = in;
-    self.scroll.verticalScrollIndicatorInsets = in;
+    double dur = [n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    NSUInteger curve = [n.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue];
+    void (^apply)(void) = ^{
+        self.scroll.contentInset = in;
+        self.scroll.verticalScrollIndicatorInsets = in;
+    };
+    if (dur > 0.01 && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:dur delay:0 options:(curve << 16) | UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
+    } else {
+        apply();
+    }
 }
 
 - (void)setNeedsRebuild {
@@ -539,20 +589,22 @@ static CGFloat CLDScreenCornerRadius(void) {
     [super viewWillAppear:animated];
     // Back from a section page: only rebuild if settings / theme / social state actually changed while away.
     if (_didAnimateEntrance) {
-        if (self.isMovingToParentViewController == NO && _builtGen != gSettingsUIGen) {
+        if (self.isMovingToParentViewController == NO && _builtGen != atomic_load_explicit(&gSettingsUIGen, memory_order_relaxed)) {
             [self applyChrome];
             [self rebuild];
         }
         return;
     }
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     for (UIView *v in self.stack.arrangedSubviews) {
-        v.alpha = 0;
-        v.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 18), 0.96, 0.96);
+        v.alpha = reduceMotion ? 1 : 0;
+        v.transform = reduceMotion ? CGAffineTransformIdentity
+            : CGAffineTransformScale(CGAffineTransformMakeTranslation(0, 18), 0.96, 0.96);
     }
     // Opening the menu (0.42, owner: «красивее»): the whole sheet grows out of the screen's
     // middle with rounded corners and settles with a spring (the hook presents without UIKit's slide).
     UIView *nv = self.navigationController.view;
-    if (self.navigationController.viewControllers.firstObject == self && self.navigationController.isBeingPresented) {
+    if (!reduceMotion && self.navigationController.viewControllers.firstObject == self && self.navigationController.isBeingPresented) {
         nv.alpha = 0;
         nv.transform = CGAffineTransformMakeScale(0.86, 0.86);
         // 2.1.4 (owner: «на SE 2020 края какое-то время скруглены»): the corners went from 44 pt to 0 only when the
@@ -588,6 +640,11 @@ static CGFloat CLDScreenCornerRadius(void) {
     if (_didAnimateEntrance) return;
     _didAnimateEntrance = YES;
     _entranceAt = CACurrentMediaTime();
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        for (UIView *v in self.stack.arrangedSubviews) { v.alpha = 1; v.transform = CGAffineTransformIdentity; }
+        _animateRebuilds = YES;
+        return;
+    }
     [self.stack.arrangedSubviews enumerateObjectsUsingBlock:^(UIView *v, NSUInteger i, __unused BOOL *stop) {
         [UIView animateWithDuration:0.48 delay:MIN(i * 0.032, 0.36)
              usingSpringWithDamping:0.78 initialSpringVelocity:0.45
@@ -848,19 +905,29 @@ void CLDShowScrollAnimPicker(UIViewController *host, NSInteger mode, void (^onPi
     }];
 }
 
-// The mod logo recoloured to the accent (owner 0.38): the picture's light and shade stay,
-// its hue becomes the accent's.
+// The mod logo recoloured to the accent (cached per accent RGBA so rebuilds never re-render offscreen bitmaps).
 static UIImage *CLDAccentLogo(UIImage *logo) {
+    if (!logo) return nil;
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 16; });
     UIColor *accent = CLDTheme.shared.accentBright;
+    CGFloat ar = 0, ag = 0, ab = 0, aa = 1;
+    [accent getRed:&ar green:&ag blue:&ab alpha:&aa];
+    NSString *key = [NSString stringWithFormat:@"%p|%.2f%.2f%.2f", logo, ar, ag, ab];
+    UIImage *hit = [cache objectForKey:key];
+    if (hit) return hit;
     CGRect r = CGRectMake(0, 0, logo.size.width, logo.size.height);
     UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
     f.scale = logo.scale;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:logo.size format:f] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+    UIImage *out = [[[UIGraphicsImageRenderer alloc] initWithSize:logo.size format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
         [logo drawInRect:r];
         [accent setFill];
         UIRectFillUsingBlendMode(r, kCGBlendModeColor);
         [logo drawInRect:r blendMode:kCGBlendModeDestinationIn alpha:1];
     }];
+    if (out) [cache setObject:out forKey:key];
+    return out;
 }
 
 // Easter egg: «meowtok» in the header shows the owner's cat.
@@ -1134,7 +1201,7 @@ static AVAudioPlayer *gMeow;
             pg.page = section;
             pg.uiSnapshot = ws.uiSnapshot;
             pg.contextAweme = ws.contextAweme;
-            [ws.navigationController pushViewController:pg animated:YES];
+            [ws pushSettingsVC:pg];
         }] forControlEvents:UIControlEventTouchUpInside];
     }
     return tile;
@@ -1530,7 +1597,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
                              pg.subpage = CLDL(@"Шрифт");
                              pg.uiSnapshot = ws.uiSnapshot;
                              pg.contextAweme = ws.contextAweme;
-                             [ws.navigationController pushViewController:pg animated:YES];
+                             [ws pushSettingsVC:pg];
                          }
                       onTapSettings:^{ [ws openSection:CLDL(@"Оформление") from:nil]; }
                        onPickAccent:^(NSInteger row) { [ws chooseAccentRow:row]; }
@@ -1668,7 +1735,44 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     otherRow.distribution = UIStackViewDistributionFillEqually;
     otherRow.spacing = 10;
     [otherRow.heightAnchor constraintEqualToConstant:102].active = YES;
-    [self.stack addArrangedSubview:otherRow];
+
+    CLDBentoSectionCard *aboutCard = [[CLDBentoSectionCard alloc] initWithTitle:CLDL(@"О приложении")
+                                                                       subtitle:[NSString stringWithFormat:@"MeowTok v%@ · TikTok %@ · @m3owmeres", CLDVersionString(), CLD_TIKTOK_VERSION]
+                                                                watermarkSymbol:@"info.circle.fill"
+                                                                           tone:CLDBentoToneDark
+                                                                   scallopBadge:NO
+                                                                     konataWave:NO
+                                                                    alignBottom:NO];
+    [aboutCard.heightAnchor constraintEqualToConstant:78].active = YES;
+    aboutCard.onTap = ^{ [ws showAboutApp]; };
+
+    UIStackView *otherGroup = [[UIStackView alloc] initWithArrangedSubviews:@[otherRow, aboutCard]];
+    otherGroup.axis = UILayoutConstraintAxisVertical;
+    otherGroup.spacing = 10;
+    [self.stack addArrangedSubview:otherGroup];
+}
+
+- (void)showAboutApp {
+    __weak typeof(self) ws = self;
+    NSString *info = [NSString stringWithFormat:CLDL(@"MeowTok %@ (сборка %d) · %@\nЦелевой TikTok: %@ · Стиль: %@\nАвтор: @m3owmeres · Лицензия: GNU GPL v3"),
+                      CLDVersionString(), CLD_BUILD, CLDUpdateName(), CLD_TIKTOK_VERSION, CLDTheme.shared.designName];
+    [CLDSheet showActionsFrom:self
+                        title:CLDL(@"О приложении")
+                     subtitle:info
+                      actions:@[CLDL(@"Telegram-канал @m3owmeres"), @"GitHub (MrNoCat/MeowTok)", CLDL(@"Открыть Meow Patcher"), CLDL(@"Скопировать отчёт для разработчика")]
+                      symbols:@[@"paperplane.fill", @"chevron.left.forwardslash.chevron.right", @"arrow.down.app.fill", @"doc.on.clipboard"]
+                  destructive:-1
+                       onPick:^(NSInteger i) {
+        if (i == 0) {
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/m3owmeres"] options:@{} completionHandler:nil];
+        } else if (i == 1) {
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/MrNoCat/MeowTok"] options:@{} completionHandler:nil];
+        } else if (i == 2) {
+            [ws openPatcher];
+        } else if (i == 3) {
+            [ws copyDeveloperReport];
+        }
+    }];
 }
 
 // The section tiles (0.47: in the order people need them; 0.70: any order and size — CLDTileGrid).
@@ -2605,14 +2709,14 @@ static UIImage *CLDAaImage(UIFont *f) {
     if ([section isEqualToString:CLDL(@"Разделы")]) { [self showMore]; return; }
     if ([section isEqualToString:CLDL(@"Огонёк")] && CLDStreakClosed()) { [self streakClosedTapped:tile]; return; }
     // 0.69: the admin panel is its own screen (search, filters, many people at once).
-    if ([section hasPrefix:CLDL(@"Админ-панель")]) { [self.navigationController pushViewController:[CLDAdminViewController new] animated:YES]; return; }
+    if ([section hasPrefix:CLDL(@"Админ-панель")]) { [self pushSettingsVC:[CLDAdminViewController new]]; return; }
     CLDSettingsViewController *pg = [CLDSettingsViewController new];
     pg.page = section;
     pg.pageIndex = (NSInteger)[_tiles indexOfObject:section] + 1;
     pg.pageCount = (NSInteger)_tiles.count;
     pg.uiSnapshot = self.uiSnapshot;
     pg.contextAweme = self.contextAweme;
-    [self.navigationController pushViewController:pg animated:YES];
+    [self pushSettingsVC:pg];
 }
 
 - (CLDRowView *)valueRow:(NSString *)symbol title:(NSString *)title value:(NSString *)value tap:(void(^)(void))tap {
@@ -2825,7 +2929,7 @@ static const NSInteger kGroupTag = 7707;
     pg.subpage = name;
     pg.uiSnapshot = self.uiSnapshot;
     pg.contextAweme = self.contextAweme;
-    [self.navigationController pushViewController:pg animated:YES];
+    [self pushSettingsVC:pg];
 }
 - (BOOL)addSubsectionIndex:(NSArray<CLDRowView *> *)rows {
     NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -2932,20 +3036,23 @@ static const NSInteger kGroupTag = 7707;
 // 2.1.24: Material 3 pages open as the reference's do — a round back button, the page's name large on the left, what is
 // inside it under the name.
 - (void)pinBackLike:(UIButton *)model {
+    CLDTheme *t = CLDTheme.shared;
     if (!self.floatBack) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         [b addTarget:self action:@selector(donePage) forControlEvents:UIControlEventTouchUpInside];
         b.accessibilityLabel = CLDL(@"Назад");
-        b.layer.cornerRadius = 20;
+        b.layer.cornerRadius = 22;
+        b.layer.cornerCurve = kCACornerCurveContinuous;
+        b.layer.borderWidth = 1.0;
         b.layer.shadowColor = UIColor.blackColor.CGColor;
         b.layer.shadowOpacity = 0.18;
         b.layer.shadowRadius = 6;
         b.layer.shadowOffset = CGSizeMake(0, 2);
-        b.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, 40, 40)].CGPath;
+        b.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, 44, 44)].CGPath;
         b.translatesAutoresizingMaskIntoConstraints = NO;
         [self.view addSubview:b];
         [NSLayoutConstraint activateConstraints:@[
-            [b.widthAnchor constraintEqualToConstant:40], [b.heightAnchor constraintEqualToConstant:40],
+            [b.widthAnchor constraintEqualToConstant:44], [b.heightAnchor constraintEqualToConstant:44],
             [b.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:16],
             [b.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
         ]];
@@ -2954,6 +3061,9 @@ static const NSInteger kGroupTag = 7707;
     [self.floatBack setImage:[model imageForState:UIControlStateNormal] forState:UIControlStateNormal];
     self.floatBack.tintColor = model.tintColor;
     self.floatBack.backgroundColor = model.backgroundColor;
+    self.floatBack.layer.borderColor = (t.design == CLDDesignNothing ? t.hairline
+                                      : t.design == CLDDesignGlass ? [UIColor colorWithWhite:1 alpha:0.24]
+                                      : [t.accentBright colorWithAlphaComponent:0.28]).CGColor;
     self.floatBack.hidden = NO;
     [self.view bringSubviewToFront:self.floatBack];
 }
@@ -2963,33 +3073,49 @@ static const NSInteger kGroupTag = 7707;
     self.navigationItem.hidesBackButton = YES;
     UIStackView *col = [UIStackView new];
     col.axis = UILayoutConstraintAxisVertical;
-    col.spacing = 12;
+    col.spacing = 10;
     UIStackView *row = [UIStackView new];
     row.axis = UILayoutConstraintAxisHorizontal;
     row.alignment = UIStackViewAlignmentCenter;
     row.spacing = 12;
     UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
     [back setImage:[UIImage systemImageNamed:@"arrow.left" withConfiguration:
-                    [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+                    [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
     back.tintColor = t.textPrimary;
-    back.backgroundColor = t.surface;
-    back.layer.cornerRadius = 20;
+    back.backgroundColor = t.design == CLDDesignGlass ? [UIColor colorWithWhite:1 alpha:0.14] : t.surface;
+    back.layer.cornerRadius = 22;
     back.accessibilityLabel = CLDL(@"Назад");
-    [back.widthAnchor constraintEqualToConstant:40].active = YES;
-    [back.heightAnchor constraintEqualToConstant:40].active = YES;
+    [back.widthAnchor constraintEqualToConstant:44].active = YES;
+    [back.heightAnchor constraintEqualToConstant:44].active = YES;
     [back addTarget:self action:@selector(donePage) forControlEvents:UIControlEventTouchUpInside];
-    // 2.1.31 (owner: «если пролистать вниз, стрелочка назад пропадает, а надо, чтобы она всегда была на экране»): the
-    // arrow is pinned over the list (floatBack); the header keeps its room so the title stays where it was.
+    // Keep the back button pinned cleanly over scroll in EVERY design system so navigation is 100% consistent.
     [self pinBackLike:back];
     back.alpha = 0;
     back.userInteractionEnabled = NO;
+    NSString *headerTitle = self.subpage.length ? self.subpage : ([self.page hasPrefix:@"fn:"] ? [self.page substringFromIndex:3] : [self tileNameFor:self.page]);
+    if (t.design == CLDDesignNothing) {
+        UIImage *dots = [CLDTheme dotMatrixText:[headerTitle uppercaseString] height:26 color:t.textPrimary];
+        if (dots) {
+            UIImageView *iv = [[UIImageView alloc] initWithImage:dots];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            iv.isAccessibilityElement = YES;
+            iv.accessibilityLabel = headerTitle;
+            iv.accessibilityTraits = UIAccessibilityTraitHeader;
+            [iv.heightAnchor constraintEqualToConstant:26].active = YES;
+            [row addArrangedSubview:back];
+            [row addArrangedSubview:iv];
+            [row addArrangedSubview:[UIView new]];
+            [col addArrangedSubview:row];
+            return col;
+        }
+    }
     UILabel *title = [UILabel new];
-    title.text = self.subpage ?: ([self.page hasPrefix:@"fn:"] ? [self.page substringFromIndex:3] : [self tileNameFor:self.page]);
-    title.font = [t displayFontOfSize:24 weight:UIFontWeightRegular];
+    title.text = headerTitle;
+    title.font = [t displayFontOfSize:24 weight:UIFontWeightBold];
     title.textColor = t.textPrimary;
     title.numberOfLines = 2;
     title.adjustsFontSizeToFitWidth = YES;
-    title.minimumScaleFactor = 0.7;
+    title.minimumScaleFactor = 0.72;
     title.accessibilityTraits = UIAccessibilityTraitHeader;
     [row addArrangedSubview:back];
     [row addArrangedSubview:title];
@@ -2998,7 +3124,7 @@ static const NSInteger kGroupTag = 7707;
     if (what.length && ![self.page hasPrefix:@"fn:"]) {
         UILabel *sub = [UILabel new];
         sub.text = [what substringToIndex:1].uppercaseString.length ? [[what substringToIndex:1].uppercaseString stringByAppendingString:[what substringFromIndex:1]] : what;
-        sub.font = [t bodyFontOfSize:14 weight:UIFontWeightRegular];
+        sub.font = [t bodyFontOfSize:13.5 weight:UIFontWeightRegular];
         sub.textColor = t.textMuted;
         sub.numberOfLines = 0;
         UIView *pad = [UIView new];
@@ -3016,57 +3142,7 @@ static const NSInteger kGroupTag = 7707;
 }
 
 - (UIView *)pageHeader {
-    CLDTheme *t = CLDTheme.shared;
-    if (t.design == CLDDesignMaterial) return [self m3PageHeader];
-    self.navigationItem.hidesBackButton = NO;
-    self.floatBack.hidden = YES;
-    NSString *headerTitle = self.subpage.length ? self.subpage : [self tileNameFor:self.page];
-    UIStackView *st = [UIStackView new];
-    st.axis = UILayoutConstraintAxisVertical;
-    st.alignment = UIStackViewAlignmentCenter;
-    st.spacing = 10;
-    // 2.1.1 (owner: «убери вверху раздела индикатор «какой по счёту раздел»»).
-    if ((NO) && self.pageCount > 0) {
-        UILabel *pill = [UILabel new];
-        pill.text = [NSString stringWithFormat:@"%ld / %ld", (long)self.pageIndex, (long)self.pageCount];
-        pill.font = [t bodyFontOfSize:14 weight:UIFontWeightSemibold];
-        pill.textColor = t.textPrimary;
-        pill.textAlignment = NSTextAlignmentCenter;
-        pill.backgroundColor = t.design == CLDDesignNothing ? UIColor.clearColor : [t.accentBright colorWithAlphaComponent:0.28];
-        if (t.design == CLDDesignNothing) { pill.layer.borderWidth = 1; pill.layer.borderColor = t.hairline.CGColor; pill.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightMedium]; }
-        pill.layer.cornerRadius = 15;
-        pill.layer.masksToBounds = YES;
-        [pill.widthAnchor constraintEqualToConstant:64].active = YES;
-        [pill.heightAnchor constraintEqualToConstant:30].active = YES;
-        [st addArrangedSubview:pill];
-    }
-    if (t.design == CLDDesignNothing) {
-        // Nothing UI: the page name in dot-matrix letters.
-        NSString *name = [headerTitle uppercaseString];
-        UIImage *dots = [CLDTheme dotMatrixText:name height:30 color:t.textPrimary];
-        if (dots) {
-            UIImageView *iv = [[UIImageView alloc] initWithImage:dots];
-            iv.contentMode = UIViewContentModeScaleAspectFit;
-            iv.isAccessibilityElement = YES;
-            iv.accessibilityLabel = headerTitle;
-            iv.accessibilityTraits = UIAccessibilityTraitHeader;
-            CGFloat maxW = UIScreen.mainScreen.bounds.size.width - 48, w = MIN(dots.size.width, maxW);
-            [iv.widthAnchor constraintEqualToConstant:w].active = YES;
-            [iv.heightAnchor constraintEqualToConstant:dots.size.height * w / MAX(1, dots.size.width)].active = YES;
-            [st addArrangedSubview:iv];
-            return st;
-        }
-    }
-    UILabel *title = [UILabel new];
-    title.text = headerTitle;
-    title.font = [t displayFontOfSize:30 weight:UIFontWeightBold];
-    title.textColor = t.textPrimary;
-    title.textAlignment = NSTextAlignmentCenter;
-    title.numberOfLines = 2;
-    title.adjustsFontSizeToFitWidth = YES;
-    title.minimumScaleFactor = 0.7;
-    [st addArrangedSubview:title];
-    return st;
+    return [self m3PageHeader];
 }
 
 - (UIView *)doneButton {
@@ -3118,75 +3194,30 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     pg.page = page;
     pg.uiSnapshot = self.uiSnapshot;
     pg.contextAweme = self.contextAweme;
-    [self.navigationController pushViewController:pg animated:YES];
+    [self pushSettingsVC:pg];
 }
-// The page's main switch: a tailored status banner with live status dot, bold label, and soft accent glow when ON.
+// The page's main switch: unified CLDBentoMasterToggleCard (CLDSealToggle, shadowPath, 4 themes, Reduce Motion, VoiceOver).
 - (UIView *)mainSwitchFor:(NSString *)page {
     NSString *key = gFnKeys[page];
     if (!key) return nil;
-    CLDTheme *t = CLDTheme.shared;
-    UIControl *pill = [UIControl new];
-    pill.layer.cornerRadius = 26;
-    pill.layer.cornerCurve = kCACornerCurveContinuous;
-    pill.layer.borderWidth = 1.0;
-    [pill.heightAnchor constraintEqualToConstant:66].active = YES;
-
-    UIView *dot = [UIView new];
-    dot.layer.cornerRadius = 5;
-    dot.userInteractionEnabled = NO;
-    dot.translatesAutoresizingMaskIntoConstraints = NO;
-    UILabel *l = [UILabel new];
-    l.font = [t displayFontOfSize:17.5 weight:UIFontWeightBold];
-    l.translatesAutoresizingMaskIntoConstraints = NO;
-    UISwitch *sw = [UISwitch new];
-    sw.translatesAutoresizingMaskIntoConstraints = NO;
-    sw.on = [CLDSettings.shared storedBoolForKey:key];
-    [pill addSubview:dot];
-    [pill addSubview:l];
-    [pill addSubview:sw];
-    [NSLayoutConstraint activateConstraints:@[
-        [dot.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:20],
-        [dot.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
-        [dot.widthAnchor constraintEqualToConstant:10],
-        [dot.heightAnchor constraintEqualToConstant:10],
-        [l.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:12],
-        [l.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
-        [sw.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-18],
-        [sw.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
-    ]];
-    __weak UIControl *wpill = pill;
-    __weak UIView *wdot = dot;
-    __weak UILabel *wl = l;
-    __weak UISwitch *wsw = sw;
-    void (^paint)(BOOL) = ^(BOOL on) {
-        UIControl *p = wpill; UIView *d = wdot; UILabel *lb = wl; UISwitch *s = wsw;
-        if (!p) return;
-        CLDTheme *th = CLDTheme.shared;
-        p.backgroundColor = on ? th.accentBright : (th.surface2 ?: th.surface);
-        p.layer.borderColor = (on ? [th.accentBright colorWithAlphaComponent:0.9] : [th.textPrimary colorWithAlphaComponent:0.10]).CGColor;
-        p.layer.shadowColor = on ? th.accentBright.CGColor : UIColor.blackColor.CGColor;
-        p.layer.shadowOpacity = on ? 0.28 : 0.0;
-        p.layer.shadowRadius = 14;
-        p.layer.shadowOffset = CGSizeMake(0, 6);
-        d.backgroundColor = on ? th.accentPillFg : [th.textMuted colorWithAlphaComponent:0.5];
-        lb.textColor = on ? th.accentPillFg : th.textPrimary;
-        lb.text = [key isEqualToString:@"feature.keepDeleted"]
-            ? CLDL(@"Сохранять удалённые")
-            : (on ? CLDL(@"Включено") : CLDL(@"Выключено"));
-        s.onTintColor = th.accentPillFg;
-        s.thumbTintColor = on ? th.accentBright : nil;
-    };
-    paint(sw.on);
+    BOOL on = [CLDSettings.shared storedBoolForKey:key];
+    BOOL keepDel = [key isEqualToString:@"feature.keepDeleted"];
+    NSString *titleOn = keepDel ? CLDL(@"Сохранять удалённые") : CLDL(@"Включено");
+    NSString *titleOff = keepDel ? CLDL(@"Сохранять удалённые") : CLDL(@"Выключено");
+    CLDBentoMasterToggleCard *card = [[CLDBentoMasterToggleCard alloc] initWithTitleOn:titleOn
+                                                                              titleOff:titleOff
+                                                                              subtitle:nil
+                                                                                    on:on];
     __weak typeof(self) ws = self;
-    void (^flip)(BOOL) = ^(BOOL on) {
+    card.onToggle = ^(BOOL isOn) {
         if ([key isEqualToString:@"theme.newYear"]) {
-            if (on && CLDTheme.shared.design != CLDDesignNewYear) {
+            if (isOn && CLDTheme.shared.design != CLDDesignNewYear) {
                 [CLDSettings.shared setInteger:CLDTheme.shared.design forKey:@"newYear.prevDesign"];
             }
             NSInteger prev = [CLDSettings.shared integerForKey:@"newYear.prevDesign"];
             if (prev < 0 || prev > 2) prev = 0;
-            [CLDSettings.shared setBool:on forKey:@"theme.newYear"];
-            [CLDSettings.shared setInteger:(on ? CLDDesignNewYear : prev) forKey:@"design.style"];
+            [CLDSettings.shared setBool:isOn forKey:@"theme.newYear"];
+            [CLDSettings.shared setInteger:(isOn ? CLDDesignNewYear : prev) forKey:@"design.style"];
             [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
             [NSNotificationCenter.defaultCenter postNotificationName:CLDNewYearDidChangeNotification object:nil];
             CLDNewYearRefreshGlobalOverlay();
@@ -3194,29 +3225,25 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             dispatch_async(dispatch_get_main_queue(), ^{
                 typeof(self) me = ws;
                 if (!me || !me.view.window) return;
-                [UIView transitionWithView:me.view duration:0.3 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
+                void (^refresh)(void) = ^{
                     for (UIViewController *vc in me.navigationController.viewControllers) {
                         if ([vc isKindOfClass:CLDSettingsViewController.class]) [(CLDSettingsViewController *)vc applyChrome];
                     }
                     [me rebuild];
-                } completion:nil];
+                };
+                if (UIAccessibilityIsReduceMotionEnabled()) refresh();
+                else [UIView transitionWithView:me.view duration:0.3 options:UIViewAnimationOptionTransitionCrossDissolve animations:refresh completion:nil];
             });
             return;
         }
-        [CLDSettings.shared setBool:on forKey:key];
-        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        [UIView animateWithDuration:0.3 animations:^{ paint(on); }];
+        [CLDSettings.shared setBool:isOn forKey:key];
         if ([key isEqualToString:@"feature.keepDeleted"]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [ws setNeedsRebuild];
             });
         }
     };
-    [sw addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { flip(wsw.on); }] forControlEvents:UIControlEventValueChanged];
-    [pill addAction:[UIAction actionWithHandler:^(__unused UIAction *a) { UISwitch *x = wsw; [x setOn:!x.on animated:YES]; flip(x.on); }]
-   forControlEvents:UIControlEventTouchUpInside];
-    pill.accessibilityTraits = UIAccessibilityTraitButton;
-    return pill;
+    return card;
 }
 
 - (CLDRowView *)linkRow:(NSString *)symbol title:(NSString *)title subtitle:(NSString *)sub tap:(void(^)(void))tap {
@@ -3236,15 +3263,19 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 }
 
 - (void)rebuild {
-    _builtGen = gSettingsUIGen;
+    _builtGen = atomic_load_explicit(&gSettingsUIGen, memory_order_relaxed);
+    CGPoint savedOffset = self.scroll.contentOffset;
+    BOOL hasSavedOffset = _didAnimateEntrance && self.scroll.bounds.size.height > 10 && !self.search.isFirstResponder;
     // Crossfade the stack in place. (The old full-screen snapshot overlay got stuck
     // over the scroll view during rubber-band overscroll and blurred everything.)
-    if (_animateRebuilds && self.stack.window) {
-        [UIView transitionWithView:self.stack duration:0.25
+    if (_animateRebuilds && self.stack.window && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView transitionWithView:self.stack duration:0.22
                            options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
                         animations:nil completion:nil];
     }
     for (UIView *v in self.stack.arrangedSubviews) { [self.stack removeArrangedSubview:v]; [v removeFromSuperview]; }
+    _searchCountLabel = nil;
+    _searchEmptyView = nil;
 
     __weak typeof(self) ws = self;
     __unused CLDSettings *s = CLDSettings.shared;
@@ -4353,7 +4384,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     // 0.66 (owner): the «Вышла meowtok X» pop-up can be switched off; the update row in this menu stays.
     CLDRowView *upd = [self toggleRow:@"bell.badge" title:CLDL(@"Об обновлениях") subtitle:CLDL(@"окно при выходе обновления; в меню строка остаётся всегда") key:@"update.notify"];
     [self addSection:CLDL(@"Настройки мода") rows:@[ upd, exp, imp ]];
-    if (!self.page && !CLDFold(self.search.text ?: @"").length) {
+    BOOL searching = !self.page && CLDFold(self.search.text ?: @"").length > 0;
+    if (!self.page && !searching) {
         [self addTiles];
         UIView *pins = [self pinnedArea];
         if (pins) {
@@ -4363,14 +4395,41 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         UIView *hero = [self meowHeroBanner];
         [self.stack insertArrangedSubview:hero atIndex:0];
         [self.stack setCustomSpacing:12 afterView:hero];
+    } else if (searching) {
+        CLDTheme *t = CLDTheme.shared;
+        UILabel *cnt = [UILabel new];
+        cnt.accessibilityIdentifier = @"cld.settingsSearchCount";
+        cnt.font = [t bodyFontOfSize:12.5 weight:UIFontWeightSemibold];
+        cnt.textColor = t.textMuted;
+        _searchCountLabel = cnt;
+        [self.stack insertArrangedSubview:cnt atIndex:0];
+        [self.stack setCustomSpacing:10 afterView:cnt];
+
+        CLDBentoSearchEmptyView *empty = [[CLDBentoSearchEmptyView alloc] initWithOnReset:^{
+            ws.search.text = @"";
+            [ws.search resignFirstResponder];
+            [ws searchChanged];
+        }];
+        empty.hidden = YES;
+        _searchEmptyView = empty;
+        [self.stack addArrangedSubview:empty];
     }
-    if (self.page && CLDTheme.shared.design != CLDDesignMaterial) [self.stack addArrangedSubview:[self doneButton]];   // M3: the round back button
-    if (!CLDFold(self.search.text ?: @"").length) [self.stack addArrangedSubview:[self signatureFooter]];
+    if (!searching) [self.stack addArrangedSubview:[self signatureFooter]];
     [self applySearch];   // a rebuild while searching keeps the filter
+    if (hasSavedOffset && !searching) {
+        [self.view layoutIfNeeded];
+        CGFloat minY = -self.scroll.adjustedContentInset.top;
+        CGFloat maxY = MAX(minY, self.scroll.contentSize.height - self.scroll.bounds.size.height + self.scroll.adjustedContentInset.bottom);
+        CGFloat targetY = MAX(minY, MIN(savedOffset.y, maxY));
+        if (fabs(self.scroll.contentOffset.y - targetY) > 1.0) {
+            self.scroll.contentOffset = CGPointMake(0, targetY);
+        }
+    }
 }
 
 - (UIView *)meowHeroBanner {
     CLDTheme *t = CLDTheme.shared;
+    CLDSettings *s = CLDSettings.shared;
     BOOL ny = CLDNewYearEnabled();
     BOOL nothing = (t.design == CLDDesignNothing);
     BOOL glass = (t.design == CLDDesignGlass);
@@ -4387,10 +4446,10 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         ? t.hairline
         : (glass ? [UIColor colorWithWhite:1 alpha:0.22] : [t.accentBright colorWithAlphaComponent:ny ? 0.48 : 0.35])).CGColor;
     card.isAccessibilityElement = YES;
-    card.accessibilityLabel = [NSString stringWithFormat:@"MeowTok v%@, @m3owmeres", CLDVersionString()];
+    card.accessibilityLabel = [NSString stringWithFormat:@"MeowTok v%@, TikTok %@, @m3owmeres", CLDVersionString(), CLD_TIKTOK_VERSION];
     card.accessibilityTraits = UIAccessibilityTraitButton;
     [card addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(catTap)]];
-    [card.heightAnchor constraintEqualToConstant:82].active = YES;
+    [card.heightAnchor constraintEqualToConstant:104].active = YES;
 
     UIImage *rawLogo = [UIImage imageNamed:@"cld_logo"];
     UIImageView *logo = [[UIImageView alloc] initWithImage:(rawLogo ? (nothing ? rawLogo : CLDAccentLogo(rawLogo)) : nil)];
@@ -4421,13 +4480,13 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     }
 
     UIImageView *paw = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(ny ? @"snowflake" : @"pawprint.fill")
-        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightBold]]];
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightBold]]];
     paw.tintColor = nothing ? t.textPrimary : t.accentBright;
     paw.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *title = [UILabel new];
     title.text = ny ? @"❄️ MeowTok" : @"MeowTok";
-    title.font = [t displayFontOfSize:22 weight:UIFontWeightHeavy];
+    title.font = [t displayFontOfSize:21 weight:UIFontWeightHeavy];
     title.textColor = t.textPrimary;
 
     UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[title, paw]];
@@ -4437,15 +4496,40 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     topRow.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *sub = [UILabel new];
-    sub.text = @"@m3owmeres";
-    sub.font = [t bodyFontOfSize:13 weight:UIFontWeightMedium];
+    sub.text = [NSString stringWithFormat:@"@m3owmeres · TikTok %@", CLD_TIKTOK_VERSION];
+    sub.font = [t bodyFontOfSize:12.5 weight:UIFontWeightMedium];
     sub.textColor = t.textMuted;
     sub.translatesAutoresizingMaskIntoConstraints = NO;
 
-    UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[topRow, sub]];
+    // Live status summary line: active mod indicator + active style + quick count of enabled features
+    NSUInteger activeCount = 0;
+    for (NSString *fk in @[@"feature.downloads", @"feature.hideAds", @"sponsor.skip", @"feature.ghost",
+                           @"feature.keepDeleted", @"video.ambient", @"feature.m3TabBar", @"feature.m3Profile",
+                           @"feature.regionSpoof", @"feature.streak", @"ui.notchLogo"]) {
+        if ([s storedBoolForKey:fk]) activeCount++;
+    }
+    UIView *dot = [UIView new];
+    dot.translatesAutoresizingMaskIntoConstraints = NO;
+    dot.backgroundColor = [CLDTheme colorFromHex:0x34D399];
+    dot.layer.cornerRadius = 3.5;
+    [dot.widthAnchor constraintEqualToConstant:7].active = YES;
+    [dot.heightAnchor constraintEqualToConstant:7].active = YES;
+
+    UILabel *statusLbl = [UILabel new];
+    statusLbl.text = [NSString stringWithFormat:CLDL(@"Активен · %@ · %lu функц."), t.designName, (unsigned long)activeCount];
+    statusLbl.font = [t bodyFontOfSize:11.5 weight:UIFontWeightSemibold];
+    statusLbl.textColor = nothing ? t.textMuted : [t.textPrimary colorWithAlphaComponent:0.80];
+
+    UIStackView *statusRow = [[UIStackView alloc] initWithArrangedSubviews:@[dot, statusLbl]];
+    statusRow.axis = UILayoutConstraintAxisHorizontal;
+    statusRow.alignment = UIStackViewAlignmentCenter;
+    statusRow.spacing = 5;
+    statusRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[topRow, sub, statusRow]];
     col.axis = UILayoutConstraintAxisVertical;
     col.alignment = UIStackViewAlignmentLeading;
-    col.spacing = 2;
+    col.spacing = 3;
     col.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:col];
 
@@ -4462,15 +4546,15 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     [NSLayoutConstraint activateConstraints:@[
         [logo.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
         [logo.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-        [logo.widthAnchor constraintEqualToConstant:54],
-        [logo.heightAnchor constraintEqualToConstant:54],
+        [logo.widthAnchor constraintEqualToConstant:58],
+        [logo.heightAnchor constraintEqualToConstant:58],
 
         [col.leadingAnchor constraintEqualToAnchor:logo.trailingAnchor constant:14],
         [col.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
         [col.trailingAnchor constraintLessThanOrEqualToAnchor:pill.leadingAnchor constant:-8],
 
         [pill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
-        [pill.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [pill.topAnchor constraintEqualToAnchor:card.topAnchor constant:18],
         [pill.heightAnchor constraintEqualToConstant:24],
     ]];
     return card;
@@ -4499,7 +4583,12 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 // Typing the first letter swaps the tiles for every section's rows (and back when cleared).
 - (void)searchChanged {
     BOOL now = CLDFold(self.search.text ?: @"").length > 0;
-    if (now != _wasSearching) { _wasSearching = now; [self rebuild]; return; }
+    if (now != _wasSearching) {
+        _wasSearching = now;
+        [self rebuild];
+        [self.scroll setContentOffset:CGPointMake(0, -self.scroll.adjustedContentInset.top) animated:NO];
+        return;
+    }
     [self applySearch];
 }
 - (void)searchDone { [self.search resignFirstResponder]; }
@@ -4509,17 +4598,36 @@ static NSString *CLDFold(NSString *s) {
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
 }
 
-// Rows whose title, subtitle or description has the text stay, and so do whole sections whose
-// title has it; everything else (cards, titles, the header) is hidden while searching.
+// Multi-word matching across title, subtitle, long detail description, and section name.
+static BOOL CLDQueryMatches(NSArray<NSString *> *words, NSString *haystack) {
+    if (!words.count) return YES;
+    NSString *h = CLDFold(haystack ?: @"");
+    for (NSString *w in words) {
+        if (w.length && ![h containsString:w]) return NO;
+    }
+    return YES;
+}
+
 - (void)applySearch {
-    NSString *q = CLDFold(self.search.text ?: @"");
+    NSString *rawQ = [self.search.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *q = CLDFold(rawQ);
+    NSArray<NSString *> *words = q.length
+        ? [[q componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+           filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *s, __unused id b) { return s.length > 0; }]]
+        : @[];
     UIView *sectionView = nil;
+    NSString *sectionName = @"";
     BOOL sectionHit = NO;
     NSUInteger found = 0;
     for (UIView *v in self.stack.arrangedSubviews) {
+        if ([v.accessibilityIdentifier isEqualToString:@"cld.settingsSearchCount"] ||
+            [v.accessibilityIdentifier isEqualToString:@"cld.settingsSearchEmpty"]) {
+            continue;
+        }
         if (v.tag == kSectionTag) {
             sectionView = v;
-            sectionHit = q.length && [CLDFold(v.accessibilityLabel) containsString:q];
+            sectionName = v.accessibilityLabel ?: @"";
+            sectionHit = q.length && CLDQueryMatches(words, sectionName);
             continue;
         }
         if (![v isKindOfClass:CLDSurfaceView.class]) { v.hidden = q.length > 0; continue; }
@@ -4530,8 +4638,9 @@ static NSString *CLDFold(NSString *s) {
             BOOL hit = !q.length || sectionHit;
             if (!hit && [r isKindOfClass:CLDRowView.class]) {
                 CLDRowView *row = (CLDRowView *)r;
-                for (NSString *t in @[row.titleText ?: @"", row.subtitleText ?: @"", row.detail ?: @""])
-                    if ([CLDFold(t) containsString:q]) { hit = YES; break; }
+                NSString *combined = [NSString stringWithFormat:@"%@ %@ %@ %@",
+                                      sectionName, row.titleText ?: @"", row.subtitleText ?: @"", row.detail ?: @""];
+                hit = CLDQueryMatches(words, combined);
             }
             r.hidden = !hit;
             if ([r isKindOfClass:CLDRowView.class]) ((CLDRowView *)r).showSeparator = hit && shown > 0;
@@ -4540,7 +4649,19 @@ static NSString *CLDFold(NSString *s) {
         v.hidden = shown == 0;
         if (sectionView) sectionView.hidden = shown == 0;
         sectionView = nil;
+        sectionName = @"";
         found += shown;
+    }
+    if (_searchCountLabel) {
+        _searchCountLabel.hidden = !(q.length && found > 0);
+        if (found > 0) {
+            _searchCountLabel.text = [NSString stringWithFormat:CLDL(@"  Найдено настроек: %lu"), (unsigned long)found];
+        }
+    }
+    if (_searchEmptyView) {
+        BOOL showEmpty = (q.length > 0 && found == 0);
+        _searchEmptyView.hidden = !showEmpty;
+        if (showEmpty) [_searchEmptyView updateQuery:rawQ];
     }
     if (q.length && !found) CLDLog(@"menu search: nothing for «%@»", q);
 }
@@ -4616,7 +4737,8 @@ static NSString *CLDFold(NSString *s) {
 }
 
 - (void)importSettingsFrom:(NSURL *)url {
-    NSData *data = [NSData dataWithContentsOfURL:url];
+    unsigned long long fsize = [[NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil] fileSize];
+    NSData *data = (fsize > 0 && fsize <= 256ULL * 1024) ? [NSData dataWithContentsOfURL:url] : nil;
     id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     NSDictionary *settings = nil;
     if ([obj isKindOfClass:NSDictionary.class]) settings = [obj[@"settings"] isKindOfClass:NSDictionary.class] ? obj[@"settings"] : obj;
@@ -5236,7 +5358,10 @@ NSString *CLDUIDump(void) {
     // Never include social.secret.* or write tokens in diagnostic logs.
     NSArray *prefixes = @[@"feature.", @"font.", @"avatar.", @"motionBlur.", @"oled.", @"region.", @"streak.", @"fun.", @"mood.", @"autoScroll.", @"like.", @"ui.", @"newYear.", @"sponsor."];
     for (NSString *k in [all.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        if ([k hasPrefix:@"sponsor.deviceID"] || [k hasPrefix:@"sponsor.learned"]) continue;
+        if ([k hasPrefix:@"sponsor.deviceID"] || [k hasPrefix:@"sponsor.learned"] ||
+            [k hasPrefix:@"streak.contacts"] || [k hasPrefix:@"streak.journal"] || [k hasPrefix:@"streak.ledger"] ||
+            [k hasPrefix:@"streak.auth."] || [k hasPrefix:@"streak.server."] || [k hasPrefix:@"streak.sent"] ||
+            [k hasPrefix:@"streak.convSent"] || [k hasPrefix:@"streak.known"]) continue;
         for (NSString *p in prefixes) if ([k hasPrefix:p]) { [r appendFormat:@"%@=%@\n", k, all[k]]; break; }
     }
     [r appendString:@"----\n"];
@@ -6448,7 +6573,11 @@ static BOOL CLDHasAlpha(UIImage *img) {
     [CLDSheet showActionsFrom:self title:CLDL(@"Код для другого устройства")
                      subtitle:[NSString stringWithFormat:CLDL(@"Введи его в MeowTok на другом устройстве с этим же аккаунтом. Никому больше не показывай: с ним можно менять твои бейджи. Код: %@"), code]
                       actions:@[CLDL(@"Скопировать"), CLDL(@"Закрыть")] symbols:@[@"doc.on.doc", @"xmark"] destructive:-1 onPick:^(NSInteger i) {
-        if (i == 0) UIPasteboard.generalPasteboard.string = code;
+        if (i == 0) {
+            [UIPasteboard.generalPasteboard setItems:@[@{ @"public.utf8-plain-text": code }]
+                                             options:@{ UIPasteboardOptionLocalOnly: @YES,
+                                                        UIPasteboardOptionExpirationDate: [NSDate dateWithTimeIntervalSinceNow:120] }];
+        }
     }];
 }
 - (void)enterTransferCode {

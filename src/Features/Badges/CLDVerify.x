@@ -19,6 +19,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <malloc/malloc.h>
+#import <os/lock.h>
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
@@ -41,6 +42,7 @@ static NSArray<NSString *> *CLDVerifyVideos(void) {
 
 #pragma mark - the token (Keychain only: it never goes into a settings export)
 
+static os_unfair_lock gTokensLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary<NSString *, NSString *> *gTokens;
 static NSDictionary *CLDVQuery(NSString *uid) {
     return @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
@@ -48,9 +50,12 @@ static NSDictionary *CLDVQuery(NSString *uid) {
               (__bridge id)kSecAttrAccount: uid };
 }
 NSString *CLDVerifyToken(NSString *uid) {
+    uid = [CLDRegistry normalizeUID:uid];
     if (!uid.length) return nil;
+    os_unfair_lock_lock(&gTokensLock);
     if (!gTokens) gTokens = [NSMutableDictionary dictionary];
     NSString *t = gTokens[uid];
+    os_unfair_lock_unlock(&gTokensLock);
     if (t) return t.length ? t : nil;
     NSMutableDictionary *q = [CLDVQuery(uid) mutableCopy];
     q[(__bridge id)kSecReturnData] = @YES;
@@ -60,20 +65,27 @@ NSString *CLDVerifyToken(NSString *uid) {
         NSData *d = (__bridge_transfer NSData *)out;
         t = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
     }
-    gTokens[uid] = t.length == 64 ? t : @"";
-    return t.length == 64 ? t : nil;
+    NSString *valid = t.length == 64 ? t : nil;
+    os_unfair_lock_lock(&gTokensLock);
+    if (!gTokens) gTokens = [NSMutableDictionary dictionary];
+    gTokens[uid] = valid ?: @"";
+    os_unfair_lock_unlock(&gTokensLock);
+    return valid;
 }
 static void CLDVerifyStore(NSString *uid, NSString *token) {
+    uid = [CLDRegistry normalizeUID:uid];
     if (!uid.length) return;
     SecItemDelete((__bridge CFDictionaryRef)CLDVQuery(uid));
     if (token.length) {
         NSMutableDictionary *q = [CLDVQuery(uid) mutableCopy];
         q[(__bridge id)kSecValueData] = [token dataUsingEncoding:NSUTF8StringEncoding];
-        q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
+        q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
         SecItemAdd((__bridge CFDictionaryRef)q, NULL);
     }
+    os_unfair_lock_lock(&gTokensLock);
     if (!gTokens) gTokens = [NSMutableDictionary dictionary];
     gTokens[uid] = token ?: @"";
+    os_unfair_lock_unlock(&gTokensLock);
 }
 void CLDVerifyForget(NSString *uid) {
     CLDVerifyStore(uid, nil);
@@ -85,25 +97,32 @@ BOOL CLDVerifyIsVerified(void) { return CLDVerifyToken([CLDRegistry.shared curre
 static int gAvail = -1;
 BOOL CLDVerifyAvailable(void) { return gAvail == 1; }
 static void CLDVerifyTakeConfig(NSDictionary *j) {
-    if ([j[@"aweme"] isKindOfClass:NSString.class]) [CLDSettings.shared setQuietObject:j[@"aweme"] forKey:@"verify.aweme"];
-    if ([j[@"author"] isKindOfClass:NSString.class]) [CLDSettings.shared setQuietObject:j[@"author"] forKey:@"verify.author"];
+    NSString *aw = [CLDRegistry normalizeUID:j[@"aweme"]];
+    if (aw.length) [CLDSettings.shared setQuietObject:aw forKey:@"verify.aweme"];
+    if ([j[@"author"] isKindOfClass:NSString.class] && [(NSString *)j[@"author"] length] < 64) {
+        [CLDSettings.shared setQuietObject:j[@"author"] forKey:@"verify.author"];
+    }
     NSArray *vids = j[@"videos"];
     if ([vids isKindOfClass:NSArray.class] && vids.count) {
         NSMutableArray *ok = [NSMutableArray array];
-        for (id v in vids) if ([v isKindOfClass:NSString.class] && [(NSString *)v length] < 30) [ok addObject:v];
+        for (id v in vids) {
+            NSString *nv = [CLDRegistry normalizeUID:v];
+            if (nv.length && nv.length < 30) [ok addObject:nv];
+        }
         if (ok.count) [CLDSettings.shared setQuietObject:ok forKey:@"verify.videos"];
     }
 }
 void CLDVerifyProbe(void (^done)(BOOL available)) {
     NSString *base = CLDSocialServerBase();
-    if (!base) { if (done) done(NO); return; }
-    NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:@"/verify.json"]]
+    NSURL *reqURL = base ? [NSURL URLWithString:[base stringByAppendingString:@"/verify.json"]] : nil;
+    if (!CLDIsSafeHTTPSURL(reqURL)) { if (done) done(NO); return; }
+    NSURLRequest *req = [NSURLRequest requestWithURL:reqURL
                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        id j = (d && d.length <= 256 * 1024) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (code == 200 && [j isKindOfClass:NSDictionary.class] && [j[@"aweme"] isKindOfClass:NSString.class]) {
+            if (code == 200 && [j isKindOfClass:NSDictionary.class] && [CLDRegistry normalizeUID:j[@"aweme"]].length) {
                 gAvail = 1;
                 CLDVerifyTakeConfig(j);
             } else if (code) gAvail = 0;
@@ -116,10 +135,39 @@ void CLDVerifyProbe(void (^done)(BOOL available)) {
 
 static NSString *CLDVKey(NSString *what, NSString *uid) { return [NSString stringWithFormat:@"verify.%@.%@", what, uid]; }
 static NSString *CLDVGet(NSString *what, NSString *uid) {
-    id v = uid ? [CLDSettings.shared objectForKey:CLDVKey(what, uid)] : nil;
+    if (!uid.length) return nil;
+    if ([what isEqualToString:@"holder"]) {
+        NSString *acct = CLDVKey(what, uid);
+        NSString *kc = CLDSecretGet(acct);
+        if (kc.length) {
+            if ([CLDSettings.shared objectForKey:acct]) [CLDSettings.shared setQuietObject:nil forKey:acct];
+            return kc;
+        }
+        id legacy = [CLDSettings.shared objectForKey:acct];
+        if ([legacy isKindOfClass:NSString.class] && ((NSString *)legacy).length) {
+            if (CLDSecretSet(acct, legacy)) [CLDSettings.shared setQuietObject:nil forKey:acct];
+            return legacy;
+        }
+        return nil;
+    }
+    id v = [CLDSettings.shared objectForKey:CLDVKey(what, uid)];
     return [v isKindOfClass:NSString.class] ? v : nil;
 }
-static void CLDVSet(NSString *what, NSString *uid, NSString *v) { if (uid) [CLDSettings.shared setObject:v forKey:CLDVKey(what, uid)]; }
+static void CLDVSet(NSString *what, NSString *uid, NSString *v) {
+    if (!uid.length) return;
+    NSString *k = CLDVKey(what, uid);
+    if ([what isEqualToString:@"holder"]) {
+        if (v.length) {
+            if (CLDSecretSet(k, v)) [CLDSettings.shared setQuietObject:nil forKey:k];
+            else [CLDSettings.shared setQuietObject:v forKey:k];
+        } else {
+            CLDSecretDelete(k);
+            [CLDSettings.shared setQuietObject:nil forKey:k];
+        }
+        return;
+    }
+    [CLDSettings.shared setObject:v forKey:k];
+}
 static NSString *CLDVLiveCode(NSString *uid) {
     NSString *c = CLDVGet(@"code", uid);
     return c.length && [CLDVGet(@"until", uid) doubleValue] > NSDate.date.timeIntervalSince1970 + 60 ? c : nil;
@@ -602,8 +650,9 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
         CLDVerifyWindow *s = ws;
         if (!code) { if (s) [s fail:s->_sCode message:err]; return; }
         UIPasteboard.generalPasteboard.string = code;
-        NSString *aweme = [CLDSettings.shared objectForKey:@"verify.aweme"];
-        if (![aweme isKindOfClass:NSString.class] || !aweme.length) aweme = CLDVerifyVideos().firstObject;
+        NSString *aweme = [CLDRegistry normalizeUID:[CLDSettings.shared objectForKey:@"verify.aweme"]];
+        if (!aweme.length) aweme = [CLDRegistry normalizeUID:CLDVerifyVideos().firstObject];
+        if (!aweme.length) { if (s) [s fail:s->_sCode message:CLDL(@"Не удалось определить видео для проверки.")]; return; }
         gCodeAweme = aweme;
         NSURL *url = [NSURL URLWithString:[@"snssdk1233://aweme/detail/" stringByAppendingString:aweme]];
         [s dismiss];

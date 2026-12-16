@@ -904,12 +904,16 @@ final class PatcherModel: ObservableObject {
         DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: target) }
     }
 
-    /// Leftovers of a build the app was killed in the middle of (tmp/.trash-*).
+    /// Leftovers of a build or signing session the app was killed in the middle of (tmp/.trash-*, sign-*, work-*).
     nonisolated static func sweepLeftovers() {
         DispatchQueue.global(qos: .utility).async {
             let fm = FileManager.default
-            for u in (try? fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
-            where u.lastPathComponent.hasPrefix(".trash-") { try? fm.removeItem(at: u) }
+            for u in (try? fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: nil)) ?? [] {
+                let name = u.lastPathComponent
+                if name.hasPrefix(".trash-") || name.hasPrefix("sign-") || name.hasPrefix("work-") {
+                    try? fm.removeItem(at: u)
+                }
+            }
         }
     }
 
@@ -1179,9 +1183,15 @@ final class PatcherModel: ObservableObject {
               (resp as? HTTPURLResponse)?.statusCode == 200 else {
             throw PatchError.failed(T("Сервер установки %@ не ответил. Проверь интернет и нажми «Повторить».", ReleaseSource.slug))
         }
-        let text = String(decoding: data, as: UTF8.self)
-        guard text.contains("127.0.0.1:\(LocalServer.port)\(LocalServer.ipaPath)"),
-              text.contains("<string>\(options.bundleID)</string>") else {
+        let expectedURL = "http://127.0.0.1:\(LocalServer.port)\(LocalServer.ipaPath)"
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let items = plist["items"] as? [[String: Any]],
+              let first = items.first,
+              let assets = first["assets"] as? [[String: Any]],
+              let pkg = assets.first(where: { ($0["kind"] as? String) == "software-package" }),
+              (pkg["url"] as? String) == expectedURL,
+              let meta = first["metadata"] as? [String: Any],
+              (meta["bundle-identifier"] as? String) == options.bundleID else {
             throw PatchError.failed(T("Сервер вернул manifest не для %@ — обнови server/releases-worker.", options.bundleID))
         }
     }

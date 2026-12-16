@@ -71,3 +71,21 @@ typedef NS_ENUM(NSInteger, CLDBentoTone) {
 @property (nonatomic, copy) void (^onTap)(void);
 - (instancetype)initWithSymbol:(NSString *)symbol title:(NSString *)title value:(NSString *)value;
 @end
+
+// Unified master toggle banner for function subpages (uses CLDSealToggle, 4 themes, shadowPath, VoiceOver).
+@interface CLDBentoMasterToggleCard : UIControl
+@property (nonatomic, assign, getter=isOn) BOOL on;
+@property (nonatomic, copy) void (^onToggle)(BOOL on);
+- (instancetype)initWithTitleOn:(NSString *)titleOn
+                       titleOff:(NSString *)titleOff
+                       subtitle:(NSString *)subtitle
+                             on:(BOOL)on;
+- (void)setOn:(BOOL)on animated:(BOOL)animated;
+@end
+
+// Empty-state card shown when settings search finds zero matches.
+@interface CLDBentoSearchEmptyView : UIView
+@property (nonatomic, copy) void (^onReset)(void);
+- (instancetype)initWithOnReset:(void (^)(void))onReset;
+- (void)updateQuery:(NSString *)query;
+@end

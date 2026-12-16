@@ -63,7 +63,7 @@ static void CLDSpStartRequest(void) {
     if (!gOn || !gRec.isAvailable) return;
     SFSpeechAudioBufferRecognitionRequest *req = [SFSpeechAudioBufferRecognitionRequest new];
     req.shouldReportPartialResults = YES;
-    req.requiresOnDeviceRecognition = gRec.supportsOnDeviceRecognition;
+    req.requiresOnDeviceRecognition = YES;   // Guarantee audio never leaves the device.
     if ([req respondsToSelector:NSSelectorFromString(@"setAddsPunctuation:")]) [req setValue:@NO forKey:@"addsPunctuation"];   // iOS 16+
     gReq = req;
     gReqAt = CFAbsoluteTimeGetCurrent();
@@ -96,13 +96,14 @@ static void CLDSpFeed(void) {
     static float buf[16384];
     uint32_t rate = 0;
     size_t n = CLDSponsorAudioRead(&gCursor, buf, sizeof buf / sizeof buf[0], &rate);
-    if (!rate) return;
+    if (rate < 8000 || rate > 192000) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (rate != gRate || (!gReq && now - gReqAt > 1.0) || (gReq && now - gReqAt > 50)) { gRate = rate; CLDSpStartRequest(); gReqAt = now; }
     if (!n || !gReq) return;
     AVAudioFormat *fmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:rate channels:1 interleaved:NO];
+    if (!fmt) return;
     AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)n];
-    if (!pcm) return;
+    if (!pcm || !pcm.floatChannelData || !pcm.floatChannelData[0]) return;
     memcpy(pcm.floatChannelData[0], buf, n * sizeof(float));
     pcm.frameLength = (AVAudioFrameCount)n;
     [gReq appendAudioPCMBuffer:pcm];

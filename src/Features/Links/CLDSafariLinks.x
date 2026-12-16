@@ -23,9 +23,14 @@ static NSURL *CLDWebURLFrom(NSURL *u) {
     for (NSURLQueryItem *q in c.queryItems) if ([q.name isEqualToString:@"url"]) raw = q.value;
     NSURL *web = raw.length ? [NSURL URLWithString:raw] : nil;
     NSString *host = web.host.lowercaseString;
-    // Only TikTok's own addresses go on (the scheme could be called by any page).
-    if (![web.scheme.lowercaseString hasPrefix:@"http"] || !host.length) return nil;
+    NSString *scheme = web.scheme.lowercaseString;
+    if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"]) || !host.length) return nil;
     if (![host isEqualToString:@"tiktok.com"] && ![host hasSuffix:@".tiktok.com"]) return nil;
+    if ([scheme isEqualToString:@"http"]) {
+        NSURLComponents *up = [NSURLComponents componentsWithURL:web resolvingAgainstBaseURL:NO];
+        up.scheme = @"https";
+        web = up.URL;
+    }
     return web;
 }
 
@@ -41,7 +46,9 @@ static NSString *CLDAwemeRoute(NSURL *web) {
     m = [tag firstMatchInString:p options:0 range:NSMakeRange(0, p.length)];
     if (m && m.numberOfRanges > 1) {
         NSString *t = [[p substringWithRange:[m rangeAtIndex:1]] stringByRemovingPercentEncoding] ?: @"";
-        NSString *q = [t stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
+        NSMutableCharacterSet *allowed = [NSCharacterSet.URLQueryAllowedCharacterSet mutableCopy];
+        [allowed removeCharactersInString:@"&+=#?/%\\"];
+        NSString *q = [t stringByAddingPercentEncodingWithAllowedCharacters:allowed];
         if (q.length) return [@"aweme://challenge/detail/0?hashtag=" stringByAppendingString:q];
     }
     return nil;
@@ -64,18 +71,18 @@ static void CLDOpenWeb(NSURL *web) {
     for (UIScene *s in app.connectedScenes) {
         id<UISceneDelegate> d = s.delegate;
         if ([d respondsToSelector:@selector(scene:continueUserActivity:)]) {
-            CLDLog(@"safari link: %@ → TikTok (scene)", web.absoluteString);
+            CLDLog(@"safari link: %@%@ → TikTok (scene)", web.host ?: @"", web.path ?: @"");
             [d scene:s continueUserActivity:a];
             return;
         }
     }
     id<UIApplicationDelegate> ad = app.delegate;
     if ([ad respondsToSelector:@selector(application:continueUserActivity:restorationHandler:)]) {
-        CLDLog(@"safari link: %@ → TikTok (app)", web.absoluteString);
+        CLDLog(@"safari link: %@%@ → TikTok (app)", web.host ?: @"", web.path ?: @"");
         [ad application:app continueUserActivity:a restorationHandler:^(__unused NSArray *r) {}];
         return;
     }
-    CLDLog(@"safari link: nobody takes %@", web.absoluteString);
+    CLDLog(@"safari link: nobody takes %@%@", web.host ?: @"", web.path ?: @"");
 }
 
 BOOL CLDPatcherLoginURL(NSURL *url, double delay);

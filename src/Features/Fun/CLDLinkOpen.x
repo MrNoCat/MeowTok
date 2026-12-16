@@ -55,7 +55,8 @@ static NSURL *CLDLinkInside(NSURL *u) {
     if (![link.scheme.lowercaseString isEqualToString:@"https"]) {
         NSURLComponents *lc = [NSURLComponents componentsWithURL:link resolvingAgainstBaseURL:NO];
         lc.scheme = @"https";
-        link = lc.URL ?: link;
+        link = lc.URL;
+        if (!link) return nil;
     }
     return link;
 }

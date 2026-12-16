@@ -15,6 +15,7 @@
     UIImageView *_glyph;
     CGRect _lastBounds;
     NSInteger _lastDesign;
+    NSString *_lastThemeSig;
 }
 @synthesize glyph = _glyph;
 
@@ -59,6 +60,13 @@
 
 - (void)applyTheme {
     CLDTheme *t = CLDTheme.shared;
+    CGFloat ar = 0, ag = 0, ab = 0, aa = 1;
+    [t.accentBright getRed:&ar green:&ag blue:&ab alpha:&aa];
+    NSString *sig = [NSString stringWithFormat:@"%ld|%d|%d|%.2f%.2f%.2f|%ld",
+                     (long)t.design, (int)_soft, (int)t.nothingLight, ar, ag, ab,
+                     (long)(t.design == CLDDesignNewYear ? CLDNewYearPaletteIndex() : -1)];
+    if ([sig isEqualToString:_lastThemeSig]) return;
+    _lastThemeSig = sig;
     switch (t.design) {
         case CLDDesignGlass:
             self.backgroundColor = [t.accentBright colorWithAlphaComponent:_soft ? 0.22 : 0.42];

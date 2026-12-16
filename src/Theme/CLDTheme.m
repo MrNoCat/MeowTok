@@ -277,13 +277,13 @@ static BOOL CLDAppearanceLight(void) {
 - (UIColor *)surface {
     if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().surface];
     if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0xFFFFFF : 0x0F0F0F];
-    if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.07];
+    if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.09];
     return [CLDTheme colorFromHex:TokensFor(self.accent).surface];
 }
 - (UIColor *)surface2 {
     if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().surface2];
     if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0xE8E8E8 : 0x1C1C1C];
-    if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.11];
+    if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.13];
     return [CLDTheme colorFromHex:TokensFor(self.accent).surface2];
 }
 - (UIColor *)accentBright {
@@ -312,8 +312,8 @@ static BOOL CLDAppearanceLight(void) {
 }
 - (UIColor *)textMuted    {
     if (CLDDesignNow() == CLDDesignNewYear) return [CLDTheme colorFromHex:CLDNewYearCurrentPalette().textMuted];
-    if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0x6E6E6E : 0x8E8E8E];
-    if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.62];
+    if (CLDDesignNow() == CLDDesignNothing) return [CLDTheme colorFromHex:CLDAppearanceLight() ? 0x5E5E5E : 0x9A9A9A];
+    if (CLDDesignNow() == CLDDesignGlass) return [UIColor colorWithWhite:1 alpha:0.72];
     return [CLDTheme colorFromHex:self.themed ? CLDThemeRGB(@"onSurfaceVariant", 0x9FB2A6) : 0x9FB2A6];
 }
 - (UIColor *)hairline {
@@ -340,24 +340,36 @@ static BOOL CLDAppearanceLight(void) {
 
 #pragma mark - Type
 
+// Bounded Dynamic Type scale factor (0.90x .. 1.20x) so iOS Text Size preferences improve readability
+// across all settings screens without overflowing compact Bento tiles or segmented controls.
+static CGFloat CLDDynamicTypeScale(void) {
+    CGFloat base = 17.0;
+    CGFloat scaled = [[UIFontMetrics defaultMetrics] scaledValueForValue:base];
+    CGFloat ratio = scaled / base;
+    if (fabs(ratio - 1.0) < 0.03) return 1.0;
+    return MAX(0.90, MIN(1.20, ratio));
+}
+
 - (UIFont *)displayFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
-    UIFont *mod = CLDModFont(size, weight);   // the global font wins everywhere in the mod
+    CGFloat sz = round(size * CLDDynamicTypeScale() * 2.0) * 0.5;
+    UIFont *mod = CLDModFont(sz, weight);   // the global font wins everywhere in the mod
     if (mod) return mod;
-    UIFont *base = [UIFont systemFontOfSize:size weight:weight];
+    UIFont *base = [UIFont systemFontOfSize:sz weight:weight];
     // Nothing UI: the mono grotesk of its system texts; Liquid Glass: SF Pro, as iOS 26 itself.
-    if (CLDDesignNow() == CLDDesignNothing) return [UIFont monospacedSystemFontOfSize:size weight:MIN(weight, UIFontWeightSemibold)];
+    if (CLDDesignNow() == CLDDesignNothing) return [UIFont monospacedSystemFontOfSize:sz weight:MIN(weight, UIFontWeightSemibold)];
     if (CLDDesignNow() == CLDDesignGlass) return base;
     UIFontDescriptor *d = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
-    return d ? [UIFont fontWithDescriptor:d size:size] : base;
+    return d ? [UIFont fontWithDescriptor:d size:sz] : base;
 }
 
 - (UIFont *)bodyFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
-    UIFont *mod = CLDModFont(size, weight);
+    CGFloat sz = round(size * CLDDynamicTypeScale() * 2.0) * 0.5;
+    UIFont *mod = CLDModFont(sz, weight);
     if (mod) return mod;
-    UIFont *base = [UIFont systemFontOfSize:size weight:weight];
+    UIFont *base = [UIFont systemFontOfSize:sz weight:weight];
     if (CLDDesignNow() == CLDDesignMaterial) {
         UIFontDescriptor *d = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
-        if (d) return [UIFont fontWithDescriptor:d size:size];
+        if (d) return [UIFont fontWithDescriptor:d size:sz];
     }
     return base;
 }

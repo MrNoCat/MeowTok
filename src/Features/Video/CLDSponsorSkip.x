@@ -821,9 +821,12 @@ static void CLDFetchCloudSegments(NSString *aid) {
         for (id it in list) {
             if (![it isKindOfClass:NSDictionary.class]) continue;
             NSArray *pair = [it[@"segment"] isKindOfClass:NSArray.class] ? it[@"segment"] : nil;
-            double st = pair.count >= 2 ? [pair[0] doubleValue] : [it[@"start"] doubleValue];
-            double en = pair.count >= 2 ? [pair[1] doubleValue] : [it[@"end"] doubleValue];
-            if (en <= st + 1.0) continue;
+            id p0 = pair.count >= 2 ? pair[0] : it[@"start"];
+            id p1 = pair.count >= 2 ? pair[1] : it[@"end"];
+            if (![p0 respondsToSelector:@selector(doubleValue)] || ![p1 respondsToSelector:@selector(doubleValue)]) continue;
+            double st = [p0 doubleValue];
+            double en = [p1 doubleValue];
+            if (!isfinite(st) || !isfinite(en) || st < 0 || en <= st + 1.0 || en > 36000.0) continue;
             NSString *rawCat = [it[@"category"] isKindOfClass:NSString.class] ? it[@"category"] : @"generic";
             if ([rawCat isEqualToString:@"sponsor"]) rawCat = @"generic";
             else if ([rawCat isEqualToString:@"selfpromo"] || [rawCat isEqualToString:@"interaction"]) rawCat = @"outro";
@@ -836,8 +839,11 @@ static void CLDFetchCloudSegments(NSString *aid) {
             seg.categories = @[seg.category];
             seg.source = @"cloud";
             seg.language = [it[@"language"] isKindOfClass:NSString.class] ? it[@"language"] : @"ru";
-            seg.confidence = [it[@"confidence"] doubleValue] ?: 0.95;
-            seg.verified = [it[@"verified"] boolValue] || [it[@"votes"] integerValue] >= 1;
+            id confObj = it[@"confidence"], verObj = it[@"verified"], votObj = it[@"votes"];
+            double conf = [confObj respondsToSelector:@selector(doubleValue)] ? [confObj doubleValue] : 0;
+            seg.confidence = (isfinite(conf) && conf > 0) ? MIN(1.0, conf) : 0.95;
+            seg.verified = ([verObj respondsToSelector:@selector(boolValue)] && [verObj boolValue]) ||
+                           ([votObj respondsToSelector:@selector(integerValue)] && [votObj integerValue] >= 1);
             [out addObject:seg];
         }
         if (out.count) {
@@ -939,14 +945,45 @@ static void CLDLoadCachedLearnedPack(void) {
     if ([cached isKindOfClass:NSDictionary.class]) CLDApplyLearnedPack(cached);
 }
 
+static NSDictionary *CLDSanitizeLearnedPack(NSDictionary *doc) {
+    if (![doc isKindOfClass:NSDictionary.class]) return @{ @"fingerprints": @[], @"phrases": @[] };
+    NSMutableArray *cleanFPs = [NSMutableArray array];
+    NSArray *fps = [doc[@"fingerprints"] isKindOfClass:NSArray.class] ? doc[@"fingerprints"] : @[];
+    for (id item in fps) {
+        if (cleanFPs.count >= 256) break;
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSString *b64 = [item[@"fp_b64"] isKindOfClass:NSString.class] ? item[@"fp_b64"] : nil;
+        if (!b64.length || b64.length > 65536) continue;
+        NSString *cat = [item[@"category"] isKindOfClass:NSString.class] ? item[@"category"] : @"generic";
+        double dur = [item[@"dur"] respondsToSelector:@selector(doubleValue)] ? [item[@"dur"] doubleValue] : 0;
+        NSInteger votes = [item[@"votes"] respondsToSelector:@selector(integerValue)] ? [item[@"votes"] integerValue] : 1;
+        if (!isfinite(dur) || dur < 0 || dur > 600) dur = 0;
+        [cleanFPs addObject:@{ @"category": cat, @"dur": @(dur), @"fp_b64": b64, @"votes": @(votes) }];
+    }
+    NSMutableArray *cleanPhs = [NSMutableArray array];
+    NSArray *phs = [doc[@"phrases"] isKindOfClass:NSArray.class] ? doc[@"phrases"] : @[];
+    for (id item in phs) {
+        if (cleanPhs.count >= 512) break;
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSString *ph = [item[@"phrase"] isKindOfClass:NSString.class] ? item[@"phrase"] : nil;
+        if (ph.length < 3 || ph.length > 120) continue;
+        NSString *cat = [item[@"category"] isKindOfClass:NSString.class] ? item[@"category"] : @"generic";
+        NSInteger votes = [item[@"votes"] respondsToSelector:@selector(integerValue)] ? [item[@"votes"] integerValue] : 1;
+        [cleanPhs addObject:@{ @"phrase": ph, @"category": cat, @"votes": @(votes) }];
+    }
+    return @{ @"fingerprints": [cleanFPs copy], @"phrases": [cleanPhs copy] };
+}
+
 static void CLDSponsorAudioSync(void);
 void CLDSponsorRefreshLearned(void (^done)(BOOL ok)) {
     if (!CLDSponsorCloudOn()) { if (done) done(NO); return; }
     NSURL *url = [NSURL URLWithString:[kSponsorAPI stringByAppendingString:@"/api/v1/learned"]];
+    if (!CLDIsSafeHTTPSURL(url)) { if (done) done(NO); return; }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.timeoutInterval = 8.0;
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (e || !d.length) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        if (e || code != 200 || !d.length || d.length > 2 * 1024 * 1024) {
             if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
             return;
         }
@@ -955,9 +992,10 @@ void CLDSponsorRefreshLearned(void (^done)(BOOL ok)) {
             if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
             return;
         }
+        NSDictionary *clean = CLDSanitizeLearnedPack(obj);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [CLDSettings.shared setObject:obj forKey:@"sponsor.learnedPack"];
-            CLDApplyLearnedPack(obj);
+            [CLDSettings.shared setQuietObject:clean forKey:@"sponsor.learnedPack"];
+            CLDApplyLearnedPack(clean);
             if (CLDSponsorOn()) CLDSponsorAudioSync();
             CLDLog(@"tiktokblock learn: synced %lu audio FP(s), %lu phrase(s)",
                    (unsigned long)gLearnedFPs.count, (unsigned long)gLearnedPhrases.count);

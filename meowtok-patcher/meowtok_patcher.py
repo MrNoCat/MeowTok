@@ -8,15 +8,18 @@ Copyright (C) 2026 m3owmeres (@m3owmeres). GNU GPL v3.
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import plistlib
 import re
 import shutil
+import socket
 import stat
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -63,7 +66,53 @@ def inspect_ipa(ipa_path: str) -> Dict[str, Optional[str]]:
         }
 
 
+_SAFE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+MAX_DOWNLOAD_BYTES = 1536 * 1024 * 1024  # 1.5 GiB
+MAX_ZIP_FILES = 50000
+MAX_ZIP_BYTES = 4 * 1024 * 1024 * 1024   # 4 GiB
+
+
+def _validate_github_repo(repo: str) -> str:
+    if not isinstance(repo, str) or not _SAFE_REPO_RE.match(repo) or ".." in repo:
+        raise ValueError(f"Invalid GitHub repository identifier: {repo!r}")
+    return repo
+
+
+def _validate_https_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError(f"Refusing non-HTTPS URL scheme: {parsed.scheme!r}")
+    if parsed.username or parsed.password:
+        raise ValueError("URL credentials are not allowed")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost",) or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError(f"Refusing local/private host: {host!r}")
+    # Resolve host and block loopback/private/link-local/multicast/reserved IPs (SSRF protection)
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise RuntimeError(f"DNS lookup failed for {host}: {e}") from e
+    for _fam, _type, _proto, _canon, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise ValueError(f"Refusing private/non-public IP address for {host}: {ip}")
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_https_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _safe_urlopen(req: urllib.request.Request, timeout: int):
+    _validate_https_url(req.full_url)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    return opener.open(req, timeout=timeout)
+
+
 def fetch_github_releases(repo: str = DEFAULT_GITHUB_REPO) -> List[dict]:
+    repo = _validate_github_repo(repo)
     url = f"https://api.github.com/repos/{repo}/releases"
     req = urllib.request.Request(
         url,
@@ -73,8 +122,9 @@ def fetch_github_releases(repo: str = DEFAULT_GITHUB_REPO) -> List[dict]:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with _safe_urlopen(req, timeout=25) as resp:
+            raw = resp.read(4 * 1024 * 1024)
+            return json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"GitHub API returned HTTP {e.code} for {repo}") from e
     except Exception as e:
@@ -99,22 +149,35 @@ def download_file(
     on_progress: Optional[Callable[[int, int], None]] = None,
     expected_sha256: Optional[str] = None,
 ) -> str:
+    _validate_https_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": "MeowTok-Patcher/1.0"})
     _log(on_log, f"Downloading {url} ...")
     hasher = hashlib.sha256()
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        total = int(resp.headers.get("Content-Length") or 0)
-        received = 0
-        with open(dest_path, "wb") as out:
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
-                hasher.update(chunk)
-                received += len(chunk)
-                if on_progress:
-                    on_progress(received, total)
+    try:
+        with _safe_urlopen(req, timeout=60) as resp:
+            total = int(resp.headers.get("Content-Length") or 0)
+            if total > MAX_DOWNLOAD_BYTES:
+                raise RuntimeError(f"File exceeds maximum allowed size ({total} bytes)")
+            received = 0
+            with open(dest_path, "wb") as out:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    received += len(chunk)
+                    if received > MAX_DOWNLOAD_BYTES:
+                        raise RuntimeError("Download exceeded maximum allowed size")
+                    out.write(chunk)
+                    hasher.update(chunk)
+                    if on_progress:
+                        on_progress(received, total)
+    except Exception:
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+        raise
     if expected_sha256:
         actual = hasher.hexdigest().lower()
         if actual != expected_sha256.lower():
@@ -125,8 +188,17 @@ def download_file(
 
 def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
     root = os.path.realpath(dest_dir)
+    extracted_files = 0
+    extracted_bytes = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
         for info in zf.infolist():
+            extracted_files += 1
+            if extracted_files > MAX_ZIP_FILES:
+                raise ValueError("Archive exceeds maximum allowed entry count")
+            # Reject symlinks inside untrusted archives
+            unix_mode = (info.external_attr >> 16) & 0xFFFF
+            if stat.S_ISLNK(unix_mode):
+                raise ValueError(f"Refusing symlink inside archive: {info.filename}")
             target = os.path.realpath(os.path.join(root, info.filename))
             if target != root and not target.startswith(root + os.sep):
                 raise ValueError(f"Unsafe zip path: {info.filename}")
@@ -135,11 +207,17 @@ def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
             else:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with zf.open(info, "r") as src, open(target, "wb") as dst:
-                    shutil.copyfileobj(src, dst, length=1024 * 1024)
-                unix_mode = (info.external_attr >> 16) & 0xFFFF
+                    while True:
+                        buf = src.read(1024 * 1024)
+                        if not buf:
+                            break
+                        extracted_bytes += len(buf)
+                        if extracted_bytes > MAX_ZIP_BYTES:
+                            raise ValueError("Archive exceeds maximum uncompressed size limit")
+                        dst.write(buf)
                 if unix_mode and os.name != "nt":
                     try:
-                        os.chmod(target, unix_mode)
+                        os.chmod(target, unix_mode & 0o777)
                     except OSError:
                         pass
 
@@ -241,7 +319,19 @@ def patch_ipa(
         plist_path = app_dir / "Info.plist"
         plist = plistlib.loads(plist_path.read_bytes())
         exe_name = plist.get("CFBundleExecutable")
-        if not exe_name or not (app_dir / exe_name).is_file():
+        if (
+            not isinstance(exe_name, str)
+            or not exe_name
+            or exe_name in (".", "..")
+            or "/" in exe_name
+            or "\\" in exe_name
+            or "\x00" in exe_name
+        ):
+            raise ValueError(f"Unsafe CFBundleExecutable value: {exe_name!r}")
+        exe_path = app_dir / exe_name
+        app_real = os.path.realpath(str(app_dir))
+        exe_real = os.path.realpath(str(exe_path))
+        if not exe_real.startswith(app_real + os.sep) or exe_path.is_symlink() or not exe_path.is_file():
             raise ValueError(f"Main executable '{exe_name}' not found inside {app_dir.name}")
 
         # Prepare mod files
@@ -341,8 +431,8 @@ def patch_ipa(
 
         plist.setdefault("NSPhotoLibraryAddUsageDescription", "MeowTok saves videos and photos to your library.")
         plist.setdefault("NSPhotoLibraryUsageDescription", "MeowTok accesses your photo library for custom icons and saving media.")
-        plist["UIFileSharingEnabled"] = True
-        plist["LSSupportsOpeningDocumentsInPlace"] = True
+        plist["UIFileSharingEnabled"] = False
+        plist["LSSupportsOpeningDocumentsInPlace"] = False
 
         # Ensure meowtok:// URL scheme
         url_types = plist.setdefault("CFBundleURLTypes", [])

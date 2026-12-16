@@ -87,17 +87,30 @@ int cld_image_text_sha256(const void *base, long slide, int from_memory, uint8_t
 
     cld_sha_ctx ctx; cld_sha_init(&ctx);
     const uint8_t *p = b + sizeof(cld_mh64);
+    if (mh->sizeofcmds > (64u * 1024u * 1024u)) return 3;
+    const uint8_t *cmdEnd = p + mh->sizeofcmds;
     int hashed = 0;
     for (uint32_t i = 0; i < mh->ncmds; i++) {
+        if ((size_t)(cmdEnd - p) < sizeof(cld_lc)) return 3;
         const cld_lc *lc = (const cld_lc *)p;
-        if (lc->cmdsize < sizeof(cld_lc)) return 3;              // malformed
+        if (lc->cmdsize < sizeof(cld_lc) || (size_t)(cmdEnd - p) < lc->cmdsize) return 3;   // malformed
         if (lc->cmd == CLD_LC_SEGMENT_64) {
+            if (lc->cmdsize < sizeof(cld_seg64)) return 3;
             const cld_seg64 *seg = (const cld_seg64 *)p;
+            uint32_t maxSects = (uint32_t)((lc->cmdsize - sizeof(cld_seg64)) / sizeof(cld_sect64));
+            if (seg->nsects > maxSects) return 3;
             if (memcmp(seg->segname, "__TEXT", 7) == 0) {        // exactly __TEXT (not __TEXT_EXEC)
                 const cld_sect64 *sect = (const cld_sect64 *)(p + sizeof(cld_seg64));
                 for (uint32_t s = 0; s < seg->nsects; s++) {
                     uint64_t size = sect[s].size;
                     if (!size || size >= (64ull * 1024 * 1024)) continue;
+                    if (from_memory) {
+                        if (sect[s].addr < seg->vmaddr || sect[s].addr + size < sect[s].addr ||
+                            sect[s].addr + size > seg->vmaddr + seg->vmsize) continue;
+                    } else {
+                        if ((uint64_t)sect[s].offset < seg->fileoff || (uint64_t)sect[s].offset + size < (uint64_t)sect[s].offset ||
+                            (uint64_t)sect[s].offset + size > seg->fileoff + seg->filesize) continue;
+                    }
                     const uint8_t *data = from_memory
                         ? (const uint8_t *)(uintptr_t)((uint64_t)sect[s].addr + (uint64_t)(int64_t)slide)
                         : (b + sect[s].offset);

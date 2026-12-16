@@ -202,28 +202,30 @@ static NSString *CLDKeychainSecret(NSString *uid) {
     NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
     return s.length >= 16 ? s : nil;
 }
-static void CLDKeychainStore(NSString *uid, NSString *secret) {
+static BOOL CLDKeychainStore(NSString *uid, NSString *secret) {
     SecItemDelete((__bridge CFDictionaryRef)CLDSecretQuery(uid));
     NSMutableDictionary *q = [CLDSecretQuery(uid) mutableCopy];
     q[(__bridge id)kSecValueData] = [secret dataUsingEncoding:NSUTF8StringEncoding];
-    q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
-    SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+    q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    return SecItemAdd((__bridge CFDictionaryRef)q, NULL) == errSecSuccess;
 }
 static NSString *CLDSecretFor(NSString *uid) {
     NSString *k = [@"social.secret." stringByAppendingString:uid];
-    NSString *s = [CLDSettings.shared objectForKey:k];
     NSString *kc = CLDKeychainSecret(uid);
+    if (kc.length >= 16) {
+        if ([CLDSettings.shared objectForKey:k]) [CLDSettings.shared setQuietObject:nil forKey:k];
+        return kc;
+    }
+    NSString *s = [CLDSettings.shared objectForKey:k];
     if ([s isKindOfClass:NSString.class] && s.length >= 16) {
-        if (![kc isEqualToString:s]) CLDKeychainStore(uid, s);
+        if (CLDKeychainStore(uid, s)) [CLDSettings.shared setQuietObject:nil forKey:k];
         return s;
     }
-    if (kc) { [CLDSettings.shared setObject:kc forKey:k]; return kc; }
     uint8_t b[24];
     arc4random_buf(b, sizeof b);
     NSMutableString *hex = [NSMutableString string];
     for (int i = 0; i < 24; i++) [hex appendFormat:@"%02x", b[i]];
-    [CLDSettings.shared setObject:hex forKey:k];
-    CLDKeychainStore(uid, hex);
+    if (!CLDKeychainStore(uid, hex)) [CLDSettings.shared setQuietObject:hex forKey:k];
     return hex;
 }
 
@@ -248,21 +250,22 @@ BOOL CLDSocialLastWasOtherDevice(void) { return gOtherDevice; }
 
 static NSURLSessionDataTask *CLDSendTask(NSString *method, NSString *path, NSDictionary *body, NSString *token, void (^done)(BOOL ok, NSString *msg)) {
     NSString *base = CLDSocialBase();
-    if (!base) { if (done) done(NO, @"no server"); return nil; }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:path]]
+    NSURL *reqURL = base ? [NSURL URLWithString:[base stringByAppendingString:path]] : nil;
+    if (!CLDIsSafeHTTPSURL(reqURL)) { if (done) done(NO, @"no server"); return nil; }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL
                                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                    timeoutInterval:12];
     req.HTTPMethod = method;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (token.length) [req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
-    NSString *meUID = [path hasPrefix:@"/me/"] ? [path substringFromIndex:4] : nil;
+    NSString *meUID = [path hasPrefix:@"/me/"] ? [CLDRegistry normalizeUID:[path substringFromIndex:4]] : nil;
     NSString *proof = meUID ? CLDVerifyToken(meUID) : nil;
     if (proof) [req setValue:proof forHTTPHeaderField:@"x-meowtok-verify"];
     if (body) req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
     NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         if (e && e.code == NSURLErrorCancelled) return;
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSDictionary *j = (d && d.length <= 2 * 1024 * 1024) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         NSString *msg = [j isKindOfClass:NSDictionary.class] ? j[@"error"] : nil;
         CLDLog(@"social: %@ %@ → %ld %@", method, path, (long)code, msg ?: @"");
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -293,14 +296,14 @@ BOOL CLDSocialAdoptCode(NSString *code) {
     if (!uid || c.length < 16 || c.length > 200) return NO;
     NSCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
     if ([c rangeOfCharacterFromSet:bad].location != NSNotFound) return NO;
-    [CLDSettings.shared setObject:c forKey:[@"social.secret." stringByAppendingString:uid]];
-    CLDKeychainStore(uid, c);
+    if (CLDKeychainStore(uid, c)) [CLDSettings.shared setQuietObject:nil forKey:[@"social.secret." stringByAppendingString:uid]];
+    else [CLDSettings.shared setQuietObject:c forKey:[@"social.secret." stringByAppendingString:uid]];
     return YES;
 }
 
 // 2.1.9: this device asks for the account's binding; the owner or an admin moves it in the Telegram bot.
 void CLDSocialRequestRebind(void (^done)(BOOL ok, NSString *msg)) {
-    NSString *uid = [CLDRegistry.shared currentUID];
+    NSString *uid = [CLDRegistry normalizeUID:[CLDRegistry.shared currentUID]];
     if (!uid) { if (done) done(NO, CLDL(@"Сначала войди в аккаунт TikTok.")); return; }
     NSDictionary *body = @{@"secret": CLDSecretFor(uid), @"name": [CLDRegistry.shared currentUsername] ?: @""};
     CLDSend(@"POST", [@"/rebind/" stringByAppendingString:uid], body, nil, done);
@@ -347,7 +350,7 @@ static NSMutableDictionary *gPublishMePending;
 static NSUInteger gPublishMeGen;
 
 void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *uid = [CLDRegistry.shared currentUID];
+    NSString *uid = [CLDRegistry normalizeUID:[CLDRegistry.shared currentUID]];
     if (!uid) { if (done) done(NO, @"not logged in"); return; }
     gNeedsVerify = NO;
     // Apply locally right away so preview & badges update immediately even on slow networks.
@@ -362,8 +365,7 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
     NSMutableDictionary *body = [gPublishMePending mutableCopy];
     body[@"secret"] = CLDSecretFor(uid);
     // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
-    NSString *admin = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"];
-    if (![admin isKindOfClass:NSString.class]) admin = nil;
+    NSString *admin = [CLDRegistry.shared publishToken];
     gPublishMeTask = CLDSendTask(@"PUT", [@"/me/" stringByAppendingString:uid], body, admin, ^(BOOL ok, NSString *msg) {
         if (myGen != gPublishMeGen) return;   // superseded by a newer edit
         gPublishMeTask = nil;
@@ -381,8 +383,9 @@ void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL
 }
 BOOL CLDSocialRecIsBad(NSDictionary *rec) { return [rec isKindOfClass:NSDictionary.class] && [rec[@"kind"] isEqual:@"bad"]; }
 void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"] ?: [CLDSettings.shared objectForKey:@"badges.ghToken"];
-    if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, @"no token"); return; }
+    uid = [CLDRegistry normalizeUID:uid];
+    NSString *token = [CLDRegistry.shared publishToken];
+    if (!uid.length || !token.length) { if (done) done(NO, @"no token"); return; }
     NSDictionary *body = on ? @{@"reason": reason ?: @"", @"byName": [CLDRegistry.shared currentUsername] ?: @"",
                                 @"by": [CLDRegistry.shared currentUID] ?: @"", @"kind": bad ? @"bad" : @"good"} : nil;
     CLDSend(on ? @"PUT" : @"DELETE", [@"/rec/" stringByAppendingString:uid], body, token, ^(BOOL ok, NSString *msg) {
@@ -399,8 +402,9 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 // server takes the admin token instead of the holder's device secret (0.84, owner: «через админ
 // панель полностью менять кастом бейдж людям»).
 void CLDSocialAdminEditCustom(NSString *uid, NSString *cid, NSString *title, NSString *desc, NSData *png, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"] ?: [CLDSettings.shared objectForKey:@"badges.ghToken"];
-    if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
+    uid = [CLDRegistry normalizeUID:uid];
+    NSString *token = [CLDRegistry.shared publishToken];
+    if (!uid.length || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
     NSMutableDictionary *c = [NSMutableDictionary dictionary];
     c[@"title"] = title ?: @"";
     c[@"desc"] = desc ?: @"";
@@ -410,8 +414,9 @@ void CLDSocialAdminEditCustom(NSString *uid, NSString *cid, NSString *title, NSS
 
 // Admin: forget which device owns a uid (its next write binds the device it comes from).
 void CLDSocialResetBinding(NSString *uid, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *token = [CLDSettings.shared objectForKey:@"meow.badges.ghToken"] ?: [CLDSettings.shared objectForKey:@"badges.ghToken"];
-    if (![token isKindOfClass:NSString.class] || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
+    uid = [CLDRegistry normalizeUID:uid];
+    NSString *token = [CLDRegistry.shared publishToken];
+    if (!uid.length || !token.length) { if (done) done(NO, CLDL(@"Нет токена сервера")); return; }
     CLDSend(@"DELETE", [@"/sec/" stringByAppendingString:uid], nil, token, done);
 }
 

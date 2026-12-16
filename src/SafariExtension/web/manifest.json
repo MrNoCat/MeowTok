@@ -14,7 +14,7 @@
     "content_scripts": [
         {
             "js": ["content.js"],
-            "matches": ["*://tiktok.com/*", "*://*.tiktok.com/*"],
+            "matches": ["https://tiktok.com/*", "https://*.tiktok.com/*"],
             "run_at": "document_start"
         }
     ],

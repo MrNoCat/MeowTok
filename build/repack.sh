@@ -37,9 +37,21 @@ cyan "${ARGS[@]}"
 # Brand assets: loose logo PNGs + launch nib patched to name cld_splash_logo_cloud,
 # alternate icons.
 # Added after cyan; ESign/SideStore re-sign the whole bundle anyway.
+# Helper to safely extract and validate Payload/<App>.app (blocks zip path traversal)
+safe_appdir() {
+  local d
+  d="$(unzip -Z1 "$1" | awk -F/ '$1 == "Payload" && $2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')"
+  if [[ ! "$d" =~ ^Payload/[A-Za-z0-9._\ -]+\.app$ ]] || [[ "$d" == *..* ]]; then
+    echo "ERROR: invalid APPDIR in IPA: $d" >&2
+    exit 1
+  fi
+  printf '%s' "$d"
+}
+
 if [ -d "$HERE/launch" ] || [ -d "$HERE/icons" ] || [ -f "$HERE/appicon.png" ]; then
-  APPDIR=$(unzip -Z1 "$OUT/MeowTok.ipa" | awk -F/ '$2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')
+  APPDIR="$(safe_appdir "$OUT/MeowTok.ipa")"
   STAGE=$(mktemp -d)
+  trap 'rm -rf "$STAGE"' EXIT
   mkdir -p "$STAGE/$APPDIR"
   if [ -d "$HERE/launch" ]; then
     mkdir -p "$STAGE/$APPDIR/Launch Screen I18N.storyboardc"
@@ -82,8 +94,9 @@ fi
 # CFBundleURLTypes, which stay as they are).
 EXT="$OUT/MeowTokSafari.appex"
 if [ -d "$EXT" ]; then
-  APPDIR=$(unzip -Z1 "$OUT/MeowTok.ipa" | awk -F/ '$2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')
+  APPDIR="$(safe_appdir "$OUT/MeowTok.ipa")"
   STAGE=$(mktemp -d)
+  trap 'rm -rf "$STAGE"' EXIT
   mkdir -p "$STAGE/$APPDIR/PlugIns"
   cp -R "$EXT" "$STAGE/$APPDIR/PlugIns/"
   unzip -p "$OUT/MeowTok.ipa" "$APPDIR/Info.plist" > "$STAGE/Info.orig.plist"
@@ -110,11 +123,11 @@ fi
 # TikTok ships 62 language packs (Languages/*.zip); only English (the base, en.awelocdata)
 # and the ones in KEEP_LANGS are kept. Override: KEEP_LANGS="ru-RU uk-UA" bash repack.sh …
 KEEP_LANGS="${KEEP_LANGS:-ru-RU uk-UA be-BY}"
-APPDIR=$(unzip -Z1 "$OUT/MeowTok.ipa" | awk -F/ '$2 ~ /\.app$/ && !d {d=$1"/"$2} END{print d}')
-DROP=$(unzip -Z1 "$OUT/MeowTok.ipa" | grep "^$APPDIR/Languages/[^/]*\.zip$" \
+APPDIR="$(safe_appdir "$OUT/MeowTok.ipa")"
+DROP=$(unzip -Z1 "$OUT/MeowTok.ipa" | grep -F "$APPDIR/Languages/" | grep '\.zip$' \
        | grep -v -E "/Languages/($(echo "$KEEP_LANGS en" | tr ' ' '|'))(\.zip|-)" || true)
 if [ -n "$DROP" ]; then
-  echo "$DROP" | xargs zip -q -d "$OUT/MeowTok.ipa"   # one rewrite of the archive, not 60 (names have no spaces)
+  printf '%s\n' "$DROP" | tr '\n' '\0' | xargs -0 -r zip -q -d "$OUT/MeowTok.ipa" --
   echo "language packs dropped: $(echo "$DROP" | wc -l) (kept: en $KEEP_LANGS)"
 fi
 # The file to hand out. Sideload: MeowTok_<version>.ipa (a hard link to MeowTok.ipa, the name
@@ -122,32 +135,31 @@ fi
 # TrollStore keeps TikTok's ORIGINAL entitlements (associated-domains → tiktok.com links open in
 # MeowTok, aps-environment → push, original keychain groups → native login) which a re-sign strips.
 VER=$(grep -i '^Version:' "$HERE/../src/control" | awk '{print $2}')
-# TrollStore 2.0.9 workaround for BOTH builds (owner 0.91: the regular IPA goes into TrollStore too):
-# TrollStore 2.0.9 regression (owner: «ошибка 175, раньше норм, недавно, связано с entitlements»):
-# its installer aborts the whole app if ANY Mach-O has NO entitlements blob (fixed in 2.0.10). The
-# injected tweak and the CydiaSubstrate shim ship without entitlements, so the install fails with 175.
-# Give every entitlement-less Mach-O a minimal (get-task-allow) blob so none is empty; binaries that
-# already carry entitlements (the TikTok app binary, its frameworks) are left untouched. Updating
-# TrollStore to ≥2.0.10 is the real cure; this makes the build install on 2.0.9 too.
-echo "trollstore: giving entitlement-less binaries a minimal blob (TrollStore 2.0.9 workaround)"
-ES=$(mktemp -d); MINENT="$ES/min.plist"
-cat > "$MINENT" <<'PL'
+# TrollStore 2.0.9 workaround applied ONLY for --trollstore builds so regular sideload IPAs
+# never receive get-task-allow on dylibs/frameworks.
+if [ "$TROLL" = "--trollstore" ]; then
+  echo "trollstore: giving entitlement-less binaries a minimal blob (TrollStore 2.0.9 workaround)"
+  ES=$(mktemp -d); MINENT="$ES/min.plist"
+  trap 'rm -rf "$ES"' EXIT
+  cat > "$MINENT" <<'PL'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>
 PL
-( cd "$ES" && unzip -q "$OUT/MeowTok.ipa" )
-APP2="$(find "$ES/Payload" -maxdepth 1 -name '*.app' | head -1)"
-CHANGED=0
-while IFS= read -r b; do
-  magic="$(od -An -tx1 -N4 "$b" 2>/dev/null | tr -d ' \n')"
-  [ "$magic" = "cffaedfe" ] || continue                          # Mach-O 64-bit little-endian (arm64) only
-  ldid -e "$b" 2>/dev/null | grep -q '<key>' && continue         # already has entitlements
-  ldid -S"$MINENT" "$b" 2>/dev/null && CHANGED=$((CHANGED+1))
-done < <(find "$APP2" -type f)
-echo "trollstore: signed $CHANGED entitlement-less binaries"
-( cd "$ES" && rm -f "$OUT/MeowTok.ipa" && zip -q -r -y -X -9 "$OUT/MeowTok.ipa" Payload )
-rm -rf "$ES"
+  ( cd "$ES" && unzip -q "$OUT/MeowTok.ipa" )
+  APP2="$(find "$ES/Payload" -maxdepth 1 -name '*.app' | head -1)"
+  CHANGED=0
+  while IFS= read -r b; do
+    magic="$(od -An -tx1 -N4 "$b" 2>/dev/null | tr -d ' \n')"
+    [ "$magic" = "cffaedfe" ] || continue                          # Mach-O 64-bit little-endian (arm64) only
+    ldid -e "$b" 2>/dev/null | grep -q '<key>' && continue         # already has entitlements
+    ldid -S"$MINENT" "$b" 2>/dev/null && CHANGED=$((CHANGED+1))
+  done < <(find "$APP2" -type f)
+  echo "trollstore: signed $CHANGED entitlement-less binaries"
+  ( cd "$ES" && rm -f "$OUT/MeowTok.ipa" && zip -q -r -y -X -9 "$OUT/MeowTok.ipa" Payload )
+  rm -rf "$ES"
+  trap - EXIT
+fi
 if [ "$TROLL" = "--trollstore" ]; then
   rm -f "$OUT"/MeowTok-TrollStore_*.ipa
   mv "$OUT/MeowTok.ipa" "$OUT/MeowTok-TrollStore_$VER.ipa"

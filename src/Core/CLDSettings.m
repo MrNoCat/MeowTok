@@ -1,6 +1,8 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 #import "CLDSettings.h"
 #import "CLDLogger.h"
+#import <Security/Security.h>
+#import <arpa/inet.h>
 #import <os/lock.h>
 #import <stdatomic.h>
 #import "CLDBrandLock.h"
@@ -264,38 +266,78 @@ static BOOL CLDAlwaysOn(NSString *key) {
 
 #pragma mark - JSON export / import
 
-// Ours by prefix; journals / caches / per-device state are not settings.
+// Ours by prefix; journals / caches / secrets / security locks are excluded from settings export/import.
 static BOOL CLDIsSettingKey(NSString *k) {
     static NSArray *prefixes, *skip;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        prefixes = @[@"cld.", @"app.", @"pip.", @"offline.", @"emoji.", @"links.", @"feature.", @"feed.", @"inbox.", @"stickers.", @"avatar.", @"font.", @"accent.", @"comments.", @"typing.", @"region.", @"videoMeta.", @"notices.", @"privacy.", @"flags.", @"sponsor.", @"chat.", @"video.", @"speed.", @"story.", @"vibe.",
+        prefixes = @[@"cld.", @"app.", @"pip.", @"offline.", @"emoji.", @"links.", @"feature.", @"feed.", @"inbox.", @"stickers.", @"avatar.", @"font.", @"accent.", @"comments.", @"typing.", @"region.", @"videoMeta.", @"notices.", @"privacy.", @"sponsor.", @"chat.", @"video.", @"speed.", @"story.", @"vibe.",
                      @"oled.", @"motionBlur.", @"streak.", @"fun.", @"appIcon.", @"covers.", @"konata.", @"theme.", @"tabbar.", @"menu.",
-                     @"design.", @"newYear.", @"autoScroll.", @"like.", @"seekWave.", @"download.", @"profile.", @"perf.", @"topTabs.", @"hide.", @"fx.", @"update.", @"repost.", @"debug.", @"deleted.", @"ghost.", @"ui.", @"screamer."];
-        // Per-device files, fingerprints, caches, and private state are excluded from settings export/import.
+                     @"design.", @"newYear.", @"autoScroll.", @"like.", @"seekWave.", @"download.", @"profile.", @"perf.", @"topTabs.", @"hide.", @"fx.", @"update.", @"repost.", @"deleted.", @"ghost.", @"ui.", @"screamer."];
+        // Per-device files, fingerprints, caches, security controls, debug overrides, and secrets are excluded.
         skip = @[@"streak.journal", @"streak.lastCheck", @"streak.state", @"streak.sent", @"streak.consent", @"streak.known",
-                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"streak.ledger", @"streak.server.",
+                 @"streak.contacts", @"streak.convSent", @"streak.lastSent", @"streak.ledger", @"streak.server.", @"streak.auth.",
                  @"konata.sound", @"konata.image", @"deleted.kept",
                  @"sponsor.deviceID", @"sponsor.learnedPack", @"sponsor.learnedVer", @"sponsor.learnModel",
                  @"update.latest", @"update.latestBuild", @"update.notified",
-                 @"cld.crash.seen", @"cld.flex.lastLog", @"cld.feed.seen", @"cld.emoji.urlMap",
+                 @"cld.crash.seen", @"cld.flex.lastLog", @"cld.feed.seen", @"cld.emoji.urlMap", @"cld.lock.",
                  @"comments.bg", @"font.custom", @"font.customCyrillic", @"emoji.font", @"avatar.myFiles",
-                 @"story.watched", @"privacy.lockedChats", @"hide.topTabs.known"];
+                 @"story.watched", @"privacy.lockedChats", @"privacy.lock", @"privacy.protect", @"hide.topTabs.known",
+                 @"debug.", @"flags.", @"social.secret.", @"verify.holder.", @"meow.badges.ghToken", @"meowtok.music."];
     });
-    if (![k isKindOfClass:NSString.class]) return NO;
+    if (![k isKindOfClass:NSString.class] || !k.length || k.length > 128) return NO;
     for (NSString *s in skip) if ([k hasPrefix:s]) return NO;
     for (NSString *p in prefixes) if ([k hasPrefix:p]) return YES;
     return NO;
 }
 
-static BOOL CLDIsJSONValue(id v) {
-    if ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSNumber.class]) return YES;
-    if ([v isKindOfClass:NSArray.class]) { for (id x in v) if (!CLDIsJSONValue(x)) return NO; return YES; }
+static BOOL CLDIsJSONValueDepth(id v, NSUInteger depth) {
+    if (depth > 8) return NO;
+    if ([v isKindOfClass:NSString.class]) return ((NSString *)v).length <= 16384;
+    if ([v isKindOfClass:NSNumber.class]) {
+        double d = [v doubleValue];
+        return isfinite(d);
+    }
+    if ([v isKindOfClass:NSArray.class]) {
+        NSArray *arr = (NSArray *)v;
+        if (arr.count > 256) return NO;
+        for (id x in arr) if (!CLDIsJSONValueDepth(x, depth + 1)) return NO;
+        return YES;
+    }
     if ([v isKindOfClass:NSDictionary.class]) {
-        for (id k in v) if (![k isKindOfClass:NSString.class] || !CLDIsJSONValue(v[k])) return NO;
+        NSDictionary *dict = (NSDictionary *)v;
+        if (dict.count > 256) return NO;
+        for (id k in dict) {
+            if (![k isKindOfClass:NSString.class] || ((NSString *)k).length > 128) return NO;
+            if (!CLDIsJSONValueDepth(dict[k], depth + 1)) return NO;
+        }
         return YES;
     }
     return NO;
+}
+
+static BOOL CLDIsJSONValue(id v) {
+    return CLDIsJSONValueDepth(v, 0);
+}
+
+static id CLDSanitizeImportedValue(NSString *k, id v) {
+    if ([k isEqualToString:kMode] && [v isKindOfClass:NSNumber.class]) {
+        NSInteger m = [v integerValue];
+        return (m == CLDModeMaterial || m == CLDModeBlur) ? @(m) : @(CLDModeMaterial);
+    }
+    if ([k isEqualToString:kAccent] && [v isKindOfClass:NSNumber.class]) {
+        NSInteger a = [v integerValue];
+        return (a >= CLDAccentGreen && a <= CLDAccentGraphite) ? @(a) : @(CLDAccentCloud);
+    }
+    if ([k isEqualToString:@"font.scalePct"] && [v isKindOfClass:NSNumber.class]) {
+        NSInteger p = [v integerValue];
+        return @(MAX(70, MIN(150, p)));
+    }
+    if ([k isEqualToString:@"autoScroll.seconds"] && [v isKindOfClass:NSNumber.class]) {
+        NSInteger sec = [v integerValue];
+        return @(MAX(1, MIN(300, sec)));
+    }
+    return v;
 }
 
 - (NSDictionary<NSString *, id> *)exportAll {
@@ -308,10 +350,14 @@ static BOOL CLDIsJSONValue(id v) {
 }
 
 - (NSUInteger)importAll:(NSDictionary<NSString *, id> *)values {
+    if (![values isKindOfClass:NSDictionary.class]) return 0;
     NSUInteger n = 0;
     for (NSString *k in values) {
+        if (n >= 256) break;
         id v = values[k];
         if (!CLDIsSettingKey(k) || !CLDIsJSONValue(v)) continue;
+        v = CLDSanitizeImportedValue(k, v);
+        if (![NSPropertyListSerialization propertyList:v isValidForFormat:NSPropertyListBinaryFormat_v1_0]) continue;
         [_db setObject:v forKey:k];
         n++;
     }
@@ -322,3 +368,103 @@ static BOOL CLDIsJSONValue(id v) {
 @end
 
 BOOL CLDPerfMode(void) { return [CLDSettings.shared perfMode]; }
+
+#pragma mark - Keychain secret storage & HTTPS URL guard
+
+static NSString * const kCLDSecretService = @"meowtok.secrets";
+
+static NSDictionary *CLDSecretBaseQuery(NSString *account) {
+    return @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kCLDSecretService,
+        (__bridge id)kSecAttrAccount: account,
+    };
+}
+
+NSString *CLDSecretGet(NSString *account) {
+    if (![account isKindOfClass:NSString.class] || !account.length) return nil;
+    NSMutableDictionary *q = [CLDSecretBaseQuery(account) mutableCopy];
+    q[(__bridge id)kSecReturnData] = @YES;
+    q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+    CFTypeRef out = NULL;
+    OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
+    if (st != errSecSuccess || !out) return nil;
+    NSData *d = (__bridge_transfer NSData *)out;
+    NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    return s.length ? s : nil;
+}
+
+void CLDSecretDelete(NSString *account) {
+    if (![account isKindOfClass:NSString.class] || !account.length) return;
+    SecItemDelete((__bridge CFDictionaryRef)CLDSecretBaseQuery(account));
+}
+
+BOOL CLDSecretSet(NSString *account, NSString *value) {
+    if (![account isKindOfClass:NSString.class] || !account.length) return NO;
+    CLDSecretDelete(account);
+    if (!value.length) return YES;
+    NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data.length) return NO;
+    NSMutableDictionary *q = [CLDSecretBaseQuery(account) mutableCopy];
+    q[(__bridge id)kSecValueData] = data;
+    q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    OSStatus st = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+    if (st != errSecSuccess) {
+        CLDLog(@"keychain: save failed for %@ (status %d)", account, (int)st);
+        return NO;
+    }
+    return YES;
+}
+
+NSString *CLDSecretMigrateFromDefaults(NSString *account, NSUserDefaults *defaults, NSString *legacyKey) {
+    NSString *kc = CLDSecretGet(account);
+    if (kc.length) {
+        if (defaults && legacyKey.length && [defaults objectForKey:legacyKey]) {
+            [defaults removeObjectForKey:legacyKey];
+        }
+        return kc;
+    }
+    if (!defaults || !legacyKey.length) return nil;
+    id raw = [defaults objectForKey:legacyKey];
+    if (![raw isKindOfClass:NSString.class] || !((NSString *)raw).length) return nil;
+    NSString *legacy = (NSString *)raw;
+    if (CLDSecretSet(account, legacy)) {
+        [defaults removeObjectForKey:legacyKey];
+    }
+    return legacy;
+}
+
+BOOL CLDIsSafeHost(NSString *host) {
+    if (![host isKindOfClass:NSString.class] || !host.length || host.length > 253) return NO;
+    NSString *h = host.lowercaseString;
+    if ([h isEqualToString:@"localhost"] || [h hasSuffix:@".localhost"] || [h hasSuffix:@".local"] || [h hasSuffix:@".internal"]) return NO;
+    // Strip IPv6 brackets if present
+    NSString *ipStr = ([h hasPrefix:@"["] && [h hasSuffix:@"]"] && h.length > 2) ? [h substringWithRange:NSMakeRange(1, h.length - 2)] : h;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, ipStr.UTF8String, &v4) == 1) {
+        uint32_t ip = ntohl(v4.s_addr);
+        uint8_t a = (uint8_t)(ip >> 24), b = (uint8_t)((ip >> 16) & 0xFF);
+        if (a == 0 || a == 10 || a == 127) return NO;                     // 0.0.0.0/8, 10/8, 127/8
+        if (a == 169 && b == 254) return NO;                              // 169.254/16 link-local / cloud metadata
+        if (a == 172 && b >= 16 && b <= 31) return NO;                    // 172.16/12
+        if (a == 192 && b == 168) return NO;                              // 192.168/16
+        if (a == 100 && b >= 64 && b <= 127) return NO;                   // 100.64/10 CGNAT
+        if (a >= 224) return NO;                                          // multicast / reserved
+        return YES;
+    }
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, ipStr.UTF8String, &v6) == 1) {
+        if (IN6_IS_ADDR_LOOPBACK(&v6) || IN6_IS_ADDR_UNSPECIFIED(&v6) || IN6_IS_ADDR_LINKLOCAL(&v6) ||
+            IN6_IS_ADDR_MULTICAST(&v6) || IN6_IS_ADDR_SITELOCAL(&v6)) return NO;
+        if ((v6.s6_addr[0] & 0xFE) == 0xFC) return NO;                    // fc00::/7 ULA
+        return YES;
+    }
+    return [h containsString:@"."];
+}
+
+BOOL CLDIsSafeHTTPSURL(NSURL *url) {
+    if (![url isKindOfClass:NSURL.class]) return NO;
+    if (![url.scheme.lowercaseString isEqualToString:@"https"]) return NO;
+    if (url.user.length || url.password.length) return NO;
+    return CLDIsSafeHost(url.host);
+}

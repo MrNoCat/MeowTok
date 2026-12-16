@@ -12,6 +12,7 @@ void CLDSocialRefresh(void);
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import <objc/message.h>
+#import <os/lock.h>
 
 NSString * const CLDOwnerUsername = @"m3owmeres";
 // Live MeowTok badges server (Cloudflare Worker + KV).
@@ -46,6 +47,7 @@ static NSString * const kDeleted   = @"_deleted";            // local tombstone:
     NSString *_publishStatus;
     BOOL _publishQueued;
     NSMutableDictionary<NSString *, NSString *> *_names;
+    os_unfair_lock _namesLock;
     NSSet<NSString *> *_styledUIDs;   // uids in the downloaded list; read from any thread
     NSData *_lastFeed;                // last downloaded list: an unchanged one is not re-applied
     NSUInteger _localGen;             // bumped on every local edit (a publish clears only what it sent)
@@ -296,7 +298,14 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
         d.bid = bid; d.custom = YES; d.symbol = @"cld:custom"; d.c1 = 0xA78BFA; d.c2 = 0xF472B6;   // 0.84: a «your own» mark
         d.title = [c[@"title"] isKindOfClass:NSString.class] ? c[@"title"] : CLDL(@"Бейдж");
         d.desc = [c[@"desc"] isKindOfClass:NSString.class] ? c[@"desc"] : @"";
-        if ([c[@"img"] isKindOfClass:NSString.class] && [c[@"img"] hasPrefix:@"https://"]) d.imageURL = c[@"img"];
+        if ([c[@"img"] isKindOfClass:NSString.class]) {
+            NSURL *imgURL = [NSURL URLWithString:c[@"img"]];
+            NSURL *srvURL = [NSURL URLWithString:[self serverURL]];
+            if (CLDIsSafeHTTPSURL(imgURL) && srvURL.host.length &&
+                [imgURL.host.lowercaseString isEqualToString:srvURL.host.lowercaseString]) {
+                d.imageURL = c[@"img"];
+            }
+        }
     }
     NSDictionary *g = CLDDict(CLDDict(e[@"grants"])[bid]);
     // 0.84: «Фишка-дел» names its feature (the note written when it was granted).
@@ -851,7 +860,7 @@ static NSData *CLDBadgePNG(UIImage *img) {
         dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(ok, msg); });
     };
     uid = [CLDRegistry normalizeUID:uid];
-    NSString *token = [_db stringForKey:kToken], *feed = [self serverURL];
+    NSString *token = [self publishToken], *feed = [self serverURL];
     if (!uid || ![self isCustomID:cid] || ![self canCreateCustom]) { finish(NO, CLDL(@"только владелец, только кастомный бейдж")); return; }
     if (!token.length || ![feed hasSuffix:@"/badges.json"]) { finish(NO, @"нужны «Сервер значков» и «Токен сервера»"); return; }
     NSData *png = image ? CLDBadgePNG(image) : nil;
@@ -859,7 +868,9 @@ static NSData *CLDBadgePNG(UIImage *img) {
     // Versioned name: a new picture is a new URL, so every cache picks it up.
     NSString *name = [NSString stringWithFormat:@"%@-%lld.png", cid, (long long)NSDate.date.timeIntervalSince1970];
     NSString *url = [[feed substringToIndex:feed.length - @"badges.json".length] stringByAppendingFormat:@"img/%@", name];
-    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    NSURL *putURL = [NSURL URLWithString:url];
+    if (!CLDIsSafeHTTPSURL(putURL)) { finish(NO, CLDL(@"укажи «Сервер значков»")); return; }
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:putURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:20];
     r.HTTPMethod = @"PUT";
     r.HTTPBody = png;
     [r setValue:@"image/png" forHTTPHeaderField:@"Content-Type"];
@@ -913,7 +924,14 @@ static NSData *CLDBadgePNG(UIImage *img) {
 
 - (void)setServerURL:(NSString *)url {
     NSString *t = [url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (t.length && ![t hasPrefix:@"https://"]) return;   // the token travels with every publish
+    NSURL *nextURL = t.length ? [NSURL URLWithString:t] : nil;
+    if (t.length && !CLDIsSafeHTTPSURL(nextURL)) return;   // strict HTTPS + public host only
+    NSURL *prevURL = [NSURL URLWithString:[self serverURL]];
+    NSString *nextHost = (nextURL ?: [NSURL URLWithString:CLDBadgesFeedURL]).host.lowercaseString;
+    if (prevURL.host.length && nextHost.length && ![prevURL.host.lowercaseString isEqualToString:nextHost]) {
+        // Never silently forward an existing admin Bearer token to a different server host.
+        [self setPublishToken:nil];
+    }
     [CLDSettings.shared setObject:(t.length ? t : nil) forKey:kServerURL];
     [self refreshShared];
 }
@@ -921,7 +939,7 @@ static NSData *CLDBadgePNG(UIImage *img) {
 - (void)refreshShared {
     NSString *su = [self serverURL];
     NSURL *url = su.length ? [NSURL URLWithString:su] : nil;
-    if (!url) return;
+    if (!CLDIsSafeHTTPSURL(url)) return;
     static NSString *sBadgesETag;
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy
                                                    timeoutInterval:15];
@@ -932,6 +950,7 @@ static NSData *CLDBadgePNG(UIImage *img) {
         NSHTTPURLResponse *http = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
         NSInteger code = http.statusCode;
         if (code == 304) return;   // unchanged: 0 bytes downloaded
+        if (data.length > 4 * 1024 * 1024) { CLDLog(@"registry: shared list exceeded size cap"); return; }
         if (data && code == 200) {
             NSString *etag = http.allHeaderFields[@"ETag"] ?: http.allHeaderFields[@"etag"];
             @synchronized (self) {
@@ -1004,6 +1023,8 @@ static void CLDAnnounceNames(void) {
 // such as reposts show only the @handle, and 0.94 learned it only from a user model met somewhere else first).
 - (BOOL)addNamesFrom:(NSDictionary *)map {
     BOOL changed = NO;
+    NSDictionary *snapshot = nil;
+    os_unfair_lock_lock(&_namesLock);
     for (NSString *uid in map) {
         NSDictionary *e = CLDDict(map[uid]);
         NSString *k = CLDNameKey([e[@"nick"] isKindOfClass:NSString.class] ? e[@"nick"] : nil);
@@ -1012,7 +1033,14 @@ static void CLDAnnounceNames(void) {
         NSString *hk = h ? CLDNameKey([@"@" stringByAppendingString:h]) : nil;
         if (hk && ![_names[hk] isEqualToString:uid]) { _names[hk] = uid; changed = YES; }
     }
-    if (changed) { [_db setObject:_names forKey:kNames]; CLDAnnounceNames(); }
+    if (_names.count > 4000) {
+        NSArray *keys = _names.allKeys;
+        for (NSUInteger i = 0; i + 3000 < keys.count; i++) [_names removeObjectForKey:keys[i]];
+        changed = YES;
+    }
+    if (changed) snapshot = [_names copy];
+    os_unfair_lock_unlock(&_namesLock);
+    if (snapshot) { [_db setObject:snapshot forKey:kNames]; CLDAnnounceNames(); }
     return changed;
 }
 
@@ -1038,30 +1066,36 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     // the nickname — the handle is remembered too.
     id h = CLDKVC(user, @"uniqueID") ?: CLDKVC(user, @"uniqueId");
     NSString *hk = CLDNameKey([h isKindOfClass:NSString.class] ? [@"@" stringByAppendingString:h] : nil);
-    if (uid && hk && ![_names[hk] isEqualToString:uid] && ([self badgesForUID:uid].count || CLDPeerHas(uid))) {
+    BOOL styled = uid && ([self badgesForUID:uid].count || CLDPeerHas(uid));
+    if (!styled) return;
+    NSDictionary *snapshot = nil;
+    os_unfair_lock_lock(&_namesLock);
+    BOOL dirty = NO;
+    if (hk && ![_names[hk] isEqualToString:uid]) {
         [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH '@'"]]];
         _names[hk] = uid;
-        [_db setObject:_names forKey:kNames];
-        CLDAnnounceNames();
+        dirty = YES;
     }
-    if (!uid || !k || [_names[k] isEqualToString:uid]) return;
-    if (![self badgesForUID:uid].count && !CLDPeerHas(uid)) return;   // only styled users are worth remembering
-    // A renamed user: the old nickname would now decorate whoever else carries it (the handle stays).
-    [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT (SELF BEGINSWITH '@')"]]];
-    _names[k] = uid;
-    [_db setObject:_names forKey:kNames];
-    CLDAnnounceNames();
+    if (k && ![_names[k] isEqualToString:uid]) {
+        [_names removeObjectsForKeys:[[_names allKeysForObject:uid] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT (SELF BEGINSWITH '@')"]]];
+        _names[k] = uid;
+        dirty = YES;
+    }
+    if (dirty) snapshot = [_names copy];
+    os_unfair_lock_unlock(&_namesLock);
+    if (snapshot) { [_db setObject:snapshot forKey:kNames]; CLDAnnounceNames(); }
 }
 
 - (NSString *)uidForDisplayName:(NSString *)text {
     NSString *k = CLDNameKey(text);
     if (!k) return nil;
+    os_unfair_lock_lock(&_namesLock);
     NSString *uid = _names[k];
-    if (uid) return uid;
-    if (![k hasPrefix:@"@"] && k.length <= 24 && [k rangeOfString:@" "].location == NSNotFound) {
+    if (!uid && ![k hasPrefix:@"@"] && k.length <= 24 && [k rangeOfString:@" "].location == NSNotFound) {
         uid = _names[[@"@" stringByAppendingString:k]];   // a handle shown without its «@»
-        if (uid) return uid;
     }
+    os_unfair_lock_unlock(&_namesLock);
+    if (uid) return uid;
     // The logged-in account is always known, styled or not yet learned (re-read every 10 s:
     // this runs for every label text set, so it must stay cheap).
     static NSString *myNick, *myUID;
@@ -1079,11 +1113,26 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 
 #pragma mark - auto-publish
 
-- (BOOL)hasPublishToken { return [_db stringForKey:kToken].length > 0; }
+- (NSString *)publishToken {
+    NSString *t = CLDSecretMigrateFromDefaults(@"badges.adminToken", _db, kToken);
+    if (!t.length) t = CLDSecretMigrateFromDefaults(@"badges.adminToken", _db, @"badges.ghToken");
+    return t;
+}
+
+- (BOOL)hasPublishToken { return [self publishToken].length > 0; }
 
 - (void)setPublishToken:(NSString *)token {
     NSString *t = [token stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (t.length) [_db setObject:t forKey:kToken]; else [_db removeObjectForKey:kToken];
+    if (t.length) {
+        if (CLDSecretSet(@"badges.adminToken", t)) {
+            [_db removeObjectForKey:kToken];
+            [_db removeObjectForKey:@"badges.ghToken"];
+        }
+    } else {
+        CLDSecretDelete(@"badges.adminToken");
+        [_db removeObjectForKey:kToken];
+        [_db removeObjectForKey:@"badges.ghToken"];
+    }
     _publishStatus = t.length ? CLDL(@"токен сохранён") : nil;
     if (t.length) [self publishNow];
 }
@@ -1101,11 +1150,11 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 }
 
 - (void)publishNow {
-    NSString *token = [_db stringForKey:kToken];
+    NSString *token = [self publishToken];
     NSString *su = [self serverURL];
     NSURL *api = su.length ? [NSURL URLWithString:su] : nil;
     if (!token.length) return;
-    if (!api) { _publishStatus = CLDL(@"укажи «Сервер значков»"); return; }
+    if (!CLDIsSafeHTTPSURL(api)) { _publishStatus = CLDL(@"укажи «Сервер значков»"); return; }
     _publishStatus = CLDL(@"публикуется…");
     NSUInteger gen = _localGen;
     NSDictionary *sent = self.mergedMap;

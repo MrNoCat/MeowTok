@@ -13,9 +13,12 @@
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <CommonCrypto/CommonKeyDerivation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <AVFoundation/AVFoundation.h>
+#import <stdatomic.h>
+#import <string.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDTheme.h"
@@ -71,100 +74,233 @@ static BOOL CLDSchemeAllowed(NSString *scheme) {
 %end
 %end
 
-#pragma mark - passwords
+#pragma mark - passwords (PBKDF2-HMAC-SHA256 + Keychain-only storage + progressive lockout)
 
-static NSString *CLDHash(NSString *text) {
-    if (!text.length) return nil;
-    NSString *salt = [NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.salt"];
-    if (!salt.length) {
-        salt = NSUUID.UUID.UUIDString;
-        [NSUserDefaults.standardUserDefaults setObject:salt forKey:@"cld.lock.salt"];
-    }
+static const uint32_t kCLDPBKDF2Rounds = 200000;
+static NSMutableDictionary *gLockStore;
+static BOOL gLockLoaded = NO;
+
+static NSArray<NSString *> *CLDLockKeys(void) {
+    return @[@"cld.lock.salt", @"cld.lock.pass", @"cld.lock.kind", @"cld.lock.len", @"cld.lock.word", @"cld.lock.fails", @"cld.lock.until"];
+}
+
+static NSDictionary *CLDLockKeychainQuery(void) {
+    return @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+              (__bridge id)kSecAttrService: @"meowtok.lock",
+              (__bridge id)kSecAttrAccount: @"lock" };
+}
+
+static BOOL CLDConstTimeEqual(NSString *a, NSString *b) {
+    if (!a.length || !b.length) return NO;
+    NSData *da = [a dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *db = [b dataUsingEncoding:NSUTF8StringEncoding];
+    if (!da.length || da.length != db.length) return NO;
+    const uint8_t *pa = da.bytes, *pb = db.bytes;
+    uint8_t diff = 0;
+    for (NSUInteger i = 0; i < da.length; i++) diff |= (pa[i] ^ pb[i]);
+    return diff == 0;
+}
+
+static NSString *CLDLegacySHA256(NSString *salt, NSString *text) {
+    if (!salt.length || !text.length) return nil;
     NSData *d = [[salt stringByAppendingString:text] dataUsingEncoding:NSUTF8StringEncoding];
     uint8_t md[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(d.bytes, (CC_LONG)d.length, md);
-    NSMutableString *h = [NSMutableString string];
+    NSMutableString *h = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
     for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [h appendFormat:@"%02x", md[i]];
     return h;
 }
 
-// 2.1.22 (owner: «в меню после перезахода, даже если у тебя стоит пароль, написано, что его нету»): the lock lived only in
-// the app's defaults. Its five values are now also kept in the Keychain; when the defaults come back without them the
-// copy is put back first, so the menu and the lock read the same thing.
-static NSArray<NSString *> *CLDLockKeys(void) { return @[@"cld.lock.salt", @"cld.lock.pass", @"cld.lock.kind", @"cld.lock.len", @"cld.lock.word"]; }
-static NSDictionary *CLDLockKeychainQuery(void) {
-    return @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-              (__bridge id)kSecAttrService: @"meowtok.lock", (__bridge id)kSecAttrAccount: @"lock" };
+static NSString *CLDHashPBKDF2(NSString *salt, NSString *text) {
+    if (!salt.length || !text.length) return nil;
+    NSData *pw = [text dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *s = [salt dataUsingEncoding:NSUTF8StringEncoding];
+    uint8_t dk[CC_SHA256_DIGEST_LENGTH];
+    int rc = CCKeyDerivationPBKDF(kCCPBKDF2, (const char *)pw.bytes, pw.length,
+                                  (const uint8_t *)s.bytes, s.length,
+                                  kCCPRFHmacAlgSHA256, kCLDPBKDF2Rounds, dk, sizeof dk);
+    if (rc != kCCSuccess) return nil;
+    NSMutableString *h = [NSMutableString stringWithString:@"pbkdf2$"];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [h appendFormat:@"%02x", dk[i]];
+    volatile uint8_t *vp = dk;
+    for (size_t i = 0; i < sizeof dk; i++) vp[i] = 0;
+    return h;
 }
-static void CLDLockMirrorSave(void) {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    NSMutableDictionary *m = [NSMutableDictionary dictionary];
-    for (NSString *k in CLDLockKeys()) { id v = [d objectForKey:k]; if (v) m[k] = v; }
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:m format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+
+static NSString *CLDNewSalt(void) {
+    uint8_t raw[16];
+    if (SecRandomCopyBytes(kSecRandomDefault, sizeof raw, raw) != errSecSuccess) {
+        arc4random_buf(raw, sizeof raw);
+    }
+    NSMutableString *hex = [NSMutableString stringWithCapacity:32];
+    for (int i = 0; i < 16; i++) [hex appendFormat:@"%02x", raw[i]];
+    return hex;
+}
+
+static BOOL CLDLockSaveToKeychain(void) {
     SecItemDelete((__bridge CFDictionaryRef)CLDLockKeychainQuery());
-    if (!m[@"cld.lock.pass"] || !data) return;
+    if (!gLockStore || ![gLockStore[@"cld.lock.pass"] length]) return YES;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:gLockStore format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (!data) return NO;
     NSMutableDictionary *add = [CLDLockKeychainQuery() mutableCopy];
     add[(__bridge id)kSecValueData] = data;
     add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-    SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+    OSStatus st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+    return st == errSecSuccess;
 }
-static void CLDLockMirrorRestore(void) {
+
+static void CLDLockPurgeDefaults(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    static BOOL mirrored;
-    if ([[d stringForKey:@"cld.lock.pass"] length]) { if (!mirrored) { mirrored = YES; CLDLockMirrorSave(); } return; }   // a lock set before 2.1.22
+    BOOL dirty = NO;
+    for (NSString *k in CLDLockKeys()) {
+        if ([d objectForKey:k]) { [d removeObjectForKey:k]; dirty = YES; }
+    }
+    if (dirty) [d synchronize];
+}
+
+static void CLDLockEnsureLoaded(void) {
+    if (gLockLoaded) return;
+    gLockLoaded = YES;
+    gLockStore = [NSMutableDictionary dictionary];
     NSMutableDictionary *q = [CLDLockKeychainQuery() mutableCopy];
     q[(__bridge id)kSecReturnData] = @YES;
     q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
     CFTypeRef out = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess || !out) return;
-    NSData *data = (__bridge_transfer NSData *)out;
-    NSDictionary *m = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
-    if (![m isKindOfClass:NSDictionary.class] || ![m[@"cld.lock.pass"] length]) return;
-    for (NSString *k in CLDLockKeys()) if (m[k]) [d setObject:m[k] forKey:k];
-    CLDLog(@"lock: put back from the Keychain copy");
-}
-BOOL CLDLockIsSet(void) {
-    CLDLockMirrorRestore();
-    return [[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.pass"] length] > 0;
-}
-void CLDLockSet(NSString *password, NSString *codeWord) {
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) == errSecSuccess && out) {
+        NSData *data = (__bridge_transfer NSData *)out;
+        NSDictionary *m = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+        if ([m isKindOfClass:NSDictionary.class] && [m[@"cld.lock.pass"] length]) {
+            [gLockStore addEntriesFromDictionary:m];
+            CLDLockPurgeDefaults();
+            return;
+        }
+    }
+    // One-time transparent migration from legacy plaintext NSUserDefaults into Keychain.
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    if (!password.length) {
-        [d removeObjectForKey:@"cld.lock.pass"];
-        [d removeObjectForKey:@"cld.lock.word"];
-        [CLDSettings.shared setBool:NO forKey:@"privacy.lock"];
-        CLDLockMirrorSave();
+    if ([[d stringForKey:@"cld.lock.pass"] length]) {
+        for (NSString *k in CLDLockKeys()) {
+            id v = [d objectForKey:k];
+            if (v) gLockStore[k] = v;
+        }
+        if (CLDLockSaveToKeychain()) CLDLockPurgeDefaults();
+    }
+}
+
+static BOOL CLDVerifyStoredHash(NSString *stored, NSString *input, BOOL *wasLegacy) {
+    if (wasLegacy) *wasLegacy = NO;
+    NSString *salt = gLockStore[@"cld.lock.salt"];
+    if (!stored.length || !salt.length || !input.length) return NO;
+    if ([stored hasPrefix:@"pbkdf2$"]) {
+        return CLDConstTimeEqual(CLDHashPBKDF2(salt, input), stored);
+    }
+    BOOL ok = CLDConstTimeEqual(CLDLegacySHA256(salt, input), stored);
+    if (ok && wasLegacy) *wasLegacy = YES;
+    return ok;
+}
+
+static NSTimeInterval CLDLockRemainingCooldown(void) {
+    CLDLockEnsureLoaded();
+    double until = [gLockStore[@"cld.lock.until"] doubleValue];
+    double now = CFAbsoluteTimeGetCurrent();
+    return until > now ? (until - now) : 0;
+}
+
+static void CLDLockRecordAttempt(BOOL success) {
+    CLDLockEnsureLoaded();
+    if (success) {
+        if (gLockStore[@"cld.lock.fails"] || gLockStore[@"cld.lock.until"]) {
+            [gLockStore removeObjectForKey:@"cld.lock.fails"];
+            [gLockStore removeObjectForKey:@"cld.lock.until"];
+            CLDLockSaveToKeychain();
+        }
         return;
     }
-    [d setObject:CLDHash(password) forKey:@"cld.lock.pass"];
+    NSInteger fails = [gLockStore[@"cld.lock.fails"] integerValue] + 1;
+    gLockStore[@"cld.lock.fails"] = @(fails);
+    if (fails >= 5) {
+        NSTimeInterval wait = fails >= 10 ? 300.0 : (fails >= 8 ? 60.0 : 15.0);
+        gLockStore[@"cld.lock.until"] = @(CFAbsoluteTimeGetCurrent() + wait);
+    }
+    CLDLockSaveToKeychain();
+}
+
+BOOL CLDLockIsSet(void) {
+    CLDLockEnsureLoaded();
+    return [gLockStore[@"cld.lock.pass"] length] > 0;
+}
+
+void CLDLockSet(NSString *password, NSString *codeWord) {
+    CLDLockEnsureLoaded();
+    if (!password.length) {
+        [gLockStore removeAllObjects];
+        CLDLockPurgeDefaults();
+        [CLDSettings.shared setBool:NO forKey:@"privacy.lock"];
+        CLDLockSaveToKeychain();
+        return;
+    }
+    NSString *salt = CLDNewSalt();
+    NSString *hash = CLDHashPBKDF2(salt, password);
+    if (!hash.length) return;
+    gLockStore[@"cld.lock.salt"] = salt;
+    gLockStore[@"cld.lock.pass"] = hash;
     // 2.1.6: a digits-only code of 4–8 is asked on the keypad, anything else in a field.
     BOOL digits = password.length >= 4 && password.length <= 8 &&
                   [password rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
-    [d setObject:digits ? @"digits" : @"text" forKey:@"cld.lock.kind"];
-    [d setInteger:(NSInteger)password.length forKey:@"cld.lock.len"];
+    gLockStore[@"cld.lock.kind"] = digits ? @"digits" : @"text";
+    gLockStore[@"cld.lock.len"] = @((NSInteger)password.length);
     NSString *w = [codeWord.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (w.length) [d setObject:CLDHash(w) forKey:@"cld.lock.word"];
+    if (w.length) {
+        NSString *wh = CLDHashPBKDF2(salt, w);
+        if (wh.length) gLockStore[@"cld.lock.word"] = wh;
+    } else {
+        // Clear any stale recovery word when changing the password without providing a new one.
+        [gLockStore removeObjectForKey:@"cld.lock.word"];
+    }
+    [gLockStore removeObjectForKey:@"cld.lock.fails"];
+    [gLockStore removeObjectForKey:@"cld.lock.until"];
     [CLDSettings.shared setBool:YES forKey:@"privacy.lock"];
-    [d synchronize];
-    CLDLockMirrorSave();
+    if (CLDLockSaveToKeychain()) CLDLockPurgeDefaults();
 }
-static BOOL CLDCheckPass(NSString *p) { CLDLockMirrorRestore(); return p.length && [CLDHash(p) isEqualToString:[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.pass"]]; }
+
+static BOOL CLDCheckPass(NSString *p) {
+    CLDLockEnsureLoaded();
+    if (!p.length || CLDLockRemainingCooldown() > 0) return NO;
+    BOOL legacy = NO;
+    BOOL ok = CLDVerifyStoredHash(gLockStore[@"cld.lock.pass"], p, &legacy);
+    if (ok && legacy) {
+        // Transparently upgrade legacy SHA-256 hash to PBKDF2-HMAC-SHA256.
+        NSString *salt = gLockStore[@"cld.lock.salt"];
+        NSString *upgraded = CLDHashPBKDF2(salt, p);
+        if (upgraded.length) {
+            gLockStore[@"cld.lock.pass"] = upgraded;
+            CLDLockSaveToKeychain();
+        }
+    }
+    CLDLockRecordAttempt(ok);
+    return ok;
+}
+
 static BOOL CLDCheckWord(NSString *w) {
+    CLDLockEnsureLoaded();
+    if (CLDLockRemainingCooldown() > 0) return NO;
     w = [w.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.word"];
-    return w.length && stored.length && [CLDHash(w) isEqualToString:stored];
+    NSString *stored = gLockStore[@"cld.lock.word"];
+    BOOL legacy = NO;
+    BOOL ok = w.length && stored.length && CLDVerifyStoredHash(stored, w, &legacy);
+    CLDLockRecordAttempt(ok);
+    return ok;
 }
 
 #pragma mark - nothing plays while locked
 
 // While the lock is up (or about to be, at launch / after 30 s away), TikTok's videos do not start and what played is
 // paused; they go on once the password is right.
-static BOOL gMediaHeld = NO;
+static _Atomic BOOL gMediaHeld = NO;
 static NSHashTable *gHeldEngines;
 static void CLDLockHoldMedia(void) {
     @synchronized(CLDSettings.class) {
-        if (gMediaHeld) return;
-        gMediaHeld = YES;
+        if (atomic_load_explicit(&gMediaHeld, memory_order_acquire)) return;
+        atomic_store_explicit(&gMediaHeld, YES, memory_order_release);
     }
     extern id CLDPlayingEngine(void);
     id e = CLDPlayingEngine();
@@ -179,8 +315,8 @@ static void CLDLockHoldMedia(void) {
 static void CLDLockReleaseMedia(void) {
     NSArray *engines = nil;
     @synchronized(CLDSettings.class) {
-        if (!gMediaHeld) return;
-        gMediaHeld = NO;
+        if (!atomic_load_explicit(&gMediaHeld, memory_order_acquire)) return;
+        atomic_store_explicit(&gMediaHeld, NO, memory_order_release);
         engines = gHeldEngines.allObjects;
         [gHeldEngines removeAllObjects];
     }
@@ -192,7 +328,7 @@ static void CLDLockReleaseMedia(void) {
 - (void)play {
     BOOL held = NO;
     @synchronized(CLDSettings.class) {
-        held = gMediaHeld;
+        held = atomic_load_explicit(&gMediaHeld, memory_order_acquire);
         if (held) {
             if (!gHeldEngines) gHeldEngines = [NSHashTable weakObjectsHashTable];
             [gHeldEngines addObject:self];
@@ -206,7 +342,7 @@ static void CLDLockReleaseMedia(void) {
 %group LockAV
 %hook AVPlayer
 - (void)play {
-    if (gMediaHeld) return;
+    if (atomic_load_explicit(&gMediaHeld, memory_order_acquire)) return;
     %orig;
 }
 %end
@@ -220,8 +356,8 @@ static void CLDLockReleaseMedia(void) {
 // screen is opaque — nothing of TikTok shows under it — and while it is up no video of TikTok plays (CLDLockHoldsMedia).
 // Creating a code uses the same screen: «Придумайте код», then «Повторите код».
 typedef NS_ENUM(NSInteger, CLDLockMode) { CLDLockUnlock = 0, CLDLockCreate, CLDLockRepeat, CLDLockWord };
-static BOOL CLDStoredIsDigits(void) { return [[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.kind"] isEqualToString:@"digits"]; }
-static NSUInteger CLDStoredLen(void) { NSInteger n = [NSUserDefaults.standardUserDefaults integerForKey:@"cld.lock.len"]; return n >= 4 && n <= 8 ? (NSUInteger)n : 6; }
+static BOOL CLDStoredIsDigits(void) { CLDLockEnsureLoaded(); return [gLockStore[@"cld.lock.kind"] isEqualToString:@"digits"]; }
+static NSUInteger CLDStoredLen(void) { CLDLockEnsureLoaded(); NSInteger n = [gLockStore[@"cld.lock.len"] integerValue]; return n >= 4 && n <= 8 ? (NSUInteger)n : 6; }
 
 @interface CLDLockWindow : UIWindow <UITextFieldDelegate>
 @property (nonatomic, strong) UITextField *field;
@@ -661,8 +797,12 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
             [ws.navigationController popViewControllerAnimated:YES];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [cover removeFromSuperview]; });
         });
-        if (!shown) [cover removeFromSuperview];
-        static int n; if (n++ < 3) CLDLog(@"lock: chat with @%@ asked for the password", h);
+        if (!shown) {
+            // Never unmask a locked chat if another lock window is currently up — back out safely.
+            [ws.navigationController popViewControllerAnimated:NO];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [cover removeFromSuperview]; });
+        }
+        static int n; if (n++ < 3) CLDLog(@"lock: locked chat requested authentication");
     } @catch (__unused NSException *e) {}
 }
 %end
@@ -690,6 +830,31 @@ static void CLDLeaveLockedChats(void) {
     }
 }
 
+static UIWindow *gSwitcherCover;
+static void CLDSetSwitcherCover(BOOL show) {
+    if (!show) {
+        if (gSwitcherCover) { gSwitcherCover.hidden = YES; gSwitcherCover = nil; }
+        return;
+    }
+    if (gSwitcherCover || gLock) return;
+    BOOL needCover = CLDAppLockOn() || (CLDLockIsSet() && CLDLockedHandles().count > 0);
+    if (!needCover) return;
+    UIWindowScene *scene = nil;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes)
+        if ([sc isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)sc; break; }
+    if (!scene) return;
+    UIWindow *w = [[UIWindow alloc] initWithWindowScene:scene];
+    w.windowLevel = UIWindowLevelAlert + 900;
+    UIViewController *vc = [UIViewController new];
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
+    blur.frame = vc.view.bounds;
+    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [vc.view addSubview:blur];
+    w.rootViewController = vc;
+    w.hidden = NO;
+    gSwitcherCover = w;
+}
+
 BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
@@ -700,10 +865,12 @@ BOOL CLDModDisabled(void);
     if (objc_getClass("TTVideoEngine")) %init(LockEngine);
     %init(LockAV);
     // 2.1.6: locked from the very first moment — nothing plays until the password is right.
-    if (CLDAppLockOn()) gMediaHeld = YES;
+    if (CLDAppLockOn()) atomic_store_explicit(&gMediaHeld, YES, memory_order_release);
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *n) { CLDSetSwitcherCover(YES); }];
     [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(__unused NSNotification *n) { gLeftAt = CFAbsoluteTimeGetCurrent(); }];
+                usingBlock:^(__unused NSNotification *n) { gLeftAt = CFAbsoluteTimeGetCurrent(); CLDSetSwitcherCover(YES); }];
     [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *n) {
         BOOL away = gLeftAt > 0 && CFAbsoluteTimeGetCurrent() - gLeftAt > kLockGrace;
@@ -716,6 +883,7 @@ BOOL CLDModDisabled(void);
         gLeftAt = 0;   // a shade pulled over TikTok afterwards is not «away»
         if (due && CLDAppLockOn()) { CLDShowLock(NO, nil, nil); if (gLock) first = NO; }
         else first = NO;
+        CLDSetSwitcherCover(NO);
         if (!gLock) CLDLeaveLockedChats();
     };
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:showIfDue];
@@ -749,7 +917,7 @@ void CLDToggleChatLock(NSString *handle) {
         [CLDSettings.shared setObject:now forKey:@"privacy.lockedChats"];
         if (lock) { if (!gChatsOpened) gChatsOpened = [NSMutableSet set]; [gChatsOpened addObject:h]; }   // the open chat stays open
         else [gChatsOpened removeObject:h];
-        CLDLog(@"lock: chat with @%@ %@", h, lock ? @"under the password" : @"without the password");
+        CLDLog(@"lock: chat lock %@", lock ? @"enabled" : @"disabled");
     };
     if (locked) { CLDShowLock(YES, ^{ save(NO); }, nil); return; }
     if (CLDLockIsSet()) { save(YES); return; }
