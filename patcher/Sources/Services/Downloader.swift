@@ -40,7 +40,7 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
         guard url.scheme?.lowercased() == "https" else {
             throw DownloadError.http(0)
         }
-        try await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
                 if Task.isCancelled {
                     c.resume(throwing: CancellationError())
