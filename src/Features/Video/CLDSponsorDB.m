@@ -4,6 +4,7 @@
 #import "CLDLogger.h"
 #import <sqlite3.h>
 #import <os/lock.h>
+#import <string.h>
 #import <time.h>
 
 @implementation CLDSponsorSegment

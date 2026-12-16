@@ -10,6 +10,7 @@
 //     + Local SQLite DB (CLDSponsorDB) + 8 RU/UK/EN context-aware categories + smart merger (<= 55 s, gap <= 2 s).
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <math.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "CLDSettings.h"

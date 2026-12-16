@@ -3,6 +3,7 @@
 #import "CLDLogger.h"
 #import <Security/Security.h>
 #import <arpa/inet.h>
+#import <math.h>
 #import <os/lock.h>
 #import <stdatomic.h>
 #import "CLDBrandLock.h"

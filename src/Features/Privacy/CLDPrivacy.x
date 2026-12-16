@@ -12,8 +12,7 @@
 //  • «Чаты под паролем» (privacy.lockedChats, @handles): opening such a chat asks the same password first.
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
-#import <CommonCrypto/CommonDigest.h>
-#import <CommonCrypto/CommonKeyDerivation.h>
+#import <CommonCrypto/CommonCrypto.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <AVFoundation/AVFoundation.h>
