@@ -14,3 +14,4 @@ BOOL CLDKonataHasCustomSound(void);
 BOOL CLDKonataHasCustomImage(void);
 void CLDKonataPlaySound(void);   // once, at the set volume (menu preview)
 void CLDKonataShowSettings(UIViewController *host);   // «Ещё о конатах»: count + walking height
+UIImage *CLDKonataBuiltinImage(void);                 // built-in Konata sprite for UI cards

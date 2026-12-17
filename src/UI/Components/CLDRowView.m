@@ -516,19 +516,19 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     CGFloat baseW = self.bounds.size.width > 60 ? self.bounds.size.width : MIN(680.0, UIScreen.mainScreen.bounds.size.width - 32.0);
     CGFloat titleH = _title.font ? ceil(_title.font.lineHeight) : 20.0;
     if (!CLDM3()) {
-        CGFloat rowBase = MAX(t.rowHeight, titleH + (_subtitle.superview ? 34.0 : 28.0));
-        return rowBase + (_below ? bh + 14 : 0);
+        CGFloat rowBase = MAX(62.0, MAX(t.rowHeight, titleH + (_subtitle.superview ? 36.0 : 30.0)));
+        return rowBase + (_below ? bh + 16 : 0);
     }
-    if (_below) return MAX(56.0, titleH + 30.0) + bh + 14;
+    if (_below) return MAX(60.0, titleH + 32.0) + bh + 16;
     if (_subtitle.superview && ![self folded]) {
-        CGFloat w = baseW - 56 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 90 : 0);
-        UIFont *subFont = _subtitle.font ?: [t bodyFontOfSize:13 weight:UIFontWeightRegular];
+        CGFloat w = baseW - 60 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 96 : 0);
+        UIFont *subFont = _subtitle.font ?: [t bodyFontOfSize:13.0 weight:UIFontWeightRegular];
         CGFloat h = [_subtitle.text boundingRectWithSize:CGSizeMake(MAX(60, w), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
                                               attributes:@{NSFontAttributeName: subFont} context:nil].size.height;
-        CGFloat needed = titleH + MIN(h, subFont.lineHeight * 2.2) + 26.0;
-        return MAX(68.0, MIN(96.0, ceil(needed)));
+        CGFloat needed = titleH + MIN(h, subFont.lineHeight * 2.2) + 28.0;
+        return MAX(72.0, MIN(100.0, ceil(needed)));
     }
-    return MAX(58.0, titleH + 34.0);
+    return MAX(62.0, titleH + 36.0);
 }
 - (CLDRowTrailing)trailingKind { return _trailing; }
 - (BOOL)isOn { return _toggle.isOn; }
@@ -629,33 +629,33 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
                                : [UIColor colorWithWhite:1 alpha:t.design == CLDDesignGlass ? 0.10 : 0.06];
     _highlight.layer.cornerRadius = t.design == CLDDesignMaterial ? 0 : 12;
     _highlight.layer.cornerCurve = kCACornerCurveContinuous;
-    _title.font = [t bodyFontOfSize:15 weight:UIFontWeightSemibold];
+    _title.font = [t displayFontOfSize:16.5 weight:UIFontWeightBold];
     _title.textColor = t.textPrimary;
-    _subtitle.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
+    _subtitle.font = [t bodyFontOfSize:13.0 weight:UIFontWeightRegular];
     _subtitle.textColor = t.textMuted;
-    _valueLabel.font = [t bodyFontOfSize:12.5 weight:UIFontWeightSemibold];
+    _valueLabel.font = [t displayFontOfSize:13.5 weight:UIFontWeightBold];
     _valueLabel.textColor = t.accentBright;
     _valueLabel.textAlignment = NSTextAlignmentCenter;
-    _valueLabel.backgroundColor = [t.accentBright colorWithAlphaComponent:0.13];
+    _valueLabel.backgroundColor = [t.accentBright colorWithAlphaComponent:0.16];
     _valueLabel.layer.name = @"cld.rowValue";
-    _valueLabel.layer.cornerRadius = 10;
+    _valueLabel.layer.cornerRadius = 14;
     _valueLabel.layer.cornerCurve = kCACornerCurveContinuous;
     _valueLabel.layer.masksToBounds = YES;
     _chevron.tintColor = t.textMuted;
     _separator.backgroundColor = t.design == CLDDesignMaterial ? [t.textPrimary colorWithAlphaComponent:0.08] : t.hairline;
-    _title.font = t.design == CLDDesignNothing ? [t bodyFontOfSize:15 weight:UIFontWeightMedium] : _title.font;
-    if (m3) {   // Expressive MeowTok row typography: crisp semibold title + clean readable subtitle
-        _title.font = [t displayFontOfSize:15.5 weight:UIFontWeightSemibold];
-        _subtitle.font = [t bodyFontOfSize:12.5 weight:UIFontWeightRegular];
+    _title.font = t.design == CLDDesignNothing ? [t bodyFontOfSize:16.0 weight:UIFontWeightSemibold] : _title.font;
+    if (m3) {   // Expressive MeowTok row typography: bold readable title + crisp subtitle (matches competitor scale)
+        _title.font = [t displayFontOfSize:16.5 weight:UIFontWeightBold];
+        _subtitle.font = [t bodyFontOfSize:13.0 weight:UIFontWeightRegular];
         _subtitle.numberOfLines = 2;
-        _valueLabel.backgroundColor = [t.accentBright colorWithAlphaComponent:0.18];
-        _valueLabel.textColor = t.accentBright;
-        _valueLabel.font = [t displayFontOfSize:12.5 weight:UIFontWeightBold];
+        _valueLabel.backgroundColor = [t.accentBright colorWithAlphaComponent:0.20];
+        _valueLabel.textColor = t.accentPillBg ?: t.accentBright;
+        _valueLabel.font = [t displayFontOfSize:13.5 weight:UIFontWeightBold];
         [_info setImage:[UIImage systemImageNamed:@"info.circle.fill" withConfiguration:
                          [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightRegular]] forState:UIControlStateNormal];
         _info.tintColor = [t.textMuted colorWithAlphaComponent:0.75];
     } else {
-        _subtitle.numberOfLines = 1;
+        _subtitle.numberOfLines = 2;
         [_info setImage:[UIImage systemImageNamed:@"info.circle" withConfiguration:
                          [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
         _info.tintColor = t.design == CLDDesignNothing ? t.textPrimary : t.accentBright;
@@ -713,10 +713,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         BOOL hasVal = _valueLabel.text.length > 0;
         _valueLabel.hidden = !hasVal;
         if (hasVal) {
-            CGFloat rawW = ceil([_valueLabel sizeThatFits:CGSizeMake(W / 2, 22)].width) + 16;
-            CGFloat vw = MIN(rawW, MAX(44, (rightX - (pad + chip + 14)) * 0.48));
-            _valueLabel.frame = CGRectMake(rightX - vw, (H - 24) / 2, vw, 24);
-            _valueLabel.layer.cornerRadius = 12;
+            CGFloat rawW = ceil([_valueLabel sizeThatFits:CGSizeMake(W / 2, 26)].width) + 20;
+            CGFloat vw = MIN(rawW, MAX(48, (rightX - (pad + chip + 14)) * 0.48));
+            _valueLabel.frame = CGRectMake(rightX - vw, (H - 28) / 2, vw, 28);
+            _valueLabel.layer.cornerRadius = 14;
             rightX -= vw + 8;
         }
     }
@@ -725,11 +725,11 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     CGFloat textW = MAX(20, rightX - textX - 6);
     BOOL fold = [self folded];
     if (_subtitle.superview && !fold) {
-        _title.frame = CGRectMake(textX, H / 2 - 19, textW, 19);
+        _title.frame = CGRectMake(textX, H / 2 - 20, textW, 21);
         // 0.71 (owner's photo: the text of a switched-off row ran onto its icon): a frame set while
         // the folded scale was still on came out wider — identity first, then the frame.
         _subtitle.transform = CGAffineTransformIdentity;
-        _subtitle.frame = CGRectMake(textX, H / 2 + 1, textW, 16);
+        _subtitle.frame = CGRectMake(textX, H / 2 + 2, textW, 18);
         _subtitle.alpha = 1;
         _info.alpha = 0;
         _info.transform = CGAffineTransformMakeScale(0.4, 0.4);
@@ -770,10 +770,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _highlight.frame = self.bounds;
     _highlight.hidden = !_tile.hidden ? YES : NO;
     _separator.hidden = !_showSeparator;
-    CGFloat sepX = !_chip.hidden ? (pad + 38 + 14) : pad;
+    CGFloat sepX = !_chip.hidden ? (pad + 42 + 14) : pad;
     _separator.frame = CGRectMake(sepX, 0, MAX(0, W - sepX - pad), 1.0 / UIScreen.mainScreen.scale);
-    if (!_chip.hidden) _chip.frame = CGRectMake(pad, (top - 38) / 2, 38, 38);
-    CGFloat textX = !_chip.hidden ? (pad + 38 + 14) : pad, rightX = W - pad;
+    if (!_chip.hidden) _chip.frame = CGRectMake(pad, (top - 42) / 2, 42, 42);
+    CGFloat textX = !_chip.hidden ? (pad + 42 + 14) : pad, rightX = W - pad;
     if (_toggle) { _toggle.frame = CGRectMake(rightX - 54, (top - 34) / 2, 54, 34); rightX -= 54 + 6; }
     if (_info) {
         _info.alpha = 0;
@@ -790,10 +790,10 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         BOOL hasVal = _valueLabel.text.length > 0;
         _valueLabel.hidden = !hasVal;
         if (hasVal) {
-            CGFloat rawW = ceil([_valueLabel sizeThatFits:CGSizeMake(W / 2, 22)].width) + 16;
-            CGFloat vw = MIN(rawW, MAX(44, (rightX - textX) * 0.48));
-            _valueLabel.frame = CGRectMake(rightX - vw, (top - 24) / 2, vw, 24);
-            _valueLabel.layer.cornerRadius = 12;
+            CGFloat rawW = ceil([_valueLabel sizeThatFits:CGSizeMake(W / 2, 26)].width) + 20;
+            CGFloat vw = MIN(rawW, MAX(48, (rightX - textX) * 0.48));
+            _valueLabel.frame = CGRectMake(rightX - vw, (top - 28) / 2, vw, 28);
+            _valueLabel.layer.cornerRadius = 14;
             rightX -= vw + 10;
         }
     }
@@ -803,17 +803,17 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _subtitle.hidden = !sub;
     if (sub) {
         _title.numberOfLines = 1;
-        CGFloat sh = MIN(ceil([_subtitle sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 38);
-        CGFloat block = 20 + 2 + sh, y = (top - block) / 2;
-        _title.frame = CGRectMake(textX, y, textW, 20);
-        _subtitle.frame = CGRectMake(textX, y + 22, textW, sh);
+        CGFloat sh = MIN(ceil([_subtitle sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 40);
+        CGFloat block = 21 + 2 + sh, y = (top - block) / 2;
+        _title.frame = CGRectMake(textX, y, textW, 21);
+        _subtitle.frame = CGRectMake(textX, y + 23, textW, sh);
         _subtitle.alpha = 1;
     } else {
         _title.numberOfLines = 2;
-        CGFloat th = MIN(ceil([_title sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 42);
+        CGFloat th = MIN(ceil([_title sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 44);
         _title.frame = CGRectMake(textX, (top - th) / 2, textW, th);
     }
-    if (_below) { CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 40; _below.frame = CGRectMake(pad, 56, W - pad * 2, bh); }
+    if (_below) { CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 44; _below.frame = CGRectMake(pad, 60, W - pad * 2, bh); }
 }
 @end
 
@@ -901,8 +901,8 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         BOOL mono = [lbl.uppercaseString isEqualToString:@"NOTHING"] || [lbl.uppercaseString isEqualToString:@"NOTHING UI"];
         _parts[i].text = on ? [@"✓ " stringByAppendingString:lbl] : lbl;
         _parts[i].font = mono
-            ? [UIFont monospacedSystemFontOfSize:12.5 weight:(on ? UIFontWeightBold : UIFontWeightMedium)]
-            : [t displayFontOfSize:13.5 weight:(on ? UIFontWeightBold : UIFontWeightMedium)];
+            ? [UIFont monospacedSystemFontOfSize:13.5 weight:(on ? UIFontWeightBold : UIFontWeightMedium)]
+            : [t displayFontOfSize:14.5 weight:(on ? UIFontWeightBold : UIFontWeightSemibold)];
         _parts[i].textColor = on ? activeFg : t.textPrimary;
     }
     if (_chosen >= 0 && _chosen < (NSInteger)_labels.count) {
