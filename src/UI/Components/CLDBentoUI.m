@@ -4,10 +4,7 @@
 #import "CLDSettings.h"
 #import "CLDTheme.h"
 #import "CLDNewYearTheme.h"
-#import "CLDShapes.h"
 #import "CLDLoc.h"
-
-extern UIImage *CLDKonataBuiltinImage(void);
 
 #pragma mark - Color & Animation Helpers
 
@@ -41,321 +38,224 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         [UIView animateWithDuration:0.11 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{ v.transform = CGAffineTransformMakeScale(scale, scale); } completion:nil];
     } else {
-        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.64 initialSpringVelocity:0.55
+        [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.65 initialSpringVelocity:0.55
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{ v.transform = CGAffineTransformIdentity; } completion:nil];
     }
 }
 
-// GPU-composited live sinusoidal wave + bobbing Konata sprites (0% CPU overhead).
-@interface CLDBentoKonataWaveView : UIView
-@property (nonatomic, assign) BOOL brightBackdrop;
-@property (nonatomic, assign) BOOL wideLayout;
+static UIView *CLDSignatureIconBadge(NSString *symbol, CGFloat size, CGFloat iconPt, UIColor *tint, UIColor *bg, UIColor *border, UIImageView **outIV) {
+    UIView *box = [UIView new];
+    box.translatesAutoresizingMaskIntoConstraints = NO;
+    box.userInteractionEnabled = NO;
+    box.backgroundColor = bg;
+    box.layer.cornerRadius = round(size * 0.32);
+    box.layer.cornerCurve = kCACornerCurveContinuous;
+    box.layer.borderWidth = 1.0;
+    box.layer.borderColor = border.CGColor;
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:iconPt weight:UIImageSymbolWeightSemibold];
+    UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(symbol ?: @"sparkles") withConfiguration:cfg]];
+    iv.tintColor = tint;
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.userInteractionEnabled = NO;
+    iv.translatesAutoresizingMaskIntoConstraints = NO;
+    [box addSubview:iv];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [box.widthAnchor constraintEqualToConstant:size],
+        [box.heightAnchor constraintEqualToConstant:size],
+        [iv.centerXAnchor constraintEqualToAnchor:box.centerXAnchor],
+        [iv.centerYAnchor constraintEqualToAnchor:box.centerYAnchor],
+    ]];
+    if (outIV) *outIV = iv;
+    return box;
+}
+
+#pragma mark - CLDSignatureMiniSwitch (Compact Pill Switch for 3-Column Home Cards)
+
+@interface CLDSignatureMiniSwitch : UIControl
+@property (nonatomic, assign, getter=isOn) BOOL on;
+- (void)setOn:(BOOL)on animated:(BOOL)animated;
 @end
 
-@implementation CLDBentoKonataWaveView {
-    CAShapeLayer *_wave;
-    NSArray<UIImageView *> *_sprites;
-    CGRect _lastBounds;
-    id _bgObs, _fgObs, _motionObs;
-}
-- (instancetype)initWithWide:(BOOL)wide brightBackdrop:(BOOL)bright {
-    if ((self = [super initWithFrame:CGRectZero])) {
-        _wideLayout = wide;
-        _brightBackdrop = bright;
-        self.userInteractionEnabled = NO;
-        self.clipsToBounds = YES;
-
-        _wave = [CAShapeLayer layer];
-        _wave.name = @"cld.bentoWave";
-        _wave.fillColor = UIColor.clearColor.CGColor;
-        _wave.lineWidth = 2.2;
-        _wave.lineCap = kCALineCapRound;
-        [self.layer addSublayer:_wave];
-
-        UIImage *img = CLDKonataBuiltinImage();
-        NSMutableArray *arr = [NSMutableArray array];
-        NSInteger count = wide ? 2 : 3;
-        for (NSInteger i = 0; i < count; i++) {
-            UIImageView *iv = [[UIImageView alloc] initWithImage:img];
-            iv.contentMode = UIViewContentModeScaleAspectFit;
-            iv.userInteractionEnabled = NO;
-            [self addSubview:iv];
-            [arr addObject:iv];
-        }
-        _sprites = arr;
-
-        __weak typeof(self) ws = self;
-        _bgObs = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-            [ws stopAnimations];
-        }];
-        _fgObs = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-            typeof(self) ss = ws;
-            if (ss && ss.window) [ss startAnimations];
-        }];
-        _motionObs = [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-            typeof(self) ss = ws;
-            if (!ss) return;
-            if (UIAccessibilityIsReduceMotionEnabled()) [ss stopAnimations];
-            else if (ss.window) [ss startAnimations];
-        }];
-    }
-    return self;
+@implementation CLDSignatureMiniSwitch {
+    UIView *_thumb;
+    UIImageView *_glyph;
+    UILabel *_stateLabel;
+    NSLayoutConstraint *_thumbLeading;
+    NSLayoutConstraint *_thumbTrailing;
+    NSLayoutConstraint *_lblLeadingEdge;
+    NSLayoutConstraint *_lblTrailingEdge;
+    NSLayoutConstraint *_lblLeadingFromThumb;
+    NSLayoutConstraint *_lblTrailingToThumb;
 }
 
-- (void)dealloc {
-    if (_bgObs) [NSNotificationCenter.defaultCenter removeObserver:_bgObs];
-    if (_fgObs) [NSNotificationCenter.defaultCenter removeObserver:_fgObs];
-    if (_motionObs) [NSNotificationCenter.defaultCenter removeObserver:_motionObs];
-}
-
-- (void)setBrightBackdrop:(BOOL)brightBackdrop {
-    _brightBackdrop = brightBackdrop;
-    CLDTheme *t = CLDTheme.shared;
-    _wave.strokeColor = brightBackdrop
-        ? [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.42].CGColor
-        : (t.design == CLDDesignNothing ? [t.textPrimary colorWithAlphaComponent:0.35].CGColor : [t.accentBright colorWithAlphaComponent:0.65].CGColor);
-}
-
-- (void)stopAnimations {
-    [_wave removeAllAnimations];
-    for (UIImageView *iv in _sprites) [iv.layer removeAllAnimations];
-}
-
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    if (self.window) [self startAnimations];
-    else [self stopAnimations];
-}
-
-- (void)startAnimations {
-    if (CLDSettings.shared.perfMode || UIAccessibilityIsReduceMotionEnabled() ||
-        UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
-        [self stopAnimations];
-        return;
-    }
-    if (_lastBounds.size.width >= 10 && ![_wave animationForKey:@"cld.waveSlide"]) {
-        CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
-        slide.fromValue = @0;
-        slide.toValue = @(-24.0);
-        slide.duration = 1.6;
-        slide.repeatCount = HUGE_VALF;
-        [_wave addAnimation:slide forKey:@"cld.waveSlide"];
-    }
-    [_sprites enumerateObjectsUsingBlock:^(UIImageView *iv, NSUInteger i, __unused BOOL *stop) {
-        if ([iv.layer animationForKey:@"cld.bob"]) return;
-        CABasicAnimation *bob = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-        bob.fromValue = @(i % 2 == 0 ? -3.5 : 2.5);
-        bob.toValue   = @(i % 2 == 0 ? 3.5 : -3.5);
-        bob.duration = 1.35 + i * 0.28;
-        bob.autoreverses = YES;
-        bob.repeatCount = HUGE_VALF;
-        bob.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [iv.layer addAnimation:bob forKey:@"cld.bob"];
-
-        CABasicAnimation *tilt = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        tilt.fromValue = @(i == 1 ? -0.18 : -0.07);
-        tilt.toValue   = @(i == 1 ? 0.14 : 0.08);
-        tilt.duration = 1.9 + i * 0.35;
-        tilt.autoreverses = YES;
-        tilt.repeatCount = HUGE_VALF;
-        tilt.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [iv.layer addAnimation:tilt forKey:@"cld.tilt"];
-    }];
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    if (CGRectEqualToRect(_lastBounds, self.bounds) || self.bounds.size.width < 10) return;
-    _lastBounds = self.bounds;
-    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-    CLDTheme *t = CLDTheme.shared;
-
-    // Build sinusoidal wave path (2x width so horizontal shift loops seamlessly)
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    CGFloat waveY = _wideLayout ? H * 0.78 : H * 0.60;
-    CGFloat amp = 3.2;
-    CGFloat period = 24.0;
-    for (CGFloat x = -period; x <= W + period * 2; x += 3.0) {
-        CGFloat y = waveY + sin(x / period * M_PI * 2.0) * amp;
-        if (x == -period) [p moveToPoint:CGPointMake(x, y)];
-        else [p addLineToPoint:CGPointMake(x, y)];
-    }
-    _wave.frame = self.bounds;
-    _wave.path = p.CGPath;
-    _wave.strokeColor = _brightBackdrop
-        ? [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.42].CGColor
-        : (t.design == CLDDesignNothing ? [t.textPrimary colorWithAlphaComponent:0.35].CGColor : [t.accentBright colorWithAlphaComponent:0.65].CGColor);
-
-    if (_wideLayout) {
-        // Right side of full-width «Приколы» banner
-        if (_sprites.count >= 2) {
-            _sprites[0].frame = CGRectMake(W - 76, waveY - 36, 42, 42);
-            _sprites[1].frame = CGRectMake(W - 114, 14, 28, 28);
-            _sprites[1].alpha = 0.78;
-        }
-    } else {
-        // Inside 2x2 Konata quick-toggle tile
-        if (_sprites.count >= 3) {
-            _sprites[0].frame = CGRectMake(12, 12, 22, 22);
-            _sprites[0].alpha = 0.85;
-            _sprites[1].frame = CGRectMake(34, waveY - 30, 34, 34);
-            _sprites[2].frame = CGRectMake(MAX(68, W * 0.50), 16, 30, 30);
-            _sprites[2].alpha = 0.92;
-        }
-    }
-    if (self.window) [self startAnimations];
-}
-@end
-
-#pragma mark - CLDBentoQuickLinksBar
-
-@interface CLDBentoPillButton : UIControl
-@property (nonatomic, copy) void (^onTap)(void);
-@end
-
-@implementation CLDBentoPillButton {
-    CGRect _lastShadowBounds;
-}
-- (void)setHighlighted:(BOOL)h {
-    [super setHighlighted:h];
-    CLDBentoApplyPressSpring(self, h, 0.93);
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    if (self.layer.shadowOpacity > 0.01 && !CGRectEqualToRect(_lastShadowBounds, self.bounds) && self.bounds.size.width > 4) {
-        _lastShadowBounds = self.bounds;
-        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.layer.cornerRadius].CGPath;
-    }
-}
-@end
-
-@implementation CLDBentoQuickLinksBar
-- (instancetype)initWithItems:(NSArray<NSDictionary *> *)items onTap:(void (^)(NSInteger))onTap {
-    if ((self = [super initWithFrame:CGRectZero])) {
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        CLDTheme *t = CLDTheme.shared;
-        BOOL nothing = (t.design == CLDDesignNothing);
-        BOOL glass = (t.design == CLDDesignGlass);
-        UIStackView *row = [UIStackView new];
-        row.axis = UILayoutConstraintAxisHorizontal;
-        row.distribution = UIStackViewDistributionFillEqually;
-        row.spacing = 8;
-        row.translatesAutoresizingMaskIntoConstraints = NO;
-        [self addSubview:row];
+        self.layer.cornerRadius = 14;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 1.0;
+
+        _thumb = [UIView new];
+        _thumb.userInteractionEnabled = NO;
+        _thumb.layer.cornerRadius = 11;
+        _thumb.layer.cornerCurve = kCACornerCurveContinuous;
+        _thumb.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_thumb];
+
+        _glyph = [UIImageView new];
+        _glyph.contentMode = UIViewContentModeScaleAspectFit;
+        _glyph.userInteractionEnabled = NO;
+        _glyph.translatesAutoresizingMaskIntoConstraints = NO;
+        [_thumb addSubview:_glyph];
+
+        _stateLabel = [UILabel new];
+        _stateLabel.font = [CLDTheme.shared displayFontOfSize:10.5 weight:UIFontWeightBold];
+        _stateLabel.textAlignment = NSTextAlignmentCenter;
+        _stateLabel.userInteractionEnabled = NO;
+        _stateLabel.adjustsFontSizeToFitWidth = YES;
+        _stateLabel.minimumScaleFactor = 0.72;
+        _stateLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_stateLabel];
+
+        _thumbLeading        = [_thumb.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:3];
+        _thumbTrailing       = [_thumb.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-3];
+        _lblLeadingEdge      = [_stateLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:6];
+        _lblTrailingToThumb  = [_stateLabel.trailingAnchor constraintEqualToAnchor:_thumb.leadingAnchor constant:-2];
+        _lblLeadingFromThumb = [_stateLabel.leadingAnchor constraintEqualToAnchor:_thumb.trailingAnchor constant:2];
+        _lblTrailingEdge     = [_stateLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-6];
+
         [NSLayoutConstraint activateConstraints:@[
-            [row.topAnchor constraintEqualToAnchor:self.topAnchor],
-            [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
-            [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-            [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-            [self.heightAnchor constraintEqualToConstant:40],
+            [self.heightAnchor constraintEqualToConstant:28],
+            [_thumb.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_thumb.widthAnchor constraintEqualToConstant:22],
+            [_thumb.heightAnchor constraintEqualToConstant:22],
+            [_glyph.centerXAnchor constraintEqualToAnchor:_thumb.centerXAnchor],
+            [_glyph.centerYAnchor constraintEqualToAnchor:_thumb.centerYAnchor],
+            [_glyph.widthAnchor constraintEqualToConstant:11],
+            [_glyph.heightAnchor constraintEqualToConstant:11],
+            [_stateLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
         ]];
 
-        for (NSUInteger i = 0; i < items.count; i++) {
-            NSDictionary *it = items[i];
-            BOOL primary = [it[@"primary"] boolValue];
-            CLDBentoPillButton *b = [CLDBentoPillButton new];
-            b.layer.cornerRadius = 20;
-            b.layer.cornerCurve = kCACornerCurveContinuous;
-            b.layer.borderWidth = 1.0;
-
-            if (nothing) {
-                b.backgroundColor = primary ? t.textPrimary : t.surface;
-                b.layer.borderColor = (primary ? t.textPrimary : t.hairline).CGColor;
-            } else if (glass) {
-                b.backgroundColor = primary ? [t.accentBright colorWithAlphaComponent:0.88] : [UIColor colorWithWhite:1 alpha:0.10];
-                b.layer.borderColor = [UIColor colorWithWhite:1 alpha:(primary ? 0.40 : 0.18)].CGColor;
-            } else if (primary) {
-                b.backgroundColor = t.accentPillBg ?: t.accentBright;
-                b.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.70].CGColor;
-                b.layer.shadowColor = t.accentBright.CGColor;
-                b.layer.shadowOpacity = 0.26;
-                b.layer.shadowRadius = 10;
-                b.layer.shadowOffset = CGSizeMake(0, 3);
-            } else {
-                UIColor *base = i == 0
-                    ? CLDBentoMix(t.surface, t.accentBright, 0.14)
-                    : CLDBentoMix(t.surface, CLDBentoShiftHue(t.accentBright, 0.08, 0.9, 0.95), 0.16);
-                b.backgroundColor = base;
-                b.layer.borderColor = [t.accentBright colorWithAlphaComponent:0.22].CGColor;
-            }
-
-            UIStackView *inner = [UIStackView new];
-            inner.axis = UILayoutConstraintAxisHorizontal;
-            inner.alignment = UIStackViewAlignmentCenter;
-            inner.spacing = 5;
-            inner.userInteractionEnabled = NO;
-            inner.translatesAutoresizingMaskIntoConstraints = NO;
-
-            NSString *sym = it[@"symbol"];
-            UIColor *fg = nothing
-                ? (primary ? t.bg : t.textPrimary)
-                : (glass && primary ? UIColor.whiteColor : (primary ? (t.accentPillFg ?: t.bg) : t.textPrimary));
-            if (sym.length) {
-                UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:sym
-                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12.5 weight:UIImageSymbolWeightBold]]];
-                iv.tintColor = (nothing || primary) ? fg : t.accentBright;
-                iv.contentMode = UIViewContentModeScaleAspectFit;
-                [inner addArrangedSubview:iv];
-            }
-            UILabel *lbl = [UILabel new];
-            lbl.text = it[@"title"] ?: @"";
-            lbl.font = [t displayFontOfSize:13.5 weight:UIFontWeightBold];
-            lbl.textColor = fg;
-            lbl.adjustsFontSizeToFitWidth = YES;
-            lbl.minimumScaleFactor = 0.78;
-            [inner addArrangedSubview:lbl];
-
-            [b addSubview:inner];
-            [NSLayoutConstraint activateConstraints:@[
-                [inner.centerXAnchor constraintEqualToAnchor:b.centerXAnchor],
-                [inner.centerYAnchor constraintEqualToAnchor:b.centerYAnchor],
-                [inner.leadingAnchor constraintGreaterThanOrEqualToAnchor:b.leadingAnchor constant:8],
-                [inner.trailingAnchor constraintLessThanOrEqualToAnchor:b.trailingAnchor constant:-8],
-            ]];
-
-            b.isAccessibilityElement = YES;
-            b.accessibilityLabel = it[@"title"] ?: @"";
-            b.accessibilityTraits = UIAccessibilityTraitButton;
-
-            NSInteger idx = (NSInteger)i;
-            __block CFTimeInterval lastTap = 0;
-            [b addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
-                CFTimeInterval now = CACurrentMediaTime();
-                if (now - lastTap < 0.28) return;
-                lastTap = now;
-                [[UISelectionFeedbackGenerator new] selectionChanged];
-                if (onTap) onTap(idx);
-            }] forControlEvents:UIControlEventTouchUpInside];
-            [row addArrangedSubview:b];
-        }
+        [self addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
+        [self syncVisual:NO];
     }
     return self;
 }
+
+- (void)tapped {
+    [self setOn:!_on animated:YES];
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+
+- (void)setOn:(BOOL)on {
+    [self setOn:on animated:NO];
+}
+
+- (void)setOn:(BOOL)on animated:(BOOL)animated {
+    _on = on;
+    [self syncVisual:animated];
+}
+
+- (void)syncVisual:(BOOL)animated {
+    CLDTheme *t = CLDTheme.shared;
+    BOOL nothing = (t.design == CLDDesignNothing);
+    BOOL glass = (t.design == CLDDesignGlass);
+    BOOL ny = (t.design == CLDDesignNewYear);
+    BOOL on = _on;
+
+    if (on) {
+        _thumbLeading.active = NO;
+        _lblLeadingFromThumb.active = NO;
+        _lblTrailingEdge.active = NO;
+        _thumbTrailing.active = YES;
+        _lblLeadingEdge.active = YES;
+        _lblTrailingToThumb.active = YES;
+    } else {
+        _thumbTrailing.active = NO;
+        _lblLeadingEdge.active = NO;
+        _lblTrailingToThumb.active = NO;
+        _thumbLeading.active = YES;
+        _lblLeadingFromThumb.active = YES;
+        _lblTrailingEdge.active = YES;
+    }
+
+    UIColor *trackBg, *trackBorder, *thumbBg, *glyphTint, *lblColor;
+    if (nothing) {
+        trackBg = on ? t.textPrimary : [t.bg colorWithAlphaComponent:0.55];
+        trackBorder = on ? t.textPrimary : t.hairline;
+        thumbBg = on ? t.bg : [t.textMuted colorWithAlphaComponent:0.45];
+        glyphTint = on ? t.textPrimary : t.bg;
+        lblColor = on ? t.bg : t.textMuted;
+    } else if (glass) {
+        trackBg = on ? [t.accentBright colorWithAlphaComponent:0.78] : [UIColor colorWithWhite:1 alpha:0.08];
+        trackBorder = on ? [UIColor colorWithWhite:1 alpha:0.40] : [UIColor colorWithWhite:1 alpha:0.16];
+        thumbBg = on ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:0.35];
+        glyphTint = on ? t.accentBright : [UIColor colorWithWhite:0 alpha:0.55];
+        lblColor = on ? UIColor.whiteColor : t.textMuted;
+    } else if (ny) {
+        CLDNewYearPalette pal = CLDNewYearCurrentPalette();
+        UIColor *gold = [CLDTheme colorFromHex:pal.accent];
+        trackBg = on ? gold : [t.bg colorWithAlphaComponent:0.55];
+        trackBorder = on ? gold : [gold colorWithAlphaComponent:0.25];
+        thumbBg = on ? [CLDTheme colorFromHex:pal.bg] : [t.textMuted colorWithAlphaComponent:0.40];
+        glyphTint = on ? gold : t.textPrimary;
+        lblColor = on ? [CLDTheme colorFromHex:pal.bg] : t.textMuted;
+    } else {
+        trackBg = on ? t.accentBright : [(t.bg ?: t.surface) colorWithAlphaComponent:0.65];
+        trackBorder = on ? t.accentBright : [t.accentBright colorWithAlphaComponent:0.18];
+        thumbBg = on ? (t.accentPillFg ?: t.bg) : [t.textMuted colorWithAlphaComponent:0.42];
+        glyphTint = on ? t.accentBright : t.surface;
+        lblColor = on ? (t.accentPillFg ?: t.bg) : t.textMuted;
+    }
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIImageSymbolWeightBold];
+    UIImage *ic = [UIImage systemImageNamed:(on ? @"checkmark" : @"minus") withConfiguration:cfg];
+
+    void (^apply)(void) = ^{
+        self.backgroundColor = trackBg;
+        self.layer.borderColor = trackBorder.CGColor;
+        self->_thumb.backgroundColor = thumbBg;
+        self->_glyph.image = ic;
+        self->_glyph.tintColor = glyphTint;
+        self->_stateLabel.text = on ? CLDL(@"Вкл") : CLDL(@"Выкл");
+        self->_stateLabel.textColor = lblColor;
+        [self layoutIfNeeded];
+    };
+
+    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.28 delay:0 usingSpringWithDamping:0.74 initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
+    } else {
+        apply();
+    }
+}
 @end
 
-#pragma mark - CLDBentoToggleTile
+#pragma mark - CLDBentoSpotlightToggleCard
 
-@implementation CLDBentoToggleTile {
+@implementation CLDBentoSpotlightToggleCard {
     UIView *_bgClip;
     CAGradientLayer *_bgGrad;
-    CAShapeLayer *_scallopBg;
-    UIImageView *_watermark;
-    CLDBentoKonataWaveView *_waveView;
-    CLDSealToggle *_toggle;
+    CAGradientLayer *_cornerGlow;
+    UIView *_iconBox;
+    UIImageView *_iconView;
     UILabel *_titleLabel;
-    UILabel *_subLabel;
-    UIImageView *_detailChevron;
+    UIView *_statusPill;
+    UIView *_statusDot;
+    UILabel *_statusLabel;
+    UIImageView *_chevron;
+    CLDSealToggle *_toggle;
     CGRect _lastBounds;
     CFTimeInterval _lastCardTapAt;
 }
 
 - (instancetype)initWithTitle:(NSString *)title
-                     subtitle:(NSString *)subtitle
-              watermarkSymbol:(NSString *)symbol
-                           on:(BOOL)on
-                   konataWave:(BOOL)konataWave
-              compactTrailing:(BOOL)compact {
+                   statusText:(NSString *)statusText
+                       symbol:(NSString *)symbol
+                           on:(BOOL)on {
     if ((self = [super initWithFrame:CGRectZero])) {
         _on = on;
         self.translatesAutoresizingMaskIntoConstraints = NO;
@@ -372,34 +272,57 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         [self addSubview:_bgClip];
 
         _bgGrad = [CAGradientLayer layer];
-        _bgGrad.name = @"cld.bentoTileGrad";
         _bgGrad.startPoint = CGPointMake(0.0, 0.0);
         _bgGrad.endPoint = CGPointMake(1.0, 1.0);
         [_bgClip.layer addSublayer:_bgGrad];
 
-        if (konataWave) {
-            _waveView = [[CLDBentoKonataWaveView alloc] initWithWide:NO brightBackdrop:on];
-            _waveView.translatesAutoresizingMaskIntoConstraints = NO;
-            [_bgClip addSubview:_waveView];
-            [NSLayoutConstraint activateConstraints:@[
-                [_waveView.topAnchor constraintEqualToAnchor:_bgClip.topAnchor],
-                [_waveView.bottomAnchor constraintEqualToAnchor:_bgClip.bottomAnchor],
-                [_waveView.leadingAnchor constraintEqualToAnchor:_bgClip.leadingAnchor],
-                [_waveView.trailingAnchor constraintEqualToAnchor:_bgClip.trailingAnchor],
-            ]];
-        } else {
-            _scallopBg = [CAShapeLayer layer];
-            _scallopBg.fillColor = UIColor.clearColor.CGColor;
-            _scallopBg.lineWidth = 1.6;
-            [_bgClip.layer addSublayer:_scallopBg];
+        _cornerGlow = [CAGradientLayer layer];
+        _cornerGlow.type = kCAGradientLayerRadial;
+        _cornerGlow.startPoint = CGPointMake(0.12, 0.25);
+        _cornerGlow.endPoint = CGPointMake(0.95, 1.15);
+        [_bgClip.layer addSublayer:_cornerGlow];
 
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:64 weight:UIImageSymbolWeightBold];
-            _watermark = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(symbol ?: @"sparkles") withConfiguration:cfg]];
-            _watermark.contentMode = UIViewContentModeScaleAspectFit;
-            _watermark.userInteractionEnabled = NO;
-            _watermark.transform = CGAffineTransformMakeRotation(-0.14);
-            [_bgClip addSubview:_watermark];
-        }
+        CLDTheme *t = CLDTheme.shared;
+        UIImageView *iv = nil;
+        _iconBox = CLDSignatureIconBadge(symbol ?: @"flame.fill", 44, 20, t.accentBright, UIColor.clearColor, UIColor.clearColor, &iv);
+        _iconView = iv;
+        [self addSubview:_iconBox];
+
+        _titleLabel = [UILabel new];
+        _titleLabel.text = title;
+        _titleLabel.font = [t displayFontOfSize:16.5 weight:UIFontWeightBold];
+        _titleLabel.userInteractionEnabled = NO;
+        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_titleLabel];
+
+        _statusPill = [UIView new];
+        _statusPill.userInteractionEnabled = NO;
+        _statusPill.layer.cornerRadius = 10;
+        _statusPill.layer.cornerCurve = kCACornerCurveContinuous;
+        _statusPill.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_statusPill];
+
+        _statusDot = [UIView new];
+        _statusDot.layer.cornerRadius = 3;
+        _statusDot.userInteractionEnabled = NO;
+        _statusDot.translatesAutoresizingMaskIntoConstraints = NO;
+        [_statusPill addSubview:_statusDot];
+
+        _statusLabel = [UILabel new];
+        _statusLabel.text = statusText;
+        _statusLabel.font = [t bodyFontOfSize:11.5 weight:UIFontWeightSemibold];
+        _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _statusLabel.userInteractionEnabled = NO;
+        _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [_statusPill addSubview:_statusLabel];
+
+        _chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightBold]]];
+        _chevron.contentMode = UIViewContentModeScaleAspectFit;
+        _chevron.userInteractionEnabled = NO;
+        _chevron.hidden = YES;
+        _chevron.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_chevron];
 
         _toggle = [CLDSealToggle new];
         _toggle.on = on;
@@ -407,60 +330,42 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         [_toggle addTarget:self action:@selector(switchFlipped) forControlEvents:UIControlEventValueChanged];
         [self addSubview:_toggle];
 
-        CLDTheme *t = CLDTheme.shared;
-        _titleLabel = [UILabel new];
-        _titleLabel.text = title;
-        _titleLabel.font = [t displayFontOfSize:(compact ? 15 : 15.5) weight:UIFontWeightBold];
-        _titleLabel.numberOfLines = 2;
-        _titleLabel.adjustsFontSizeToFitWidth = YES;
-        _titleLabel.minimumScaleFactor = 0.80;
-        _titleLabel.userInteractionEnabled = NO;
-        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        [self addSubview:_titleLabel];
-
-        _subLabel = [UILabel new];
-        _subLabel.text = subtitle;
-        _subLabel.font = [t bodyFontOfSize:11.5 weight:UIFontWeightMedium];
-        _subLabel.numberOfLines = 1;
-        _subLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-        _subLabel.userInteractionEnabled = NO;
-        _subLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        [self addSubview:_subLabel];
-
-        _detailChevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightBold]]];
-        _detailChevron.contentMode = UIViewContentModeScaleAspectFit;
-        _detailChevron.userInteractionEnabled = NO;
-        _detailChevron.hidden = YES;
-        _detailChevron.translatesAutoresizingMaskIntoConstraints = NO;
-        [self addSubview:_detailChevron];
-
         [NSLayoutConstraint activateConstraints:@[
-            [self.heightAnchor constraintEqualToConstant:(compact ? 104 : 118)],
+            [self.heightAnchor constraintEqualToConstant:78],
             [_bgClip.topAnchor constraintEqualToAnchor:self.topAnchor],
             [_bgClip.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
             [_bgClip.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
             [_bgClip.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
 
-            [_toggle.topAnchor constraintEqualToAnchor:self.topAnchor constant:12],
-            compact
-                ? [_toggle.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:12]
-                : [_toggle.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+            [_iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+            [_iconBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+
+            [_toggle.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+            [_toggle.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
             [_toggle.widthAnchor constraintEqualToConstant:52],
             [_toggle.heightAnchor constraintEqualToConstant:32],
 
-            [_detailChevron.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
-            [_detailChevron.centerYAnchor constraintEqualToAnchor:_subLabel.centerYAnchor],
-            [_detailChevron.widthAnchor constraintEqualToConstant:9],
-            [_detailChevron.heightAnchor constraintEqualToConstant:11],
+            [_chevron.trailingAnchor constraintEqualToAnchor:_toggle.leadingAnchor constant:-10],
+            [_chevron.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_chevron.widthAnchor constraintEqualToConstant:9],
 
-            [_subLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
-            [_subLabel.trailingAnchor constraintEqualToAnchor:_detailChevron.leadingAnchor constant:-6],
-            [_subLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-12],
+            [_titleLabel.leadingAnchor constraintEqualToAnchor:_iconBox.trailingAnchor constant:12],
+            [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_chevron.leadingAnchor constant:-6],
+            [_titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:16],
 
-            [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
-            [_titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
-            [_titleLabel.bottomAnchor constraintEqualToAnchor:_subLabel.topAnchor constant:-2],
+            [_statusPill.leadingAnchor constraintEqualToAnchor:_titleLabel.leadingAnchor],
+            [_statusPill.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:5],
+            [_statusPill.heightAnchor constraintEqualToConstant:20],
+            [_statusPill.trailingAnchor constraintLessThanOrEqualToAnchor:_chevron.leadingAnchor constant:-6],
+
+            [_statusDot.leadingAnchor constraintEqualToAnchor:_statusPill.leadingAnchor constant:7],
+            [_statusDot.centerYAnchor constraintEqualToAnchor:_statusPill.centerYAnchor],
+            [_statusDot.widthAnchor constraintEqualToConstant:6],
+            [_statusDot.heightAnchor constraintEqualToConstant:6],
+
+            [_statusLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:5],
+            [_statusLabel.trailingAnchor constraintEqualToAnchor:_statusPill.trailingAnchor constant:-8],
+            [_statusLabel.centerYAnchor constraintEqualToAnchor:_statusPill.centerYAnchor],
         ]];
 
         [self addTarget:self action:@selector(cardTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -473,13 +378,13 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
 
 - (void)setOnTapCard:(void (^)(void))onTapCard {
     _onTapCard = [onTapCard copy];
-    _detailChevron.hidden = (_onTapCard == nil);
+    _chevron.hidden = (_onTapCard == nil);
     self.accessibilityHint = _onTapCard ? CLDL(@"Нажмите для подробных настроек") : nil;
 }
 
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
-    CLDBentoApplyPressSpring(self, h, 0.96);
+    CLDBentoApplyPressSpring(self, h, 0.975);
 }
 
 - (void)layoutSubviews {
@@ -487,20 +392,11 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
     if (self.bounds.size.width < 10) return;
     if (!CGRectEqualToRect(_lastBounds, self.bounds)) {
         _lastBounds = self.bounds;
-        CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         _bgGrad.frame = _bgClip.bounds;
-        if (_scallopBg) {
-            CGRect sr = CGRectMake(W - 96, H - 90, 118, 118);
-            _scallopBg.frame = _bgClip.bounds;
-            _scallopBg.path = [CLDShapes sparkPathInRect:sr lobes:12 amplitude:0.06].CGPath;
-        }
+        _cornerGlow.frame = _bgClip.bounds;
         [CATransaction commit];
-        if (_watermark) {
-            _watermark.bounds = CGRectMake(0, 0, 74, 74);
-            _watermark.center = CGPointMake(W - 30, H - 30);
-        }
         self.layer.shadowPath = (self.layer.shadowOpacity > 0.01)
             ? [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.layer.cornerRadius].CGPath
             : nil;
@@ -508,9 +404,9 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
     CLDNewYearApplySnowCap(self, 24, 6.0, CLDNewYearEnabled());
 }
 
-- (void)updateSubtitle:(NSString *)subtitle {
-    _subLabel.text = subtitle;
-    self.accessibilityValue = [NSString stringWithFormat:@"%@ · %@", _on ? CLDL(@"Включено") : CLDL(@"Выключено"), subtitle ?: @""];
+- (void)updateStatusText:(NSString *)statusText {
+    _statusLabel.text = statusText;
+    self.accessibilityValue = [NSString stringWithFormat:@"%@ · %@", _on ? CLDL(@"Включено") : CLDL(@"Выключено"), statusText ?: @""];
 }
 
 - (void)setOn:(BOOL)on animated:(BOOL)animated {
@@ -521,78 +417,74 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
 
 - (void)paintState:(BOOL)on animated:(BOOL)animated {
     CLDTheme *t = CLDTheme.shared;
-    BOOL ny = (t.design == CLDDesignNewYear);
     BOOL nothing = (t.design == CLDDesignNothing);
     BOOL glass = (t.design == CLDDesignGlass);
-    UIColor *fgTitle = on ? (t.accentPillFg ?: t.bg) : t.textPrimary;
-    UIColor *fgSub   = on ? [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.74] : t.textMuted;
+    BOOL ny = (t.design == CLDDesignNewYear);
 
-    UIColor *cTop, *cBot, *borderC, *wmC;
+    UIColor *accent = nothing ? t.textPrimary : (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] : t.accentBright);
+    UIColor *cTop, *cBot, *borderC, *glowC, *icBg, *icBorder, *icTint, *pillBg, *dotC, *statusFg;
+
     if (nothing) {
-        cTop = on ? CLDBentoMix(t.surface, t.textPrimary, 0.12) : t.surface;
-        cBot = on ? CLDBentoMix(t.surface, t.textPrimary, 0.06) : t.surface;
-        fgTitle = t.textPrimary;
-        fgSub = on ? [t.textPrimary colorWithAlphaComponent:0.78] : t.textMuted;
+        cTop = on ? CLDBentoMix(t.surface, t.textPrimary, 0.11) : t.surface;
+        cBot = on ? CLDBentoMix(t.surface, t.textPrimary, 0.05) : t.surface;
         borderC = on ? [t.textPrimary colorWithAlphaComponent:0.55] : t.hairline;
-        wmC = [t.textPrimary colorWithAlphaComponent:(on ? 0.14 : 0.08)];
+        glowC = [t.textPrimary colorWithAlphaComponent:on ? 0.10 : 0.0];
+        icBg = [t.textPrimary colorWithAlphaComponent:on ? 0.16 : 0.07];
+        icBorder = [t.textPrimary colorWithAlphaComponent:on ? 0.45 : 0.16];
+        icTint = t.textPrimary;
+        pillBg = [t.textPrimary colorWithAlphaComponent:on ? 0.14 : 0.06];
+        dotC = on ? t.textPrimary : [t.textMuted colorWithAlphaComponent:0.45];
+        statusFg = on ? t.textPrimary : t.textMuted;
     } else if (glass) {
-        cTop = on ? [t.accentBright colorWithAlphaComponent:0.32] : [UIColor colorWithWhite:1 alpha:0.09];
-        cBot = on ? [t.accentBright colorWithAlphaComponent:0.18] : [UIColor colorWithWhite:1 alpha:0.05];
-        fgTitle = t.textPrimary;
-        fgSub = on ? [t.textPrimary colorWithAlphaComponent:0.80] : t.textMuted;
-        borderC = on ? [t.accentBright colorWithAlphaComponent:0.65] : [UIColor colorWithWhite:1 alpha:0.18];
-        wmC = [t.textPrimary colorWithAlphaComponent:(on ? 0.16 : 0.09)];
-    } else if (on) {
-        if (ny) {
-            CLDNewYearPalette pal = CLDNewYearCurrentPalette();
-            cTop = CLDBentoMix([CLDTheme colorFromHex:pal.surface2], [CLDTheme colorFromHex:pal.accent], 0.34);
-            cBot = CLDBentoMix([CLDTheme colorFromHex:pal.surface],  [CLDTheme colorFromHex:pal.secondary], 0.32);
-            fgTitle = t.textPrimary;
-            fgSub = [t.textPrimary colorWithAlphaComponent:0.76];
-            borderC = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.65];
-            wmC = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.20];
-        } else {
-            cTop = t.accentPillBg ?: t.accentBright;
-            cBot = CLDBentoMix(t.accentPillBg ?: t.accentBright, t.accentBright, 0.42);
-            borderC = [t.accentBright colorWithAlphaComponent:0.70];
-            wmC = [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.15];
-        }
+        cTop = on ? [accent colorWithAlphaComponent:0.26] : [UIColor colorWithWhite:1 alpha:0.09];
+        cBot = on ? [accent colorWithAlphaComponent:0.12] : [UIColor colorWithWhite:1 alpha:0.05];
+        borderC = on ? [accent colorWithAlphaComponent:0.60] : [UIColor colorWithWhite:1 alpha:0.18];
+        glowC = [accent colorWithAlphaComponent:on ? 0.28 : 0.05];
+        icBg = [accent colorWithAlphaComponent:on ? 0.30 : 0.12];
+        icBorder = [accent colorWithAlphaComponent:on ? 0.65 : 0.24];
+        icTint = on ? UIColor.whiteColor : accent;
+        pillBg = [UIColor colorWithWhite:1 alpha:on ? 0.15 : 0.07];
+        dotC = on ? [CLDTheme colorFromHex:0x34D399] : [t.textMuted colorWithAlphaComponent:0.45];
+        statusFg = on ? t.textPrimary : t.textMuted;
     } else {
-        cTop = t.surface2 ?: t.surface;
-        cBot = CLDBentoMix(t.surface, t.bg, 0.25);
-        borderC = [t.accentBright colorWithAlphaComponent:0.16];
-        wmC = [t.textPrimary colorWithAlphaComponent:0.11];
+        cTop = on ? CLDBentoMix(t.surface2 ?: t.surface, accent, 0.24) : (t.surface2 ?: t.surface);
+        cBot = on ? CLDBentoMix(t.surface, accent, 0.10) : CLDBentoMix(t.surface, t.bg, 0.25);
+        borderC = on ? [accent colorWithAlphaComponent:0.58] : [accent colorWithAlphaComponent:0.16];
+        glowC = [accent colorWithAlphaComponent:on ? 0.26 : 0.06];
+        icBg = on ? accent : [accent colorWithAlphaComponent:0.14];
+        icBorder = [accent colorWithAlphaComponent:on ? 0.90 : 0.28];
+        icTint = on ? (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg] : (t.accentPillFg ?: t.bg)) : accent;
+        pillBg = on ? [accent colorWithAlphaComponent:0.18] : [(t.bg ?: t.surface) colorWithAlphaComponent:0.55];
+        dotC = on ? [CLDTheme colorFromHex:0x34D399] : [t.textMuted colorWithAlphaComponent:0.45];
+        statusFg = on ? t.textPrimary : t.textMuted;
     }
 
     BOOL wantShadow = on && !nothing;
     void (^apply)(void) = ^{
         self->_bgGrad.colors = @[(id)cTop.CGColor, (id)cBot.CGColor];
+        self->_cornerGlow.colors = @[(id)glowC.CGColor, (id)UIColor.clearColor.CGColor];
         self.layer.borderColor = borderC.CGColor;
-        self.layer.shadowColor = wantShadow ? t.accentBright.CGColor : UIColor.blackColor.CGColor;
-        self.layer.shadowOpacity = wantShadow ? 0.24 : 0.0;
+        self.layer.shadowColor = wantShadow ? accent.CGColor : UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = wantShadow ? 0.20 : 0.0;
         self.layer.shadowRadius = 14;
         self.layer.shadowOffset = CGSizeMake(0, 6);
         self.layer.shadowPath = (wantShadow && self.bounds.size.width > 10)
             ? [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.layer.cornerRadius].CGPath
             : nil;
-        self->_titleLabel.textColor = fgTitle;
-        self->_subLabel.textColor = fgSub;
-        self->_detailChevron.tintColor = [fgSub colorWithAlphaComponent:0.75];
-        self->_watermark.tintColor = wmC;
-        self->_scallopBg.strokeColor = [wmC colorWithAlphaComponent:on ? 0.22 : 0.14].CGColor;
-        self->_waveView.brightBackdrop = on && !ny && !nothing && !glass;
+        self->_iconBox.backgroundColor = icBg;
+        self->_iconBox.layer.borderColor = icBorder.CGColor;
+        self->_iconView.tintColor = icTint;
+        self->_titleLabel.textColor = t.textPrimary;
+        self->_statusPill.backgroundColor = pillBg;
+        self->_statusDot.backgroundColor = dotC;
+        self->_statusLabel.textColor = statusFg;
+        self->_chevron.tintColor = [t.textMuted colorWithAlphaComponent:0.75];
     };
     self.accessibilityLabel = _titleLabel.text ?: @"";
-    self.accessibilityValue = [NSString stringWithFormat:@"%@ · %@", on ? CLDL(@"Включено") : CLDL(@"Выключено"), _subLabel.text ?: @""];
+    self.accessibilityValue = [NSString stringWithFormat:@"%@ · %@", on ? CLDL(@"Включено") : CLDL(@"Выключено"), _statusLabel.text ?: @""];
 
     if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
-        if (_watermark) {
-            [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.58 initialSpringVelocity:0.65
-                                options:UIViewAnimationOptionBeginFromCurrentState animations:^{
-                self->_watermark.transform = CGAffineTransformScale(CGAffineTransformMakeRotation(on ? -0.05 : -0.14), on ? 1.09 : 1.0, on ? 1.09 : 1.0);
-            } completion:nil];
-        }
+        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
     } else {
         apply();
     }
@@ -619,91 +511,495 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
 }
 @end
 
-#pragma mark - CLDBentoAppearanceCard
+#pragma mark - CLDBentoCompactToggleCard
 
-@interface CLDBentoScallopButton : UIControl
+@implementation CLDBentoCompactToggleCard {
+    UIView *_bgClip;
+    CAGradientLayer *_bgGrad;
+    CAGradientLayer *_cornerGlow;
+    UIView *_iconBox;
+    UIImageView *_iconView;
+    UIView *_statusDot;
+    UIImageView *_chevron;
+    UILabel *_titleLabel;
+    UILabel *_subLabel;
+    CLDSignatureMiniSwitch *_miniSwitch;
+    CLDSealToggle *_sealToggle;
+    BOOL _compact3Col;
+    CGRect _lastBounds;
+    CFTimeInterval _lastCardTapAt;
+}
+
+- (instancetype)initWithTitle:(NSString *)title
+                     subtitle:(NSString *)subtitle
+                       symbol:(NSString *)symbol
+                           on:(BOOL)on
+                  compact3Col:(BOOL)compact3Col {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _on = on;
+        _compact3Col = compact3Col;
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.layer.cornerRadius = 22;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 1.05;
+
+        _bgClip = [UIView new];
+        _bgClip.userInteractionEnabled = NO;
+        _bgClip.clipsToBounds = YES;
+        _bgClip.layer.cornerRadius = 22;
+        _bgClip.layer.cornerCurve = kCACornerCurveContinuous;
+        _bgClip.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_bgClip];
+
+        _bgGrad = [CAGradientLayer layer];
+        _bgGrad.startPoint = CGPointMake(0.0, 0.0);
+        _bgGrad.endPoint = CGPointMake(1.0, 1.0);
+        [_bgClip.layer addSublayer:_bgGrad];
+
+        _cornerGlow = [CAGradientLayer layer];
+        _cornerGlow.type = kCAGradientLayerRadial;
+        _cornerGlow.startPoint = CGPointMake(0.18, 0.14);
+        _cornerGlow.endPoint = CGPointMake(1.0, 0.95);
+        [_bgClip.layer addSublayer:_cornerGlow];
+
+        CLDTheme *t = CLDTheme.shared;
+        UIImageView *iv = nil;
+        _iconBox = CLDSignatureIconBadge(symbol ?: @"sparkles", compact3Col ? 32 : 36, compact3Col ? 15 : 17, t.accentBright, UIColor.clearColor, UIColor.clearColor, &iv);
+        _iconView = iv;
+        [self addSubview:_iconBox];
+
+        _titleLabel = [UILabel new];
+        _titleLabel.text = title;
+        _titleLabel.font = [t displayFontOfSize:(compact3Col ? 13.5 : 15) weight:UIFontWeightBold];
+        _titleLabel.numberOfLines = 1;
+        _titleLabel.adjustsFontSizeToFitWidth = YES;
+        _titleLabel.minimumScaleFactor = 0.72;
+        _titleLabel.userInteractionEnabled = NO;
+        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_titleLabel];
+
+        _subLabel = [UILabel new];
+        _subLabel.text = subtitle;
+        _subLabel.font = [t bodyFontOfSize:(compact3Col ? 10.5 : 11.5) weight:UIFontWeightMedium];
+        _subLabel.numberOfLines = 1;
+        _subLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _subLabel.userInteractionEnabled = NO;
+        _subLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_subLabel];
+
+        if (compact3Col) {
+            _statusDot = [UIView new];
+            _statusDot.layer.cornerRadius = 3.5;
+            _statusDot.userInteractionEnabled = NO;
+            _statusDot.translatesAutoresizingMaskIntoConstraints = NO;
+            [self addSubview:_statusDot];
+
+            _chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:9.5 weight:UIImageSymbolWeightBold]]];
+            _chevron.contentMode = UIViewContentModeScaleAspectFit;
+            _chevron.userInteractionEnabled = NO;
+            _chevron.hidden = YES;
+            _chevron.translatesAutoresizingMaskIntoConstraints = NO;
+            [self addSubview:_chevron];
+
+            _miniSwitch = [CLDSignatureMiniSwitch new];
+            _miniSwitch.on = on;
+            [_miniSwitch addTarget:self action:@selector(switchFlipped) forControlEvents:UIControlEventValueChanged];
+            [self addSubview:_miniSwitch];
+
+            [NSLayoutConstraint activateConstraints:@[
+                [self.heightAnchor constraintEqualToConstant:124],
+                [_bgClip.topAnchor constraintEqualToAnchor:self.topAnchor],
+                [_bgClip.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+                [_bgClip.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+                [_bgClip.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+
+                [_iconBox.topAnchor constraintEqualToAnchor:self.topAnchor constant:11],
+                [_iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:11],
+
+                [_chevron.centerYAnchor constraintEqualToAnchor:_iconBox.centerYAnchor],
+                [_chevron.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+                [_chevron.widthAnchor constraintEqualToConstant:8],
+
+                [_statusDot.centerYAnchor constraintEqualToAnchor:_iconBox.centerYAnchor],
+                [_statusDot.trailingAnchor constraintEqualToAnchor:_chevron.leadingAnchor constant:-5],
+                [_statusDot.widthAnchor constraintEqualToConstant:7],
+                [_statusDot.heightAnchor constraintEqualToConstant:7],
+
+                [_titleLabel.topAnchor constraintEqualToAnchor:_iconBox.bottomAnchor constant:9],
+                [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:11],
+                [_titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+
+                [_subLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:2],
+                [_subLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:11],
+                [_subLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+
+                [_miniSwitch.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
+                [_miniSwitch.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+                [_miniSwitch.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-10],
+            ]];
+        } else {
+            _sealToggle = [CLDSealToggle new];
+            _sealToggle.on = on;
+            _sealToggle.translatesAutoresizingMaskIntoConstraints = NO;
+            [_sealToggle addTarget:self action:@selector(switchFlipped) forControlEvents:UIControlEventValueChanged];
+            [self addSubview:_sealToggle];
+
+            [NSLayoutConstraint activateConstraints:@[
+                [self.heightAnchor constraintEqualToConstant:104],
+                [_bgClip.topAnchor constraintEqualToAnchor:self.topAnchor],
+                [_bgClip.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+                [_bgClip.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+                [_bgClip.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+
+                [_iconBox.topAnchor constraintEqualToAnchor:self.topAnchor constant:12],
+                [_iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:12],
+
+                [_sealToggle.centerYAnchor constraintEqualToAnchor:_iconBox.centerYAnchor],
+                [_sealToggle.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+                [_sealToggle.widthAnchor constraintEqualToConstant:50],
+                [_sealToggle.heightAnchor constraintEqualToConstant:30],
+
+                [_subLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:13],
+                [_subLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+                [_subLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-12],
+
+                [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:13],
+                [_titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+                [_titleLabel.bottomAnchor constraintEqualToAnchor:_subLabel.topAnchor constant:-2],
+            ]];
+        }
+
+        [self addTarget:self action:@selector(cardTapped) forControlEvents:UIControlEventTouchUpInside];
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        [self paintState:on animated:NO];
+    }
+    return self;
+}
+
+- (void)setOnTapCard:(void (^)(void))onTapCard {
+    _onTapCard = [onTapCard copy];
+    if (_chevron) _chevron.hidden = (_onTapCard == nil);
+    self.accessibilityHint = _onTapCard ? CLDL(@"Нажмите для подробных настроек") : nil;
+}
+
+- (void)setHighlighted:(BOOL)h {
+    [super setHighlighted:h];
+    CLDBentoApplyPressSpring(self, h, 0.96);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.bounds.size.width < 10) return;
+    if (!CGRectEqualToRect(_lastBounds, self.bounds)) {
+        _lastBounds = self.bounds;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _bgGrad.frame = _bgClip.bounds;
+        _cornerGlow.frame = _bgClip.bounds;
+        [CATransaction commit];
+        self.layer.shadowPath = (self.layer.shadowOpacity > 0.01)
+            ? [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.layer.cornerRadius].CGPath
+            : nil;
+    }
+    CLDNewYearApplySnowCap(self, 22, 5.5, CLDNewYearEnabled());
+}
+
+- (void)updateSubtitle:(NSString *)subtitle {
+    _subLabel.text = subtitle;
+    self.accessibilityValue = [NSString stringWithFormat:@"%@ · %@", _on ? CLDL(@"Включено") : CLDL(@"Выключено"), subtitle ?: @""];
+}
+
+- (void)setOn:(BOOL)on animated:(BOOL)animated {
+    _on = on;
+    if (_miniSwitch) [_miniSwitch setOn:on animated:animated];
+    if (_sealToggle) [_sealToggle setOn:on animated:animated];
+    [self paintState:on animated:animated];
+}
+
+- (void)paintState:(BOOL)on animated:(BOOL)animated {
+    CLDTheme *t = CLDTheme.shared;
+    BOOL nothing = (t.design == CLDDesignNothing);
+    BOOL glass = (t.design == CLDDesignGlass);
+    BOOL ny = (t.design == CLDDesignNewYear);
+    UIColor *accent = nothing ? t.textPrimary : (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] : t.accentBright);
+
+    UIColor *cTop, *cBot, *borderC, *glowC, *icBg, *icBorder, *icTint, *dotC;
+    if (nothing) {
+        cTop = on ? CLDBentoMix(t.surface, t.textPrimary, 0.10) : t.surface;
+        cBot = on ? CLDBentoMix(t.surface, t.textPrimary, 0.04) : t.surface;
+        borderC = on ? [t.textPrimary colorWithAlphaComponent:0.55] : t.hairline;
+        glowC = [t.textPrimary colorWithAlphaComponent:on ? 0.08 : 0.0];
+        icBg = [t.textPrimary colorWithAlphaComponent:on ? 0.16 : 0.07];
+        icBorder = [t.textPrimary colorWithAlphaComponent:on ? 0.42 : 0.16];
+        icTint = t.textPrimary;
+        dotC = on ? t.textPrimary : [t.textMuted colorWithAlphaComponent:0.35];
+    } else if (glass) {
+        cTop = on ? [accent colorWithAlphaComponent:0.25] : [UIColor colorWithWhite:1 alpha:0.09];
+        cBot = on ? [accent colorWithAlphaComponent:0.12] : [UIColor colorWithWhite:1 alpha:0.04];
+        borderC = on ? [accent colorWithAlphaComponent:0.58] : [UIColor colorWithWhite:1 alpha:0.17];
+        glowC = [accent colorWithAlphaComponent:on ? 0.28 : 0.04];
+        icBg = [accent colorWithAlphaComponent:on ? 0.30 : 0.12];
+        icBorder = [accent colorWithAlphaComponent:on ? 0.62 : 0.22];
+        icTint = on ? UIColor.whiteColor : accent;
+        dotC = on ? [CLDTheme colorFromHex:0x34D399] : [t.textMuted colorWithAlphaComponent:0.35];
+    } else {
+        cTop = on ? CLDBentoMix(t.surface2 ?: t.surface, accent, 0.22) : (t.surface2 ?: t.surface);
+        cBot = on ? CLDBentoMix(t.surface, accent, 0.09) : CLDBentoMix(t.surface, t.bg, 0.24);
+        borderC = on ? [accent colorWithAlphaComponent:0.55] : [accent colorWithAlphaComponent:0.16];
+        glowC = [accent colorWithAlphaComponent:on ? 0.26 : 0.05];
+        icBg = on ? accent : [accent colorWithAlphaComponent:0.14];
+        icBorder = [accent colorWithAlphaComponent:on ? 0.85 : 0.26];
+        icTint = on ? (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg] : (t.accentPillFg ?: t.bg)) : accent;
+        dotC = on ? [CLDTheme colorFromHex:0x34D399] : [t.textMuted colorWithAlphaComponent:0.35];
+    }
+
+    BOOL wantShadow = on && !nothing;
+    void (^apply)(void) = ^{
+        self->_bgGrad.colors = @[(id)cTop.CGColor, (id)cBot.CGColor];
+        self->_cornerGlow.colors = @[(id)glowC.CGColor, (id)UIColor.clearColor.CGColor];
+        self.layer.borderColor = borderC.CGColor;
+        self.layer.shadowColor = wantShadow ? accent.CGColor : UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = wantShadow ? 0.18 : 0.0;
+        self.layer.shadowRadius = 12;
+        self.layer.shadowOffset = CGSizeMake(0, 5);
+        self.layer.shadowPath = (wantShadow && self.bounds.size.width > 10)
+            ? [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:self.layer.cornerRadius].CGPath
+            : nil;
+        self->_iconBox.backgroundColor = icBg;
+        self->_iconBox.layer.borderColor = icBorder.CGColor;
+        self->_iconView.tintColor = icTint;
+        self->_titleLabel.textColor = t.textPrimary;
+        self->_subLabel.textColor = on ? [t.textPrimary colorWithAlphaComponent:0.74] : t.textMuted;
+        if (self->_statusDot) self->_statusDot.backgroundColor = dotC;
+        if (self->_chevron) self->_chevron.tintColor = [t.textMuted colorWithAlphaComponent:0.70];
+    };
+    self.accessibilityLabel = _titleLabel.text ?: @"";
+    self.accessibilityValue = [NSString stringWithFormat:@"%@ · %@", on ? CLDL(@"Включено") : CLDL(@"Выключено"), _subLabel.text ?: @""];
+
+    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.26 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
+    } else {
+        apply();
+    }
+}
+
+- (void)switchFlipped {
+    _on = _miniSwitch ? _miniSwitch.isOn : _sealToggle.isOn;
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [self paintState:_on animated:YES];
+    if (self.onToggle) self.onToggle(_on);
+}
+
+- (void)cardTapped {
+    if (self.onTapCard) {
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - _lastCardTapAt < 0.28) return;
+        _lastCardTapAt = now;
+        [[UISelectionFeedbackGenerator new] selectionChanged];
+        self.onTapCard();
+    } else {
+        BOOL next = !_on;
+        if (_miniSwitch) [_miniSwitch setOn:next animated:YES];
+        if (_sealToggle) [_sealToggle setOn:next animated:YES];
+        [self switchFlipped];
+    }
+}
 @end
-@implementation CLDBentoScallopButton {
-    CAShapeLayer *_ring;
+
+#pragma mark - CLDBentoAppearanceCard (Original MeowTok «Стиль и тема» Studio)
+
+@interface CLDSignatureThemeTile : UIControl
+@end
+
+@implementation CLDSignatureThemeTile {
+    CAGradientLayer *_grad;
     CGRect _lastBounds;
 }
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        _ring = [CAShapeLayer layer];
-        _ring.lineWidth = 1.6;
-        [self.layer insertSublayer:_ring atIndex:0];
+- (instancetype)initWithTitle:(NSString *)title
+                       symbol:(NSString *)symbol
+                     topColor:(UIColor *)c1
+                     botColor:(UIColor *)c2
+                     selected:(BOOL)selected
+                    monospace:(BOOL)monospace {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        CLDTheme *t = CLDTheme.shared;
+        BOOL nothing = (t.design == CLDDesignNothing);
+        UIColor *ringColor = nothing ? t.textPrimary : t.accentBright;
+
+        self.layer.cornerRadius = 15;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.clipsToBounds = YES;
+        self.layer.borderWidth = selected ? 1.8 : 1.0;
+        self.layer.borderColor = (selected ? ringColor : [UIColor colorWithWhite:1 alpha:0.14]).CGColor;
+
+        _grad = [CAGradientLayer layer];
+        _grad.colors = @[(id)c1.CGColor, (id)c2.CGColor];
+        _grad.startPoint = CGPointMake(0.1, 0.0);
+        _grad.endPoint = CGPointMake(0.9, 1.0);
+        [self.layer addSublayer:_grad];
+
+        UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold]]];
+        iv.tintColor = selected ? ringColor : [UIColor colorWithWhite:1 alpha:0.78];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.userInteractionEnabled = NO;
+        iv.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:iv];
+
+        UILabel *lbl = [UILabel new];
+        lbl.text = title;
+        lbl.font = monospace
+            ? [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightBold]
+            : [t displayFontOfSize:11 weight:UIFontWeightBold];
+        lbl.textColor = selected ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:0.78];
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.adjustsFontSizeToFitWidth = YES;
+        lbl.minimumScaleFactor = 0.72;
+        lbl.userInteractionEnabled = NO;
+        lbl.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:lbl];
+
+        if (selected) {
+            UIView *chk = [UIView new];
+            chk.backgroundColor = ringColor;
+            chk.layer.cornerRadius = 7;
+            chk.userInteractionEnabled = NO;
+            chk.translatesAutoresizingMaskIntoConstraints = NO;
+            UIImageView *civ = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark"
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:8 weight:UIImageSymbolWeightHeavy]]];
+            civ.tintColor = nothing ? t.bg : (t.accentPillFg ?: t.bg);
+            civ.translatesAutoresizingMaskIntoConstraints = NO;
+            [chk addSubview:civ];
+            [self addSubview:chk];
+            [NSLayoutConstraint activateConstraints:@[
+                [chk.topAnchor constraintEqualToAnchor:self.topAnchor constant:5],
+                [chk.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-5],
+                [chk.widthAnchor constraintEqualToConstant:14],
+                [chk.heightAnchor constraintEqualToConstant:14],
+                [civ.centerXAnchor constraintEqualToAnchor:chk.centerXAnchor],
+                [civ.centerYAnchor constraintEqualToAnchor:chk.centerYAnchor],
+            ]];
+        }
+
+        [NSLayoutConstraint activateConstraints:@[
+            [iv.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [iv.topAnchor constraintEqualToAnchor:self.topAnchor constant:12],
+            [lbl.topAnchor constraintEqualToAnchor:iv.bottomAnchor constant:6],
+            [lbl.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:4],
+            [lbl.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-4],
+        ]];
+
+        self.isAccessibilityElement = YES;
+        self.accessibilityLabel = title;
+        self.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
     }
     return self;
 }
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
-    CLDBentoApplyPressSpring(self, h, 0.90);
+    CLDBentoApplyPressSpring(self, h, 0.92);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (CGRectEqualToRect(_lastBounds, self.bounds) || self.bounds.size.width < 4) return;
-    _lastBounds = self.bounds;
-    CLDTheme *t = CLDTheme.shared;
-    BOOL nothing = (t.design == CLDDesignNothing);
-    _ring.frame = self.bounds;
-    _ring.path = [CLDShapes sparkPathInRect:CGRectInset(self.bounds, 1.5, 1.5) lobes:10 amplitude:0.075].CGPath;
-    _ring.fillColor = (nothing ? [t.textPrimary colorWithAlphaComponent:0.08] : [t.accentBright colorWithAlphaComponent:0.14]).CGColor;
-    _ring.strokeColor = (nothing ? [t.textPrimary colorWithAlphaComponent:0.42] : [t.accentBright colorWithAlphaComponent:0.52]).CGColor;
+    if (!CGRectEqualToRect(_lastBounds, self.bounds)) {
+        _lastBounds = self.bounds;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _grad.frame = self.bounds;
+        [CATransaction commit];
+    }
 }
 @end
 
-@interface CLDBentoSwatchOrb : UIControl
-@property (nonatomic, assign) BOOL chosen;
-@property (nonatomic, strong) UIColor *c1;
-@property (nonatomic, strong) UIColor *c2;
+@interface CLDSignatureSquircleSwatch : UIControl
 @end
 
-@implementation CLDBentoSwatchOrb {
+@implementation CLDSignatureSquircleSwatch {
     CAGradientLayer *_grad;
-    CAShapeLayer *_ring;
+    UIView *_ringView;
+    BOOL _chosen;
     CGRect _lastBounds;
 }
-- (instancetype)initWithColor1:(UIColor *)c1 color2:(UIColor *)c2 chosen:(BOOL)chosen {
+
+- (instancetype)initWithColor1:(UIColor *)c1 color2:(UIColor *)c2 chosen:(BOOL)chosen isCustom:(BOOL)isCustom {
     if ((self = [super initWithFrame:CGRectZero])) {
-        _c1 = c1; _c2 = c2; _chosen = chosen;
+        _chosen = chosen;
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+
+        _ringView = [UIView new];
+        _ringView.userInteractionEnabled = NO;
+        _ringView.layer.cornerRadius = 13;
+        _ringView.layer.cornerCurve = kCACornerCurveContinuous;
+        _ringView.layer.borderWidth = chosen ? 2.0 : 0.0;
+        _ringView.layer.borderColor = CLDTheme.shared.textPrimary.CGColor;
+        _ringView.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_ringView];
+
         _grad = [CAGradientLayer layer];
-        _grad.startPoint = CGPointMake(0.15, 0.05);
-        _grad.endPoint = CGPointMake(0.85, 0.95);
+        _grad.startPoint = CGPointMake(0.0, 0.0);
+        _grad.endPoint = CGPointMake(1.0, 1.0);
         _grad.colors = @[(id)c1.CGColor, (id)c2.CGColor];
+        _grad.cornerRadius = chosen ? 9.5 : 11.5;
+        _grad.cornerCurve = kCACornerCurveContinuous;
+        _grad.masksToBounds = YES;
         [self.layer addSublayer:_grad];
 
-        _ring = [CAShapeLayer layer];
-        _ring.fillColor = UIColor.clearColor.CGColor;
-        _ring.lineWidth = 2.0;
-        [self.layer addSublayer:_ring];
+        if (chosen || isCustom) {
+            NSString *sym = isCustom ? @"eyedropper" : @"checkmark";
+            UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:sym
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12.5 weight:UIImageSymbolWeightHeavy]]];
+            iv.tintColor = UIColor.whiteColor;
+            iv.userInteractionEnabled = NO;
+            iv.layer.shadowColor = UIColor.blackColor.CGColor;
+            iv.layer.shadowOpacity = 0.35;
+            iv.layer.shadowRadius = 2;
+            iv.layer.shadowOffset = CGSizeZero;
+            iv.translatesAutoresizingMaskIntoConstraints = NO;
+            [self addSubview:iv];
+            [NSLayoutConstraint activateConstraints:@[
+                [iv.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+                [iv.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            ]];
+        }
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_ringView.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [_ringView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+            [_ringView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [_ringView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        ]];
     }
     return self;
 }
+
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
     CLDBentoApplyPressSpring(self, h, 0.86);
 }
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (CGRectEqualToRect(_lastBounds, self.bounds) || self.bounds.size.width < 4) return;
     _lastBounds = self.bounds;
-    CLDTheme *t = CLDTheme.shared;
-    CGFloat pad = _chosen ? 4.5 : 1.5;
-    CGRect inner = CGRectInset(self.bounds, pad, pad);
-    _grad.frame = inner;
-    _grad.cornerRadius = inner.size.width / 2;
-    _ring.frame = self.bounds;
-    _ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(self.bounds, 1.0, 1.0)].CGPath;
-    _ring.strokeColor = _chosen ? t.textPrimary.CGColor : UIColor.clearColor.CGColor;
+    CGFloat pad = _chosen ? 3.5 : 1.0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _grad.frame = CGRectInset(self.bounds, pad, pad);
+    [CATransaction commit];
 }
 @end
 
 @implementation CLDBentoAppearanceCard {
-    NSArray<NSLayoutConstraint *> *_orbSizeConstraints;
+    NSArray<NSLayoutConstraint *> *_swatchSizeConstraints;
     CGFloat _lastWidth;
 }
+
 - (instancetype)initWithSelectedAccentIndex:(NSInteger)accentIdx
                              selectedDesign:(NSInteger)designIdx
+                                 accentName:(NSString *)accentName
                                  onTapFonts:(void (^)(void))onTapFonts
                               onTapSettings:(void (^)(void))onTapSettings
                                onPickAccent:(void (^)(NSInteger))onPickAccent
@@ -713,157 +1009,180 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         CLDTheme *t = CLDTheme.shared;
         BOOL nothing = (t.design == CLDDesignNothing);
         BOOL glass = (t.design == CLDDesignGlass);
-        self.backgroundColor = glass ? [UIColor colorWithWhite:1 alpha:0.08] : t.surface;
-        self.layer.cornerRadius = 26;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.layer.borderWidth = 1.1;
-        self.layer.borderColor = (nothing ? t.hairline : (glass ? [UIColor colorWithWhite:1 alpha:0.20] : [t.accentBright colorWithAlphaComponent:0.22])).CGColor;
+        UIColor *accent = nothing ? t.textPrimary : t.accentBright;
 
-        // Top row: scalloped Aa button + title + gear button
-        CLDBentoScallopButton *aaBtn = [CLDBentoScallopButton new];
-        aaBtn.translatesAutoresizingMaskIntoConstraints = NO;
-        aaBtn.isAccessibilityElement = YES;
-        aaBtn.accessibilityLabel = CLDL(@"Шрифт");
-        aaBtn.accessibilityTraits = UIAccessibilityTraitButton;
-        UILabel *aaLbl = [UILabel new];
-        aaLbl.text = @"Aa";
-        aaLbl.font = [t displayFontOfSize:18 weight:UIFontWeightBold];
-        aaLbl.textColor = t.textPrimary;
-        aaLbl.userInteractionEnabled = NO;
-        aaLbl.translatesAutoresizingMaskIntoConstraints = NO;
-        [aaBtn addSubview:aaLbl];
-        [NSLayoutConstraint activateConstraints:@[
-            [aaLbl.centerXAnchor constraintEqualToAnchor:aaBtn.centerXAnchor],
-            [aaLbl.centerYAnchor constraintEqualToAnchor:aaBtn.centerYAnchor],
-        ]];
-        [aaBtn addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
-            [[UISelectionFeedbackGenerator new] selectionChanged];
-            if (onTapFonts) onTapFonts();
-        }] forControlEvents:UIControlEventTouchUpInside];
+        self.backgroundColor = glass ? [UIColor colorWithWhite:1 alpha:0.08] : t.surface;
+        self.layer.cornerRadius = 24;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 1.05;
+        self.layer.borderColor = (nothing ? t.hairline : (glass ? [UIColor colorWithWhite:1 alpha:0.20] : [accent colorWithAlphaComponent:0.22])).CGColor;
+
+        // 1. Header: paintbrush squircle badge + title + right-side compact capsule chips (Aa | Ещё ›)
+        UIView *icBadge = CLDSignatureIconBadge(@"paintpalette.fill", 34, 15.5, accent,
+                                                [accent colorWithAlphaComponent:nothing ? 0.10 : 0.16],
+                                                [accent colorWithAlphaComponent:nothing ? 0.25 : 0.34], nil);
 
         UILabel *title = [UILabel new];
-        title.text = CLDL(@"Оформление");
-        title.font = [t displayFontOfSize:18 weight:UIFontWeightBold];
+        title.text = CLDL(@"Стиль и тема");
+        title.font = [t displayFontOfSize:16.5 weight:UIFontWeightBold];
         title.textColor = t.textPrimary;
         title.translatesAutoresizingMaskIntoConstraints = NO;
 
-        UILabel *sub = [UILabel new];
-        sub.text = CLDL(@"Акцент, стиль и шрифты");
-        sub.font = [t bodyFontOfSize:12 weight:UIFontWeightRegular];
-        sub.textColor = t.textMuted;
-        sub.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButton *(^mkHeaderChip)(NSString *, NSString *, void (^)(void)) = ^UIButton *(NSString *text, NSString *sym, void (^tap)(void)) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+            b.translatesAutoresizingMaskIntoConstraints = NO;
+            [b setTitle:text forState:UIControlStateNormal];
+            b.titleLabel.font = [t displayFontOfSize:12 weight:UIFontWeightBold];
+            [b setTitleColor:t.textPrimary forState:UIControlStateNormal];
+            if (sym.length) {
+                [b setImage:[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]] forState:UIControlStateNormal];
+                b.tintColor = accent;
+                b.imageEdgeInsets = UIEdgeInsetsMake(0, -3, 0, 3);
+            }
+            b.backgroundColor = nothing ? [t.textPrimary colorWithAlphaComponent:0.08] : (glass ? [UIColor colorWithWhite:1 alpha:0.10] : [accent colorWithAlphaComponent:0.13]);
+            b.layer.cornerRadius = 14;
+            b.layer.cornerCurve = kCACornerCurveContinuous;
+            b.layer.borderWidth = 0.8;
+            b.layer.borderColor = (nothing ? t.hairline : [accent colorWithAlphaComponent:0.26]).CGColor;
+            b.contentEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 10);
+            [b addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+                [[UISelectionFeedbackGenerator new] selectionChanged];
+                if (tap) tap();
+            }] forControlEvents:UIControlEventTouchUpInside];
+            return b;
+        };
 
-        UIButton *gear = [UIButton buttonWithType:UIButtonTypeSystem];
-        gear.translatesAutoresizingMaskIntoConstraints = NO;
-        [gear setImage:[UIImage systemImageNamed:@"gearshape.fill"
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
-        gear.tintColor = nothing ? t.textPrimary : t.accentBright;
-        gear.backgroundColor = nothing ? [t.textPrimary colorWithAlphaComponent:0.08] : [t.accentBright colorWithAlphaComponent:0.15];
-        gear.layer.cornerRadius = 19;
-        gear.layer.cornerCurve = kCACornerCurveContinuous;
-        gear.accessibilityLabel = CLDL(@"Настройки оформления");
-        [gear addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
-            [[UISelectionFeedbackGenerator new] selectionChanged];
-            if (onTapSettings) onTapSettings();
-        }] forControlEvents:UIControlEventTouchUpInside];
+        UIButton *fontChip = mkHeaderChip(@"Aa", nil, onTapFonts);
+        fontChip.accessibilityLabel = CLDL(@"Шрифт");
+        UIButton *allChip = mkHeaderChip(CLDL(@"Ещё"), @"slider.horizontal.3", onTapSettings);
+        allChip.accessibilityLabel = CLDL(@"Настройки оформления");
 
-        // Dual-tone gradient accent palette capsule (matches kAccentOrder: 0 Green, 1 Purple, 2 Blue, 3 Amber, 4 Cloud, 6 Custom)
-        UIView *swatchPill = [UIView new];
-        swatchPill.translatesAutoresizingMaskIntoConstraints = NO;
-        swatchPill.backgroundColor = glass ? [UIColor colorWithWhite:1 alpha:0.06] : [(t.surface2 ?: t.bg) colorWithAlphaComponent:0.72];
-        swatchPill.layer.cornerRadius = 23;
-        swatchPill.layer.cornerCurve = kCACornerCurveContinuous;
-        swatchPill.layer.borderWidth = 1.0;
-        swatchPill.layer.borderColor = (nothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.26]).CGColor;
+        // 2. 4-Column Visual Theme Mini-Cards (Material | Glass | Nothing | New Year)
+        UIStackView *themeRow = [UIStackView new];
+        themeRow.axis = UILayoutConstraintAxisHorizontal;
+        themeRow.distribution = UIStackViewDistributionFillEqually;
+        themeRow.spacing = 7;
+        themeRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+        NSArray<NSDictionary *> *themes = @[
+            @{ @"t": @"Material", @"s": @"square.grid.2x2.fill",   @"c1": @(0x242038), @"c2": @(0x171425), @"m": @NO },
+            @{ @"t": @"Glass",    @"s": @"drop.fill",              @"c1": @(0x223044), @"c2": @(0x111926), @"m": @NO },
+            @{ @"t": @"Nothing",  @"s": @"circle.grid.2x2.fill",   @"c1": @(0x18181A), @"c2": @(0x0C0C0E), @"m": @YES },
+            @{ @"t": @"New Year", @"s": @"snowflake",              @"c1": @(0x142A40), @"c2": @(0x2A1522), @"m": @NO },
+        ];
+        for (NSInteger i = 0; i < (NSInteger)themes.count; i++) {
+            NSDictionary *th = themes[(NSUInteger)i];
+            CLDSignatureThemeTile *tile = [[CLDSignatureThemeTile alloc]
+                initWithTitle:th[@"t"]
+                       symbol:th[@"s"]
+                     topColor:[CLDTheme colorFromHex:[th[@"c1"] unsignedIntValue]]
+                     botColor:[CLDTheme colorFromHex:[th[@"c2"] unsignedIntValue]]
+                     selected:(designIdx == i)
+                    monospace:[th[@"m"] boolValue]];
+            NSInteger idx = i;
+            [tile addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+                [[UISelectionFeedbackGenerator new] selectionChanged];
+                if (onPickDesign) onPickDesign(idx);
+            }] forControlEvents:UIControlEventTouchUpInside];
+            [themeRow addArrangedSubview:tile];
+        }
+
+        // 3. Hairline divider + Accent header + 6 Rounded-Square (Squircle) Swatches
+        UIView *sep = [UIView new];
+        sep.translatesAutoresizingMaskIntoConstraints = NO;
+        sep.backgroundColor = nothing ? t.hairline : [UIColor colorWithWhite:1 alpha:0.08];
+
+        UILabel *accCaption = [UILabel new];
+        accCaption.text = CLDL(@"Акцентный цвет");
+        accCaption.font = [t bodyFontOfSize:12 weight:UIFontWeightSemibold];
+        accCaption.textColor = t.textMuted;
+        accCaption.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UILabel *accPill = [UILabel new];
+        accPill.text = [NSString stringWithFormat:@"  %@  ", accentName.length ? accentName : CLDL(@"Облако")];
+        accPill.font = [t displayFontOfSize:11 weight:UIFontWeightBold];
+        accPill.textColor = accent;
+        accPill.backgroundColor = [accent colorWithAlphaComponent:nothing ? 0.10 : 0.15];
+        accPill.layer.cornerRadius = 9;
+        accPill.layer.cornerCurve = kCACornerCurveContinuous;
+        accPill.clipsToBounds = YES;
+        accPill.translatesAutoresizingMaskIntoConstraints = NO;
 
         UIStackView *swatches = [UIStackView new];
         swatches.axis = UILayoutConstraintAxisHorizontal;
         swatches.distribution = UIStackViewDistributionEqualSpacing;
         swatches.alignment = UIStackViewAlignmentCenter;
         swatches.translatesAutoresizingMaskIntoConstraints = NO;
-        [swatchPill addSubview:swatches];
-        [NSLayoutConstraint activateConstraints:@[
-            [swatches.topAnchor constraintEqualToAnchor:swatchPill.topAnchor constant:5],
-            [swatches.bottomAnchor constraintEqualToAnchor:swatchPill.bottomAnchor constant:-5],
-            [swatches.leadingAnchor constraintEqualToAnchor:swatchPill.leadingAnchor constant:10],
-            [swatches.trailingAnchor constraintEqualToAnchor:swatchPill.trailingAnchor constant:-10],
-        ]];
 
-        // Pairs (accentOrderRow, hex1, hex2): Cloud (MeowTok), Purple, Blue, Green, Amber, Custom
-        const NSInteger orbRows[] = { 4, 1, 2, 0, 3, 6 };
-        const uint32_t orbC1[]    = { 0x8B5CF6, 0xF472B6, 0x60A5FA, 0x34D399, 0xFBBF24, 0xEC4899 };
-        const uint32_t orbC2[]    = { 0xDDD6FE, 0xC084FC, 0xBAE6FD, 0xA7F3D0, 0xFDE68A, 0x38BDF8 };
-        NSArray<NSString *> *orbNames = @[CLDL(@"Облако"), CLDL(@"Фиолетовый"), CLDL(@"Синий"), CLDL(@"Зелёный"), CLDL(@"Янтарный"), CLDL(@"Свой цвет")];
-        NSMutableArray<NSLayoutConstraint *> *orbSizes = [NSMutableArray arrayWithCapacity:12];
+        // Order: Cloud (4), Purple (1), Blue (2), Green (0), Amber (3), Custom (6)
+        const NSInteger swRows[] = { 4, 1, 2, 0, 3, 6 };
+        const uint32_t swC1[]    = { 0x7C3AED, 0xDB2777, 0x2563EB, 0x059669, 0xD97706, 0xEC4899 };
+        const uint32_t swC2[]    = { 0xA78BFA, 0xF472B6, 0x60A5FA, 0x34D399, 0xFBBF24, 0x38BDF8 };
+        NSArray<NSString *> *swNames = @[CLDL(@"Облако"), CLDL(@"Фиолетовый"), CLDL(@"Синий"), CLDL(@"Зелёный"), CLDL(@"Янтарный"), CLDL(@"Свой цвет")];
+        NSMutableArray<NSLayoutConstraint *> *szList = [NSMutableArray arrayWithCapacity:12];
         for (int i = 0; i < 6; i++) {
-            NSInteger row = orbRows[i];
+            NSInteger row = swRows[i];
             BOOL chosen = (accentIdx == row);
-            CLDBentoSwatchOrb *orb = [[CLDBentoSwatchOrb alloc] initWithColor1:[CLDTheme colorFromHex:orbC1[i]]
-                                                                        color2:[CLDTheme colorFromHex:orbC2[i]]
-                                                                        chosen:chosen];
-            orb.translatesAutoresizingMaskIntoConstraints = NO;
-            orb.isAccessibilityElement = YES;
-            orb.accessibilityLabel = orbNames[(NSUInteger)i];
-            orb.accessibilityTraits = UIAccessibilityTraitButton | (chosen ? UIAccessibilityTraitSelected : 0);
-            NSLayoutConstraint *wc = [orb.widthAnchor constraintEqualToConstant:36];
-            NSLayoutConstraint *hc = [orb.heightAnchor constraintEqualToConstant:36];
+            CLDSignatureSquircleSwatch *sw = [[CLDSignatureSquircleSwatch alloc]
+                initWithColor1:[CLDTheme colorFromHex:swC1[i]]
+                        color2:[CLDTheme colorFromHex:swC2[i]]
+                        chosen:chosen
+                      isCustom:(row == 6)];
+            sw.isAccessibilityElement = YES;
+            sw.accessibilityLabel = swNames[(NSUInteger)i];
+            sw.accessibilityTraits = UIAccessibilityTraitButton | (chosen ? UIAccessibilityTraitSelected : 0);
+            NSLayoutConstraint *wc = [sw.widthAnchor constraintEqualToConstant:38];
+            NSLayoutConstraint *hc = [sw.heightAnchor constraintEqualToConstant:38];
             wc.active = YES; hc.active = YES;
-            [orbSizes addObject:wc]; [orbSizes addObject:hc];
-            if (row == 6) {
-                UIImageView *plus = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"eyedropper"
-                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold]]];
-                plus.tintColor = UIColor.whiteColor;
-                plus.userInteractionEnabled = NO;
-                plus.translatesAutoresizingMaskIntoConstraints = NO;
-                [orb addSubview:plus];
-                [NSLayoutConstraint activateConstraints:@[
-                    [plus.centerXAnchor constraintEqualToAnchor:orb.centerXAnchor],
-                    [plus.centerYAnchor constraintEqualToAnchor:orb.centerYAnchor],
-                ]];
-            }
-            [orb addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+            [szList addObject:wc]; [szList addObject:hc];
+            [sw addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
                 [[UISelectionFeedbackGenerator new] selectionChanged];
                 if (onPickAccent) onPickAccent(row);
             }] forControlEvents:UIControlEventTouchUpInside];
-            [swatches addArrangedSubview:orb];
+            [swatches addArrangedSubview:sw];
         }
-        _orbSizeConstraints = orbSizes;
+        _swatchSizeConstraints = szList;
 
-        // Bottom row: expressive sliding segmented control for Design Systems
-        CLDSegments *seg = [[CLDSegments alloc] initWithLabels:@[@"Material 3", @"Glass", @"NOTHING", @"❄️"] chosen:designIdx];
-        seg.translatesAutoresizingMaskIntoConstraints = NO;
-        seg.onPick = ^(NSInteger i) { if (onPickDesign) onPickDesign(i); };
-
-        for (UIView *v in @[aaBtn, title, sub, gear, swatchPill, seg]) [self addSubview:v];
+        for (UIView *v in @[icBadge, title, fontChip, allChip, themeRow, sep, accCaption, accPill, swatches]) [self addSubview:v];
         [NSLayoutConstraint activateConstraints:@[
-            [aaBtn.topAnchor constraintEqualToAnchor:self.topAnchor constant:16],
-            [aaBtn.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
-            [aaBtn.widthAnchor constraintEqualToConstant:46],
-            [aaBtn.heightAnchor constraintEqualToConstant:46],
+            [icBadge.topAnchor constraintEqualToAnchor:self.topAnchor constant:14],
+            [icBadge.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
 
-            [gear.centerYAnchor constraintEqualToAnchor:aaBtn.centerYAnchor],
-            [gear.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
-            [gear.widthAnchor constraintEqualToConstant:38],
-            [gear.heightAnchor constraintEqualToConstant:38],
+            [allChip.centerYAnchor constraintEqualToAnchor:icBadge.centerYAnchor],
+            [allChip.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+            [allChip.heightAnchor constraintEqualToConstant:28],
 
-            [title.leadingAnchor constraintEqualToAnchor:aaBtn.trailingAnchor constant:12],
-            [title.trailingAnchor constraintLessThanOrEqualToAnchor:gear.leadingAnchor constant:-10],
-            [title.topAnchor constraintEqualToAnchor:aaBtn.topAnchor constant:3],
+            [fontChip.centerYAnchor constraintEqualToAnchor:icBadge.centerYAnchor],
+            [fontChip.trailingAnchor constraintEqualToAnchor:allChip.leadingAnchor constant:-6],
+            [fontChip.heightAnchor constraintEqualToConstant:28],
 
-            [sub.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-            [sub.trailingAnchor constraintLessThanOrEqualToAnchor:gear.leadingAnchor constant:-10],
-            [sub.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:1],
+            [title.leadingAnchor constraintEqualToAnchor:icBadge.trailingAnchor constant:10],
+            [title.centerYAnchor constraintEqualToAnchor:icBadge.centerYAnchor],
+            [title.trailingAnchor constraintLessThanOrEqualToAnchor:fontChip.leadingAnchor constant:-8],
 
-            [swatchPill.topAnchor constraintEqualToAnchor:aaBtn.bottomAnchor constant:14],
-            [swatchPill.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
-            [swatchPill.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
-            [swatchPill.heightAnchor constraintEqualToConstant:46],
+            [themeRow.topAnchor constraintEqualToAnchor:icBadge.bottomAnchor constant:13],
+            [themeRow.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+            [themeRow.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+            [themeRow.heightAnchor constraintEqualToConstant:62],
 
-            [seg.topAnchor constraintEqualToAnchor:swatchPill.bottomAnchor constant:12],
-            [seg.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
-            [seg.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
-            [seg.heightAnchor constraintEqualToConstant:42],
-            [seg.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-14],
+            [sep.topAnchor constraintEqualToAnchor:themeRow.bottomAnchor constant:13],
+            [sep.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+            [sep.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+            [sep.heightAnchor constraintEqualToConstant:0.6],
+
+            [accCaption.topAnchor constraintEqualToAnchor:sep.bottomAnchor constant:11],
+            [accCaption.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+
+            [accPill.centerYAnchor constraintEqualToAnchor:accCaption.centerYAnchor],
+            [accPill.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+            [accPill.heightAnchor constraintEqualToConstant:20],
+            [accCaption.trailingAnchor constraintLessThanOrEqualToAnchor:accPill.leadingAnchor constant:-8],
+
+            [swatches.topAnchor constraintEqualToAnchor:accCaption.bottomAnchor constant:10],
+            [swatches.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+            [swatches.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+            [swatches.heightAnchor constraintEqualToConstant:40],
+            [swatches.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-14],
         ]];
     }
     return self;
@@ -874,235 +1193,303 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
     CGFloat W = self.bounds.size.width;
     if (W > 40 && fabs(W - _lastWidth) > 1.0) {
         _lastWidth = W;
-        // Adapt swatch orb diameter smoothly for compact 320..355 pt widths so 6 orbs always have generous breathing room.
-        CGFloat avail = W - 48.0;
-        CGFloat sz = MIN(36.0, MAX(30.0, floor((avail - 30.0) / 6.0)));
-        for (NSLayoutConstraint *c in _orbSizeConstraints) c.constant = sz;
+        CGFloat avail = W - 28.0;
+        CGFloat sz = MIN(38.0, MAX(31.0, floor((avail - 35.0) / 6.0)));
+        for (NSLayoutConstraint *c in _swatchSizeConstraints) c.constant = sz;
     }
-    CLDNewYearApplySnowCap(self, 26, 7.0, CLDNewYearEnabled());
+    CLDNewYearApplySnowCap(self, 24, 6.5, CLDNewYearEnabled());
 }
 @end
 
-#pragma mark - CLDBentoSectionCard
+#pragma mark - CLDBentoSectionCard (MeowTok Layered Icon-Chip + Soft Corner Glow + Live Micro-Pills)
 
 @implementation CLDBentoSectionCard {
     UIView *_bgClip;
     CAGradientLayer *_bgGrad;
-    CAShapeLayer *_scallopRing;
-    UIImageView *_watermark;
-    CLDBentoKonataWaveView *_waveView;
-    UILabel *_titleLabel;
-    UILabel *_subLabel;
-    CLDBentoTone _tone;
-    BOOL _alignBottom;
+    CAGradientLayer *_cornerGlow;
     CGRect _lastBounds;
 }
 
 - (instancetype)initWithTitle:(NSString *)title
                      subtitle:(NSString *)subtitle
-              watermarkSymbol:(NSString *)symbol
+                       symbol:(NSString *)symbol
                          tone:(CLDBentoTone)tone
-                 scallopBadge:(BOOL)scallopBadge
-                   konataWave:(BOOL)konataWave
-                  alignBottom:(BOOL)alignBottom {
+                       layout:(CLDBentoCardLayout)layout
+                    badgeText:(NSString *)badgeText
+                   liveBadges:(NSArray<NSDictionary *> *)liveBadges {
     if ((self = [super initWithFrame:CGRectZero])) {
-        _tone = tone;
-        _alignBottom = alignBottom;
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        self.layer.cornerRadius = 26;
+        CGFloat radius = (layout == CLDBentoCardLayoutHeroWide) ? 26 : 22;
+        self.layer.cornerRadius = radius;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 1.05;
 
         _bgClip = [UIView new];
         _bgClip.userInteractionEnabled = NO;
         _bgClip.clipsToBounds = YES;
-        _bgClip.layer.cornerRadius = 26;
+        _bgClip.layer.cornerRadius = radius;
         _bgClip.layer.cornerCurve = kCACornerCurveContinuous;
         _bgClip.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_bgClip];
 
         _bgGrad = [CAGradientLayer layer];
-        _bgGrad.name = @"cld.bentoSecGrad";
         _bgGrad.startPoint = CGPointMake(0.0, 0.0);
         _bgGrad.endPoint = CGPointMake(1.0, 1.0);
         [_bgClip.layer addSublayer:_bgGrad];
 
+        _cornerGlow = [CAGradientLayer layer];
+        _cornerGlow.type = kCAGradientLayerRadial;
+        _cornerGlow.startPoint = CGPointMake(0.10, 0.10);
+        _cornerGlow.endPoint = CGPointMake(0.90, 0.90);
+        [_bgClip.layer addSublayer:_cornerGlow];
+
         CLDTheme *t = CLDTheme.shared;
-        BOOL ny = (t.design == CLDDesignNewYear);
         BOOL nothing = (t.design == CLDDesignNothing);
         BOOL glass = (t.design == CLDDesignGlass);
-        UIColor *c1, *c2, *fg, *subFg, *borderC, *wmC;
-        if (nothing) {
-            BOOL hi = (tone == CLDBentoToneBrightAccent || tone == CLDBentoTonePastelBanner);
-            c1 = hi ? CLDBentoMix(t.surface, t.textPrimary, 0.11) : t.surface;
-            c2 = hi ? CLDBentoMix(t.surface, t.textPrimary, 0.05) : t.surface;
-            fg = t.textPrimary;
-            subFg = [t.textPrimary colorWithAlphaComponent:0.68];
-            borderC = hi ? [t.textPrimary colorWithAlphaComponent:0.38] : t.hairline;
-            wmC = [t.textPrimary colorWithAlphaComponent:(hi ? 0.14 : 0.09)];
-        } else if (glass) {
-            BOOL hi = (tone == CLDBentoToneBrightAccent || tone == CLDBentoTonePastelBanner);
-            c1 = hi ? [t.accentBright colorWithAlphaComponent:0.28] : [UIColor colorWithWhite:1 alpha:0.09];
-            c2 = hi ? [t.accentBright colorWithAlphaComponent:0.15] : [UIColor colorWithWhite:1 alpha:0.05];
-            fg = t.textPrimary;
-            subFg = [t.textPrimary colorWithAlphaComponent:0.74];
-            borderC = hi ? [t.accentBright colorWithAlphaComponent:0.50] : [UIColor colorWithWhite:1 alpha:0.18];
-            wmC = [t.textPrimary colorWithAlphaComponent:(hi ? 0.16 : 0.10)];
-        } else switch (tone) {
-            case CLDBentoToneDeepAccent:
-                c1 = CLDBentoMix(t.bg, t.accentBright, 0.28);
-                c2 = CLDBentoMix(t.surface, t.accentBright, 0.16);
-                fg = t.textPrimary;
-                subFg = [t.textPrimary colorWithAlphaComponent:0.72];
-                borderC = [t.accentBright colorWithAlphaComponent:0.30];
-                wmC = [t.accentPillBg ?: t.accentBright colorWithAlphaComponent:0.26];
-                break;
-            case CLDBentoToneBrightAccent:
-                if (ny) {
-                    CLDNewYearPalette pal = CLDNewYearCurrentPalette();
-                    c1 = CLDBentoMix([CLDTheme colorFromHex:pal.surface2], [CLDTheme colorFromHex:pal.accent], 0.34);
-                    c2 = CLDBentoMix([CLDTheme colorFromHex:pal.surface], [CLDTheme colorFromHex:pal.accent], 0.18);
-                    fg = t.textPrimary;
-                    subFg = [t.textPrimary colorWithAlphaComponent:0.76];
-                    borderC = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.55];
-                    wmC = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.22];
-                } else {
-                    c1 = t.accentPillBg ?: t.accentBright;
-                    c2 = CLDBentoMix(t.accentPillBg ?: t.accentBright, t.accentBright, 0.35);
-                    fg = t.accentPillFg ?: t.bg;
-                    subFg = [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.74];
-                    borderC = [t.accentBright colorWithAlphaComponent:0.60];
-                    wmC = [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.14];
-                }
-                break;
-            case CLDBentoToneSecondary: {
-                UIColor *sec = CLDBentoShiftHue(t.accentBright, 0.11, 0.85, 0.72);
-                c1 = CLDBentoMix(t.surface, sec, 0.40);
-                c2 = CLDBentoMix(t.bg, sec, 0.28);
-                fg = t.textPrimary;
-                subFg = [t.textPrimary colorWithAlphaComponent:0.72];
-                borderC = [sec colorWithAlphaComponent:0.36];
-                wmC = [t.textPrimary colorWithAlphaComponent:0.18];
-                break;
-            }
-            case CLDBentoTonePastelBanner: {
-                UIColor *lav = CLDBentoShiftHue(t.accentBright, 0.06, 0.55, 0.96);
-                if (ny) {
-                    CLDNewYearPalette pal = CLDNewYearCurrentPalette();
-                    c1 = CLDBentoMix([CLDTheme colorFromHex:pal.surface2], [CLDTheme colorFromHex:pal.secondary], 0.36);
-                    c2 = CLDBentoMix([CLDTheme colorFromHex:pal.surface], [CLDTheme colorFromHex:pal.accent], 0.24);
-                    fg = t.textPrimary;
-                    subFg = [t.textPrimary colorWithAlphaComponent:0.76];
-                    borderC = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.48];
-                    wmC = [[CLDTheme colorFromHex:pal.accent] colorWithAlphaComponent:0.20];
-                } else {
-                    c1 = CLDBentoMix(lav, UIColor.whiteColor, 0.14);
-                    c2 = CLDBentoMix(t.accentPillBg ?: lav, lav, 0.55);
-                    fg = t.accentPillFg ?: t.bg;
-                    subFg = [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.72];
-                    borderC = [lav colorWithAlphaComponent:0.55];
-                    wmC = [(t.accentPillFg ?: t.bg) colorWithAlphaComponent:0.15];
-                }
-                break;
-            }
-            case CLDBentoToneGold:
-                c1 = CLDBentoMix(t.surface, [CLDTheme colorFromHex:0xF59E0B], 0.22);
-                c2 = CLDBentoMix(t.bg, [CLDTheme colorFromHex:0xD97706], 0.14);
-                fg = t.textPrimary;
-                subFg = [t.textPrimary colorWithAlphaComponent:0.74];
-                borderC = [[CLDTheme colorFromHex:0xFBBF24] colorWithAlphaComponent:0.50];
-                wmC = [[CLDTheme colorFromHex:0xFBBF24] colorWithAlphaComponent:0.22];
-                break;
+        BOOL ny = (t.design == CLDDesignNewYear);
+
+        UIColor *tintAccent = t.accentBright;
+        switch (tone) {
+            case CLDBentoToneHeroAccent: tintAccent = ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] : t.accentBright; break;
+            case CLDBentoToneSapphire:   tintAccent = CLDBentoShiftHue(t.accentBright, -0.08, 0.95, 1.0); break;
+            case CLDBentoToneViolet:     tintAccent = CLDBentoShiftHue(t.accentBright,  0.10, 0.92, 0.98); break;
+            case CLDBentoToneEmerald:    tintAccent = [CLDTheme colorFromHex:0x34D399]; break;
+            case CLDBentoToneAmber:      tintAccent = [CLDTheme colorFromHex:0xF472B6]; break;
+            case CLDBentoToneGold:       tintAccent = [CLDTheme colorFromHex:0xFBBF24]; break;
             case CLDBentoToneDark:
-            default:
-                c1 = t.surface2 ?: t.surface;
-                c2 = CLDBentoMix(t.surface, t.bg, 0.28);
-                fg = t.textPrimary;
-                subFg = t.textMuted;
-                borderC = [t.accentBright colorWithAlphaComponent:0.18];
-                wmC = [t.textPrimary colorWithAlphaComponent:0.13];
-                break;
+            default:                     tintAccent = t.accentBright; break;
+        }
+        if (nothing) tintAccent = t.textPrimary;
+
+        UIColor *c1, *c2, *borderC, *glowC, *icBg, *icBorder, *icTint;
+        if (nothing) {
+            BOOL hi = (tone == CLDBentoToneHeroAccent);
+            c1 = hi ? CLDBentoMix(t.surface, t.textPrimary, 0.10) : t.surface;
+            c2 = hi ? CLDBentoMix(t.surface, t.textPrimary, 0.04) : t.surface;
+            borderC = hi ? [t.textPrimary colorWithAlphaComponent:0.42] : t.hairline;
+            glowC = [t.textPrimary colorWithAlphaComponent:hi ? 0.08 : 0.0];
+            icBg = [t.textPrimary colorWithAlphaComponent:hi ? 0.16 : 0.08];
+            icBorder = [t.textPrimary colorWithAlphaComponent:hi ? 0.42 : 0.18];
+            icTint = t.textPrimary;
+        } else if (glass) {
+            BOOL hi = (tone == CLDBentoToneHeroAccent);
+            c1 = hi ? [tintAccent colorWithAlphaComponent:0.25] : [UIColor colorWithWhite:1 alpha:0.09];
+            c2 = hi ? [tintAccent colorWithAlphaComponent:0.11] : [UIColor colorWithWhite:1 alpha:0.05];
+            borderC = hi ? [tintAccent colorWithAlphaComponent:0.55] : [UIColor colorWithWhite:1 alpha:0.18];
+            glowC = [tintAccent colorWithAlphaComponent:hi ? 0.28 : 0.14];
+            icBg = [tintAccent colorWithAlphaComponent:hi ? 0.30 : 0.18];
+            icBorder = [tintAccent colorWithAlphaComponent:hi ? 0.65 : 0.34];
+            icTint = hi ? UIColor.whiteColor : tintAccent;
+        } else if (tone == CLDBentoToneHeroAccent) {
+            c1 = CLDBentoMix(t.surface2 ?: t.surface, tintAccent, 0.28);
+            c2 = CLDBentoMix(t.surface, tintAccent, 0.12);
+            borderC = [tintAccent colorWithAlphaComponent:0.52];
+            glowC = [tintAccent colorWithAlphaComponent:0.32];
+            icBg = tintAccent;
+            icBorder = [tintAccent colorWithAlphaComponent:0.90];
+            icTint = ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg] : (t.accentPillFg ?: t.bg);
+        } else {
+            CGFloat mixTop = (tone == CLDBentoToneDark) ? 0.06 : 0.14;
+            c1 = CLDBentoMix(t.surface2 ?: t.surface, tintAccent, mixTop);
+            c2 = CLDBentoMix(t.surface, t.bg, 0.22);
+            borderC = [tintAccent colorWithAlphaComponent:(tone == CLDBentoToneGold ? 0.48 : 0.22)];
+            glowC = [tintAccent colorWithAlphaComponent:0.18];
+            icBg = [tintAccent colorWithAlphaComponent:0.16];
+            icBorder = [tintAccent colorWithAlphaComponent:0.34];
+            icTint = tintAccent;
         }
 
         _bgGrad.colors = @[(id)c1.CGColor, (id)c2.CGColor];
+        _cornerGlow.colors = @[(id)glowC.CGColor, (id)UIColor.clearColor.CGColor];
         self.layer.borderColor = borderC.CGColor;
 
-        if (konataWave) {
-            _waveView = [[CLDBentoKonataWaveView alloc] initWithWide:YES brightBackdrop:(tone == CLDBentoTonePastelBanner && !ny && !nothing && !glass)];
-            _waveView.translatesAutoresizingMaskIntoConstraints = NO;
-            [_bgClip addSubview:_waveView];
-            [NSLayoutConstraint activateConstraints:@[
-                [_waveView.topAnchor constraintEqualToAnchor:_bgClip.topAnchor],
-                [_waveView.bottomAnchor constraintEqualToAnchor:_bgClip.bottomAnchor],
-                [_waveView.leadingAnchor constraintEqualToAnchor:_bgClip.leadingAnchor],
-                [_waveView.trailingAnchor constraintEqualToAnchor:_bgClip.trailingAnchor],
-            ]];
-        } else {
-            if (scallopBadge) {
-                _scallopRing = [CAShapeLayer layer];
-                _scallopRing.fillColor = UIColor.clearColor.CGColor;
-                _scallopRing.strokeColor = [wmC colorWithAlphaComponent:0.28].CGColor;
-                _scallopRing.lineWidth = 1.6;
-                [_bgClip.layer addSublayer:_scallopRing];
-            }
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:(alignBottom ? 82 : 64) weight:UIImageSymbolWeightBold];
-            _watermark = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(symbol ?: @"sparkles") withConfiguration:cfg]];
-            _watermark.tintColor = wmC;
-            _watermark.contentMode = UIViewContentModeScaleAspectFit;
-            _watermark.userInteractionEnabled = NO;
-            _watermark.transform = CGAffineTransformMakeRotation(tone == CLDBentoToneSecondary ? -0.16 : 0.08);
-            [_bgClip addSubview:_watermark];
+        CGFloat icSize = (layout == CLDBentoCardLayoutGrid) ? 36 : 42;
+        CGFloat icPt   = (layout == CLDBentoCardLayoutGrid) ? 16.5 : 19;
+        UIView *icBox = CLDSignatureIconBadge(symbol ?: @"sparkles", icSize, icPt, icTint, icBg, icBorder, nil);
+
+        UILabel *titleLbl = [UILabel new];
+        titleLbl.text = title;
+        titleLbl.font = [t displayFontOfSize:(layout == CLDBentoCardLayoutHeroWide ? 18 : 15.5) weight:UIFontWeightBold];
+        titleLbl.textColor = t.textPrimary;
+        titleLbl.numberOfLines = 1;
+        titleLbl.adjustsFontSizeToFitWidth = YES;
+        titleLbl.minimumScaleFactor = 0.78;
+        titleLbl.userInteractionEnabled = NO;
+        titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UILabel *subLbl = [UILabel new];
+        subLbl.text = subtitle;
+        subLbl.font = [t bodyFontOfSize:12 weight:UIFontWeightMedium];
+        subLbl.textColor = [t.textPrimary colorWithAlphaComponent:0.64];
+        subLbl.numberOfLines = (layout == CLDBentoCardLayoutGrid) ? 2 : 1;
+        subLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        subLbl.userInteractionEnabled = NO;
+        subLbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UIImageView *chev = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]];
+        chev.tintColor = [t.textPrimary colorWithAlphaComponent:0.42];
+        chev.contentMode = UIViewContentModeScaleAspectFit;
+        chev.userInteractionEnabled = NO;
+        chev.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UILabel *pillLbl = nil;
+        if (badgeText.length) {
+            pillLbl = [UILabel new];
+            pillLbl.text = [NSString stringWithFormat:@"  %@  ", badgeText];
+            pillLbl.font = [t displayFontOfSize:10.5 weight:UIFontWeightBold];
+            pillLbl.textColor = tintAccent;
+            pillLbl.backgroundColor = [tintAccent colorWithAlphaComponent:nothing ? 0.10 : 0.16];
+            pillLbl.layer.cornerRadius = 9;
+            pillLbl.layer.cornerCurve = kCACornerCurveContinuous;
+            pillLbl.clipsToBounds = YES;
+            pillLbl.userInteractionEnabled = NO;
+            pillLbl.translatesAutoresizingMaskIntoConstraints = NO;
         }
 
-        _titleLabel = [UILabel new];
-        _titleLabel.text = title;
-        _titleLabel.font = [t displayFontOfSize:(tone == CLDBentoTonePastelBanner ? 18 : 16.5) weight:UIFontWeightBold];
-        _titleLabel.textColor = fg;
-        _titleLabel.numberOfLines = 2;
-        _titleLabel.adjustsFontSizeToFitWidth = YES;
-        _titleLabel.minimumScaleFactor = 0.78;
-        _titleLabel.userInteractionEnabled = NO;
-        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        [self addSubview:_titleLabel];
+        [self addSubview:icBox];
+        [self addSubview:titleLbl];
+        [self addSubview:subLbl];
+        [self addSubview:chev];
+        if (pillLbl) [self addSubview:pillLbl];
 
-        _subLabel = [UILabel new];
-        _subLabel.text = subtitle;
-        _subLabel.font = [t bodyFontOfSize:12 weight:UIFontWeightMedium];
-        _subLabel.textColor = subFg;
-        _subLabel.numberOfLines = 2;
-        _subLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-        _subLabel.userInteractionEnabled = NO;
-        _subLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        [self addSubview:_subLabel];
-
-        CGFloat trailingPad = konataWave ? -110 : -14;
-        NSMutableArray *cs = [@[
+        [NSLayoutConstraint activateConstraints:@[
             [_bgClip.topAnchor constraintEqualToAnchor:self.topAnchor],
             [_bgClip.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
             [_bgClip.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
             [_bgClip.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-            [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
-            [_titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:trailingPad],
-            [_subLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
-            [_subLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:trailingPad],
-        ] mutableCopy];
+        ]];
 
-        if (subtitle.length) {
-            if (alignBottom) {
+        if (layout == CLDBentoCardLayoutHeroWide) {
+            UIStackView *chipsRow = [UIStackView new];
+            chipsRow.axis = UILayoutConstraintAxisHorizontal;
+            chipsRow.spacing = 6;
+            chipsRow.distribution = UIStackViewDistributionFillProportionally;
+            chipsRow.userInteractionEnabled = NO;
+            chipsRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+            for (NSDictionary *b in liveBadges) {
+                BOOL active = [b[@"active"] boolValue];
+                UIView *chip = [UIView new];
+                chip.layer.cornerRadius = 11;
+                chip.layer.cornerCurve = kCACornerCurveContinuous;
+                chip.layer.borderWidth = 0.8;
+                chip.backgroundColor = active
+                    ? [tintAccent colorWithAlphaComponent:nothing ? 0.16 : 0.22]
+                    : [(t.bg ?: t.surface) colorWithAlphaComponent:0.42];
+                chip.layer.borderColor = (active
+                    ? [tintAccent colorWithAlphaComponent:0.55]
+                    : [UIColor colorWithWhite:1 alpha:0.10]).CGColor;
+
+                UIView *dot = [UIView new];
+                dot.layer.cornerRadius = 2.5;
+                dot.backgroundColor = active ? [CLDTheme colorFromHex:0x34D399] : [t.textMuted colorWithAlphaComponent:0.45];
+                dot.translatesAutoresizingMaskIntoConstraints = NO;
+
+                UILabel *cl = [UILabel new];
+                cl.text = b[@"title"] ?: @"";
+                cl.font = [t displayFontOfSize:11 weight:UIFontWeightSemibold];
+                cl.textColor = active ? t.textPrimary : t.textMuted;
+                cl.adjustsFontSizeToFitWidth = YES;
+                cl.minimumScaleFactor = 0.72;
+                cl.translatesAutoresizingMaskIntoConstraints = NO;
+
+                [chip addSubview:dot]; [chip addSubview:cl];
+                [NSLayoutConstraint activateConstraints:@[
+                    [chip.heightAnchor constraintEqualToConstant:23],
+                    [dot.leadingAnchor constraintEqualToAnchor:chip.leadingAnchor constant:7],
+                    [dot.centerYAnchor constraintEqualToAnchor:chip.centerYAnchor],
+                    [dot.widthAnchor constraintEqualToConstant:5],
+                    [dot.heightAnchor constraintEqualToConstant:5],
+                    [cl.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:5],
+                    [cl.trailingAnchor constraintEqualToAnchor:chip.trailingAnchor constant:-7],
+                    [cl.centerYAnchor constraintEqualToAnchor:chip.centerYAnchor],
+                ]];
+                [chipsRow addArrangedSubview:chip];
+            }
+            [self addSubview:chipsRow];
+
+            [NSLayoutConstraint activateConstraints:@[
+                [self.heightAnchor constraintEqualToConstant:118],
+                [icBox.topAnchor constraintEqualToAnchor:self.topAnchor constant:16],
+                [icBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:15],
+
+                [chev.centerYAnchor constraintEqualToAnchor:icBox.centerYAnchor],
+                [chev.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
+                [chev.widthAnchor constraintEqualToConstant:10],
+
+                [titleLbl.leadingAnchor constraintEqualToAnchor:icBox.trailingAnchor constant:12],
+                [titleLbl.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-8],
+                [titleLbl.topAnchor constraintEqualToAnchor:icBox.topAnchor constant:1],
+
+                [subLbl.leadingAnchor constraintEqualToAnchor:titleLbl.leadingAnchor],
+                [subLbl.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-8],
+                [subLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:2],
+
+                [chipsRow.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:15],
+                [chipsRow.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-15],
+                [chipsRow.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-14],
+            ]];
+        } else if (layout == CLDBentoCardLayoutRibbon) {
+            NSMutableArray *cs = [@[
+                [self.heightAnchor constraintEqualToConstant:74],
+                [icBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+                [icBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+
+                [chev.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-15],
+                [chev.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+                [chev.widthAnchor constraintEqualToConstant:10],
+
+                [titleLbl.leadingAnchor constraintEqualToAnchor:icBox.trailingAnchor constant:12],
+                [titleLbl.bottomAnchor constraintEqualToAnchor:self.centerYAnchor constant:-1],
+
+                [subLbl.leadingAnchor constraintEqualToAnchor:titleLbl.leadingAnchor],
+                [subLbl.topAnchor constraintEqualToAnchor:self.centerYAnchor constant:2],
+            ] mutableCopy];
+            if (pillLbl) {
                 [cs addObjectsFromArray:@[
-                    [_subLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-15],
-                    [_titleLabel.bottomAnchor constraintEqualToAnchor:_subLabel.topAnchor constant:-3],
+                    [pillLbl.trailingAnchor constraintEqualToAnchor:chev.leadingAnchor constant:-8],
+                    [pillLbl.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+                    [pillLbl.heightAnchor constraintEqualToConstant:20],
+                    [titleLbl.trailingAnchor constraintLessThanOrEqualToAnchor:pillLbl.leadingAnchor constant:-8],
+                    [subLbl.trailingAnchor constraintLessThanOrEqualToAnchor:pillLbl.leadingAnchor constant:-8],
                 ]];
             } else {
                 [cs addObjectsFromArray:@[
-                    [_titleLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor constant:-8],
-                    [_subLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:2],
+                    [titleLbl.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-8],
+                    [subLbl.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-8],
                 ]];
             }
+            [NSLayoutConstraint activateConstraints:cs];
         } else {
-            [cs addObject:[_titleLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-15]];
+            // CLDBentoCardLayoutGrid (balanced 2-column card)
+            NSMutableArray *cs = [@[
+                [self.heightAnchor constraintEqualToConstant:112],
+                [icBox.topAnchor constraintEqualToAnchor:self.topAnchor constant:13],
+                [icBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:13],
+
+                [chev.centerYAnchor constraintEqualToAnchor:icBox.centerYAnchor],
+                [chev.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-13],
+                [chev.widthAnchor constraintEqualToConstant:9],
+
+                [subLbl.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+                [subLbl.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+                [subLbl.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-13],
+
+                [titleLbl.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+                [titleLbl.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+                [titleLbl.bottomAnchor constraintEqualToAnchor:subLbl.topAnchor constant:-2],
+            ] mutableCopy];
+            if (pillLbl) {
+                [cs addObjectsFromArray:@[
+                    [pillLbl.centerYAnchor constraintEqualToAnchor:icBox.centerYAnchor],
+                    [pillLbl.trailingAnchor constraintEqualToAnchor:chev.leadingAnchor constant:-6],
+                    [pillLbl.leadingAnchor constraintGreaterThanOrEqualToAnchor:icBox.trailingAnchor constant:6],
+                    [pillLbl.heightAnchor constraintEqualToConstant:19],
+                ]];
+            }
+            [NSLayoutConstraint activateConstraints:cs];
         }
-        [NSLayoutConstraint activateConstraints:cs];
 
         self.isAccessibilityElement = YES;
         self.accessibilityLabel = title ?: @"";
@@ -1125,50 +1512,146 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
 
 - (void)setHighlighted:(BOOL)h {
     [super setHighlighted:h];
-    CLDBentoApplyPressSpring(self, h, 0.96);
-    if (_watermark && !UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:h ? 0.14 : 0.42 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.5
-                            options:UIViewAnimationOptionBeginFromCurrentState animations:^{
-            CGFloat ang = self->_tone == CLDBentoToneSecondary ? -0.16 : 0.08;
-            self->_watermark.transform = CGAffineTransformScale(CGAffineTransformMakeRotation(h ? ang + 0.08 : ang), h ? 1.07 : 1.0, h ? 1.07 : 1.0);
-        } completion:nil];
-    }
+    CLDBentoApplyPressSpring(self, h, 0.965);
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (CGRectEqualToRect(_lastBounds, self.bounds) || self.bounds.size.width < 10) return;
     _lastBounds = self.bounds;
-    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _bgGrad.frame = _bgClip.bounds;
-    if (_scallopRing) {
-        CGRect sr = _alignBottom ? CGRectMake(W - 96, -24, 132, 132) : CGRectMake(W - 84, H - 84, 108, 108);
-        _scallopRing.frame = _bgClip.bounds;
-        _scallopRing.path = [CLDShapes sparkPathInRect:sr lobes:12 amplitude:0.065].CGPath;
-    }
+    _cornerGlow.frame = _bgClip.bounds;
     [CATransaction commit];
-    if (_watermark) {
-        if (_alignBottom && H > 140) {
-            _watermark.bounds = CGRectMake(0, 0, 104, 104);
-            _watermark.center = CGPointMake(W - 28, 40);
-        } else {
-            _watermark.bounds = CGRectMake(0, 0, 72, 72);
-            _watermark.center = CGPointMake(W - 22, H - 24);
-        }
-    }
-    CLDNewYearApplySnowCap(self, 26, 6.5, CLDNewYearEnabled());
+    CLDNewYearApplySnowCap(self, self.layer.cornerRadius, 6.0, CLDNewYearEnabled());
 }
 @end
 
-#pragma mark - CLDBentoFeedHeroCard
+#pragma mark - CLDBentoSystemDock (Unified 3-Segment Utility Bar)
+
+@interface CLDSignatureDockButton : UIControl
+@end
+@implementation CLDSignatureDockButton
+- (void)setHighlighted:(BOOL)h {
+    [super setHighlighted:h];
+    CLDBentoApplyPressSpring(self, h, 0.93);
+}
+@end
+
+@implementation CLDBentoSystemDock
+- (instancetype)initWithItems:(NSArray<NSDictionary *> *)items onTap:(void (^)(NSInteger))onTap {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        CLDTheme *t = CLDTheme.shared;
+        BOOL nothing = (t.design == CLDDesignNothing);
+        BOOL glass = (t.design == CLDDesignGlass);
+        UIColor *accent = nothing ? t.textPrimary : t.accentBright;
+
+        self.backgroundColor = glass ? [UIColor colorWithWhite:1 alpha:0.08] : t.surface;
+        self.layer.cornerRadius = 22;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 1.05;
+        self.layer.borderColor = (nothing ? t.hairline : (glass ? [UIColor colorWithWhite:1 alpha:0.18] : [accent colorWithAlphaComponent:0.18])).CGColor;
+
+        UIStackView *row = [UIStackView new];
+        row.axis = UILayoutConstraintAxisHorizontal;
+        row.distribution = UIStackViewDistributionFill;
+        row.alignment = UIStackViewAlignmentFill;
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:row];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [self.heightAnchor constraintEqualToConstant:80],
+            [row.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+            [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        ]];
+
+        NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+        for (NSUInteger i = 0; i < items.count; i++) {
+            if (i > 0) {
+                UIView *divWrap = [UIView new];
+                divWrap.translatesAutoresizingMaskIntoConstraints = NO;
+                [divWrap.widthAnchor constraintEqualToConstant:1].active = YES;
+                UIView *line = [UIView new];
+                line.translatesAutoresizingMaskIntoConstraints = NO;
+                line.backgroundColor = nothing ? t.hairline : [UIColor colorWithWhite:1 alpha:0.09];
+                [divWrap addSubview:line];
+                [NSLayoutConstraint activateConstraints:@[
+                    [line.topAnchor constraintEqualToAnchor:divWrap.topAnchor constant:16],
+                    [line.bottomAnchor constraintEqualToAnchor:divWrap.bottomAnchor constant:-16],
+                    [line.leadingAnchor constraintEqualToAnchor:divWrap.leadingAnchor],
+                    [line.trailingAnchor constraintEqualToAnchor:divWrap.trailingAnchor],
+                ]];
+                [row addArrangedSubview:divWrap];
+            }
+            NSDictionary *it = items[i];
+            CLDSignatureDockButton *btn = [CLDSignatureDockButton new];
+            btn.translatesAutoresizingMaskIntoConstraints = NO;
+            UIView *badge = CLDSignatureIconBadge(it[@"symbol"] ?: @"circle", 32, 14.5, accent,
+                                                  [accent colorWithAlphaComponent:nothing ? 0.08 : 0.14],
+                                                  [accent colorWithAlphaComponent:nothing ? 0.20 : 0.26], nil);
+
+            UILabel *lbl = [UILabel new];
+            lbl.text = it[@"title"] ?: @"";
+            lbl.font = [t displayFontOfSize:12 weight:UIFontWeightSemibold];
+            lbl.textColor = t.textPrimary;
+            lbl.textAlignment = NSTextAlignmentCenter;
+            lbl.adjustsFontSizeToFitWidth = YES;
+            lbl.minimumScaleFactor = 0.78;
+            lbl.userInteractionEnabled = NO;
+            lbl.translatesAutoresizingMaskIntoConstraints = NO;
+
+            [btn addSubview:badge];
+            [btn addSubview:lbl];
+            [NSLayoutConstraint activateConstraints:@[
+                [badge.centerXAnchor constraintEqualToAnchor:btn.centerXAnchor],
+                [badge.topAnchor constraintEqualToAnchor:btn.topAnchor constant:14],
+                [lbl.topAnchor constraintEqualToAnchor:badge.bottomAnchor constant:6],
+                [lbl.leadingAnchor constraintEqualToAnchor:btn.leadingAnchor constant:4],
+                [lbl.trailingAnchor constraintEqualToAnchor:btn.trailingAnchor constant:-4],
+            ]];
+
+            btn.isAccessibilityElement = YES;
+            btn.accessibilityLabel = it[@"title"] ?: @"";
+            btn.accessibilityTraits = UIAccessibilityTraitButton;
+
+            NSInteger idx = (NSInteger)i;
+            __block CFTimeInterval lastTap = 0;
+            [btn addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+                CFTimeInterval now = CACurrentMediaTime();
+                if (now - lastTap < 0.28) return;
+                lastTap = now;
+                [[UISelectionFeedbackGenerator new] selectionChanged];
+                if (onTap) onTap(idx);
+            }] forControlEvents:UIControlEventTouchUpInside];
+
+            [row addArrangedSubview:btn];
+            [buttons addObject:btn];
+        }
+        // Equal widths for all dock buttons
+        for (NSUInteger i = 1; i < buttons.count; i++) {
+            [buttons[i].widthAnchor constraintEqualToAnchor:buttons[0].widthAnchor].active = YES;
+        }
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CLDNewYearApplySnowCap(self, 22, 5.5, CLDNewYearEnabled());
+}
+@end
+
+#pragma mark - CLDBentoFeedHeroCard (Status Chips Left + Mini MeowTok Preview Right)
 
 @implementation CLDBentoFeedHeroCard {
     UIView *_phone;
     CAGradientLayer *_ambientGlow;
     NSArray<UIView *> *_statusRows;
-    NSArray<UIImageView *> *_statusIcons;
+    NSArray<UIView *> *_statusDots;
     NSArray<UILabel *> *_statusLabels;
     id _settingsObs;
     id _bgObs, _fgObs;
@@ -1191,41 +1674,7 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         self.layer.borderWidth = 1.05;
         self.layer.borderColor = (nothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.22]).CGColor;
 
-        // Left: animated mini TikTok preview phone (clipsToBounds = NO so Ambient outer shadow halo renders cleanly!)
-        _phone = [UIView new];
-        _phone.translatesAutoresizingMaskIntoConstraints = NO;
-        _phone.backgroundColor = CLDBentoMix(t.bg, nothing ? t.textPrimary : t.accentBright, 0.14);
-        _phone.layer.cornerRadius = 18;
-        _phone.layer.cornerCurve = kCACornerCurveContinuous;
-        _phone.layer.borderWidth = 1.2;
-        _phone.layer.borderColor = (nothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.35]).CGColor;
-        [self addSubview:_phone];
-
-        _ambientGlow = [CAGradientLayer layer];
-        _ambientGlow.cornerRadius = 18;
-        _ambientGlow.cornerCurve = kCACornerCurveContinuous;
-        _ambientGlow.masksToBounds = YES;
-        _ambientGlow.colors = @[
-            (id)[(nothing ? t.textPrimary : t.accentBright) colorWithAlphaComponent:0.50].CGColor,
-            (id)[(nothing ? t.textMuted : CLDBentoShiftHue(t.accentBright, 0.10, 0.9, 0.9)) colorWithAlphaComponent:0.12].CGColor,
-            (id)[(nothing ? t.textPrimary : t.accentBright) colorWithAlphaComponent:0.40].CGColor,
-        ];
-        _ambientGlow.startPoint = CGPointMake(0.1, 0.0);
-        _ambientGlow.endPoint = CGPointMake(0.9, 1.0);
-        [_phone.layer addSublayer:_ambientGlow];
-
-        // Mini video bars & right-rail icons inside phone
-        UIView *bar1 = [UIView new]; bar1.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.75]; bar1.layer.cornerRadius = 3; bar1.translatesAutoresizingMaskIntoConstraints = NO;
-        UIView *bar2 = [UIView new]; bar2.backgroundColor = [t.accentPillBg ?: t.accentBright colorWithAlphaComponent:0.85]; bar2.layer.cornerRadius = 3; bar2.translatesAutoresizingMaskIntoConstraints = NO;
-        UIImageView *heart = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"heart.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold]]];
-        heart.tintColor = t.accentBright; heart.translatesAutoresizingMaskIntoConstraints = NO;
-        UIImageView *comm = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"bubble.right.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]];
-        comm.tintColor = [t.textPrimary colorWithAlphaComponent:0.8]; comm.translatesAutoresizingMaskIntoConstraints = NO;
-        UIImageView *share = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrowshape.turn.up.right.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]];
-        share.tintColor = [t.textPrimary colorWithAlphaComponent:0.8]; share.translatesAutoresizingMaskIntoConstraints = NO;
-        for (UIView *v in @[bar1, bar2, heart, comm, share]) [_phone addSubview:v];
-
-        // Right: 4 live reactive status pills
+        // Left: 4 live reactive status chips
         UIStackView *list = [UIStackView new];
         list.axis = UILayoutConstraintAxisVertical;
         list.spacing = 7;
@@ -1238,67 +1687,116 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
             CLDL(@"SponsorBlock"),
             CLDL(@"Без водяного знака"),
         ];
-        NSMutableArray *rows = [NSMutableArray array], *icons = [NSMutableArray array], *labels = [NSMutableArray array];
+        NSMutableArray *rows = [NSMutableArray array], *dots = [NSMutableArray array], *labels = [NSMutableArray array];
         for (NSString *ttl in titles) {
             UIView *pill = [UIView new];
             pill.layer.cornerRadius = 11;
             pill.layer.cornerCurve = kCACornerCurveContinuous;
             pill.translatesAutoresizingMaskIntoConstraints = NO;
-            [pill.heightAnchor constraintEqualToConstant:24].active = YES;
+            [pill.heightAnchor constraintEqualToConstant:25].active = YES;
 
-            UIImageView *ic = [UIImageView new];
-            ic.contentMode = UIViewContentModeScaleAspectFit;
-            ic.translatesAutoresizingMaskIntoConstraints = NO;
+            UIView *dot = [UIView new];
+            dot.layer.cornerRadius = 3.5;
+            dot.translatesAutoresizingMaskIntoConstraints = NO;
 
             UILabel *lb = [UILabel new];
             lb.text = ttl;
-            lb.font = [t displayFontOfSize:12.5 weight:UIFontWeightSemibold];
+            lb.font = [t displayFontOfSize:12 weight:UIFontWeightSemibold];
             lb.adjustsFontSizeToFitWidth = YES;
-            lb.minimumScaleFactor = 0.8;
+            lb.minimumScaleFactor = 0.78;
             lb.translatesAutoresizingMaskIntoConstraints = NO;
 
-            [pill addSubview:ic]; [pill addSubview:lb];
+            [pill addSubview:dot]; [pill addSubview:lb];
             [NSLayoutConstraint activateConstraints:@[
-                [ic.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:8],
-                [ic.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
-                [ic.widthAnchor constraintEqualToConstant:13],
-                [ic.heightAnchor constraintEqualToConstant:13],
-                [lb.leadingAnchor constraintEqualToAnchor:ic.trailingAnchor constant:6],
+                [dot.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:9],
+                [dot.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
+                [dot.widthAnchor constraintEqualToConstant:7],
+                [dot.heightAnchor constraintEqualToConstant:7],
+                [lb.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:7],
                 [lb.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-8],
                 [lb.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
             ]];
             [list addArrangedSubview:pill];
-            [rows addObject:pill]; [icons addObject:ic]; [labels addObject:lb];
+            [rows addObject:pill]; [dots addObject:dot]; [labels addObject:lb];
         }
-        _statusRows = rows; _statusIcons = icons; _statusLabels = labels;
+        _statusRows = rows; _statusDots = dots; _statusLabels = labels;
+
+        // Right: mini MeowTok player preview with Ambient halo & mini notch pill
+        _phone = [UIView new];
+        _phone.translatesAutoresizingMaskIntoConstraints = NO;
+        _phone.backgroundColor = CLDBentoMix(t.bg, nothing ? t.textPrimary : t.accentBright, 0.14);
+        _phone.layer.cornerRadius = 18;
+        _phone.layer.cornerCurve = kCACornerCurveContinuous;
+        _phone.layer.borderWidth = 1.2;
+        _phone.layer.borderColor = (nothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.38]).CGColor;
+        [self addSubview:_phone];
+
+        _ambientGlow = [CAGradientLayer layer];
+        _ambientGlow.cornerRadius = 18;
+        _ambientGlow.cornerCurve = kCACornerCurveContinuous;
+        _ambientGlow.masksToBounds = YES;
+        _ambientGlow.colors = @[
+            (id)[(nothing ? t.textPrimary : t.accentBright) colorWithAlphaComponent:0.46].CGColor,
+            (id)[(nothing ? t.textMuted : CLDBentoShiftHue(t.accentBright, 0.10, 0.9, 0.9)) colorWithAlphaComponent:0.10].CGColor,
+            (id)[(nothing ? t.textPrimary : t.accentBright) colorWithAlphaComponent:0.38].CGColor,
+        ];
+        _ambientGlow.startPoint = CGPointMake(0.1, 0.0);
+        _ambientGlow.endPoint = CGPointMake(0.9, 1.0);
+        [_phone.layer addSublayer:_ambientGlow];
+
+        UIView *notch = [UIView new];
+        notch.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
+        notch.layer.cornerRadius = 4;
+        notch.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UIView *prog = [UIView new];
+        prog.backgroundColor = [t.accentBright colorWithAlphaComponent:0.85];
+        prog.layer.cornerRadius = 1.5;
+        prog.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UIView *bar1 = [UIView new]; bar1.backgroundColor = [t.textPrimary colorWithAlphaComponent:0.78]; bar1.layer.cornerRadius = 2.5; bar1.translatesAutoresizingMaskIntoConstraints = NO;
+        UIView *bar2 = [UIView new]; bar2.backgroundColor = [t.accentPillBg ?: t.accentBright colorWithAlphaComponent:0.82]; bar2.layer.cornerRadius = 2.5; bar2.translatesAutoresizingMaskIntoConstraints = NO;
+        UIImageView *heart = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"heart.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]];
+        heart.tintColor = t.accentBright; heart.translatesAutoresizingMaskIntoConstraints = NO;
+        UIImageView *comm = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"bubble.right.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10.5 weight:UIImageSymbolWeightBold]]];
+        comm.tintColor = [t.textPrimary colorWithAlphaComponent:0.82]; comm.translatesAutoresizingMaskIntoConstraints = NO;
+        for (UIView *v in @[notch, bar1, bar2, prog, heart, comm]) [_phone addSubview:v];
 
         [NSLayoutConstraint activateConstraints:@[
-            [self.heightAnchor constraintEqualToConstant:142],
-            [_phone.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+            [self.heightAnchor constraintEqualToConstant:144],
+            [list.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+            [list.trailingAnchor constraintEqualToAnchor:_phone.leadingAnchor constant:-14],
+            [list.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+
+            [_phone.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
             [_phone.topAnchor constraintEqualToAnchor:self.topAnchor constant:14],
             [_phone.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-14],
             [_phone.widthAnchor constraintEqualToConstant:88],
 
-            [share.trailingAnchor constraintEqualToAnchor:_phone.trailingAnchor constant:-8],
-            [share.bottomAnchor constraintEqualToAnchor:_phone.bottomAnchor constant:-12],
-            [comm.trailingAnchor constraintEqualToAnchor:share.trailingAnchor],
-            [comm.bottomAnchor constraintEqualToAnchor:share.topAnchor constant:-8],
-            [heart.trailingAnchor constraintEqualToAnchor:share.trailingAnchor],
+            [notch.topAnchor constraintEqualToAnchor:_phone.topAnchor constant:7],
+            [notch.centerXAnchor constraintEqualToAnchor:_phone.centerXAnchor],
+            [notch.widthAnchor constraintEqualToConstant:28],
+            [notch.heightAnchor constraintEqualToConstant:8],
+
+            [prog.leadingAnchor constraintEqualToAnchor:_phone.leadingAnchor constant:8],
+            [prog.trailingAnchor constraintEqualToAnchor:_phone.trailingAnchor constant:-8],
+            [prog.bottomAnchor constraintEqualToAnchor:_phone.bottomAnchor constant:-7],
+            [prog.heightAnchor constraintEqualToConstant:3],
+
+            [comm.trailingAnchor constraintEqualToAnchor:_phone.trailingAnchor constant:-8],
+            [comm.bottomAnchor constraintEqualToAnchor:prog.topAnchor constant:-10],
+            [heart.trailingAnchor constraintEqualToAnchor:comm.trailingAnchor],
             [heart.bottomAnchor constraintEqualToAnchor:comm.topAnchor constant:-8],
 
             [bar2.leadingAnchor constraintEqualToAnchor:_phone.leadingAnchor constant:8],
-            [bar2.bottomAnchor constraintEqualToAnchor:_phone.bottomAnchor constant:-12],
+            [bar2.bottomAnchor constraintEqualToAnchor:prog.topAnchor constant:-9],
             [bar2.widthAnchor constraintEqualToConstant:44],
-            [bar2.heightAnchor constraintEqualToConstant:6],
+            [bar2.heightAnchor constraintEqualToConstant:5],
 
             [bar1.leadingAnchor constraintEqualToAnchor:bar2.leadingAnchor],
             [bar1.bottomAnchor constraintEqualToAnchor:bar2.topAnchor constant:-5],
             [bar1.widthAnchor constraintEqualToConstant:30],
             [bar1.heightAnchor constraintEqualToConstant:5],
-
-            [list.leadingAnchor constraintEqualToAnchor:_phone.trailingAnchor constant:14],
-            [list.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
-            [list.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
         ]];
 
         [self updateAmbient:ambient hideAds:hideAds sponsorBlock:sponsor downloads:downloads];
@@ -1327,11 +1825,12 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
 
 - (void)syncPulseAnimation {
     BOOL want = (self.window != nil) && !_ambientGlow.hidden && !CLDSettings.shared.perfMode &&
+                !UIAccessibilityIsReduceMotionEnabled() &&
                 (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground);
     if (want) {
         if (![_ambientGlow animationForKey:@"cld.pulse"]) {
             CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            pulse.fromValue = @0.55;
+            pulse.fromValue = @0.52;
             pulse.toValue = @1.0;
             pulse.duration = 2.0;
             pulse.autoreverses = YES;
@@ -1368,7 +1867,7 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
     UIColor *activeTone = nothing ? t.textPrimary : t.accentBright;
     _ambientGlow.hidden = !ambient;
     _phone.layer.shadowColor = ambient ? activeTone.CGColor : UIColor.clearColor.CGColor;
-    _phone.layer.shadowOpacity = ambient ? (nothing ? 0.25 : 0.50) : 0.0;
+    _phone.layer.shadowOpacity = ambient ? (nothing ? 0.25 : 0.48) : 0.0;
     _phone.layer.shadowRadius = 11;
     _phone.layer.shadowOffset = CGSizeZero;
     _phone.layer.shadowPath = (ambient && _phone.bounds.size.width > 4)
@@ -1376,14 +1875,14 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         : nil;
 
     BOOL states[4] = { ambient, hideAds, sponsor, downloads };
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold];
     for (int i = 0; i < 4; i++) {
         BOOL on = states[i];
         _statusRows[i].backgroundColor = on
             ? [activeTone colorWithAlphaComponent:(nothing ? 0.12 : 0.16)]
             : [(t.surface2 ?: t.bg) colorWithAlphaComponent:0.45];
-        _statusIcons[i].image = [UIImage systemImageNamed:(on ? @"checkmark" : @"xmark") withConfiguration:cfg];
-        _statusIcons[i].tintColor = on ? activeTone : [t.textMuted colorWithAlphaComponent:0.55];
+        _statusDots[i].backgroundColor = on
+            ? (nothing ? t.textPrimary : [CLDTheme colorFromHex:0x34D399])
+            : [t.textMuted colorWithAlphaComponent:0.42];
         _statusLabels[i].textColor = on ? t.textPrimary : [t.textMuted colorWithAlphaComponent:0.65];
     }
 }
@@ -1399,55 +1898,53 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         BOOL nothing = (t.design == CLDDesignNothing);
         UIColor *tone = nothing ? t.textPrimary : t.accentBright;
         self.backgroundColor = (t.design == CLDDesignGlass) ? [UIColor colorWithWhite:1 alpha:0.08] : t.surface;
-        self.layer.cornerRadius = 22;
+        self.layer.cornerRadius = 20;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 1.05;
         self.layer.borderColor = (nothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.20]).CGColor;
 
-        UIView *icBox = [UIView new];
-        icBox.translatesAutoresizingMaskIntoConstraints = NO;
-        icBox.backgroundColor = [tone colorWithAlphaComponent:(nothing ? 0.10 : 0.16)];
-        icBox.layer.cornerRadius = 12;
-        icBox.layer.cornerCurve = kCACornerCurveContinuous;
-        icBox.userInteractionEnabled = NO;
-
-        UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:(symbol ?: @"circle")
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold]]];
-        iv.tintColor = tone;
-        iv.contentMode = UIViewContentModeScaleAspectFit;
-        iv.translatesAutoresizingMaskIntoConstraints = NO;
-        [icBox addSubview:iv];
+        UIView *icBox = CLDSignatureIconBadge(symbol ?: @"circle", 36, 16, tone,
+                                              [tone colorWithAlphaComponent:(nothing ? 0.10 : 0.16)],
+                                              [tone colorWithAlphaComponent:(nothing ? 0.22 : 0.30)], nil);
 
         UILabel *ttl = [UILabel new];
         ttl.text = title;
-        ttl.font = [t displayFontOfSize:15 weight:UIFontWeightBold];
+        ttl.font = [t displayFontOfSize:14.5 weight:UIFontWeightBold];
         ttl.textColor = t.textPrimary;
+        ttl.adjustsFontSizeToFitWidth = YES;
+        ttl.minimumScaleFactor = 0.80;
         ttl.userInteractionEnabled = NO;
         ttl.translatesAutoresizingMaskIntoConstraints = NO;
 
         UILabel *val = [UILabel new];
         val.text = value;
-        val.font = [t bodyFontOfSize:12.5 weight:UIFontWeightMedium];
-        val.textColor = t.textMuted;
+        val.font = [t bodyFontOfSize:12 weight:UIFontWeightSemibold];
+        val.textColor = tone;
         val.userInteractionEnabled = NO;
         val.translatesAutoresizingMaskIntoConstraints = NO;
 
-        for (UIView *v in @[icBox, ttl, val]) [self addSubview:v];
+        UIImageView *chev = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold]]];
+        chev.tintColor = [t.textMuted colorWithAlphaComponent:0.60];
+        chev.userInteractionEnabled = NO;
+        chev.translatesAutoresizingMaskIntoConstraints = NO;
+
+        for (UIView *v in @[icBox, ttl, val, chev]) [self addSubview:v];
         [NSLayoutConstraint activateConstraints:@[
             [self.heightAnchor constraintEqualToConstant:68],
-            [icBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:13],
+            [icBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:12],
             [icBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [icBox.widthAnchor constraintEqualToConstant:36],
-            [icBox.heightAnchor constraintEqualToConstant:36],
-            [iv.centerXAnchor constraintEqualToAnchor:icBox.centerXAnchor],
-            [iv.centerYAnchor constraintEqualToAnchor:icBox.centerYAnchor],
+
+            [chev.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+            [chev.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [chev.widthAnchor constraintEqualToConstant:9],
 
             [ttl.leadingAnchor constraintEqualToAnchor:icBox.trailingAnchor constant:10],
-            [ttl.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+            [ttl.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-6],
             [ttl.bottomAnchor constraintEqualToAnchor:self.centerYAnchor constant:-1],
 
             [val.leadingAnchor constraintEqualToAnchor:ttl.leadingAnchor],
-            [val.trailingAnchor constraintEqualToAnchor:ttl.trailingAnchor],
+            [val.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-6],
             [val.topAnchor constraintEqualToAnchor:self.centerYAnchor constant:2],
         ]];
 
@@ -1683,18 +2180,9 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         self.layer.borderWidth = 1.05;
         self.layer.borderColor = (nothing ? t.hairline : (glass ? [UIColor colorWithWhite:1 alpha:0.18] : [t.accentBright colorWithAlphaComponent:0.20])).CGColor;
 
-        UIView *icWrap = [UIView new];
-        icWrap.translatesAutoresizingMaskIntoConstraints = NO;
-        icWrap.backgroundColor = [tone colorWithAlphaComponent:0.12];
-        icWrap.layer.cornerRadius = 26;
-        icWrap.layer.cornerCurve = kCACornerCurveContinuous;
-
-        UIImageView *ic = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold]]];
-        ic.tintColor = tone;
-        ic.contentMode = UIViewContentModeScaleAspectFit;
-        ic.translatesAutoresizingMaskIntoConstraints = NO;
-        [icWrap addSubview:ic];
+        UIView *icWrap = CLDSignatureIconBadge(@"magnifyingglass", 52, 22, tone,
+                                               [tone colorWithAlphaComponent:0.12],
+                                               [tone colorWithAlphaComponent:0.24], nil);
 
         UILabel *title = [UILabel new];
         title.text = CLDL(@"Ничего не найдено");
@@ -1730,10 +2218,6 @@ static void CLDBentoApplyPressSpring(UIView *v, BOOL down, CGFloat scale) {
         [NSLayoutConstraint activateConstraints:@[
             [icWrap.topAnchor constraintEqualToAnchor:self.topAnchor constant:26],
             [icWrap.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-            [icWrap.widthAnchor constraintEqualToConstant:52],
-            [icWrap.heightAnchor constraintEqualToConstant:52],
-            [ic.centerXAnchor constraintEqualToAnchor:icWrap.centerXAnchor],
-            [ic.centerYAnchor constraintEqualToAnchor:icWrap.centerYAnchor],
 
             [title.topAnchor constraintEqualToAnchor:icWrap.bottomAnchor constant:14],
             [title.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:20],

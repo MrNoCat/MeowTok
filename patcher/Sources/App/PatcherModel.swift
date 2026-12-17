@@ -611,10 +611,18 @@ final class PatcherModel: ObservableObject {
                 }
                 return
             case .p12:
+                let fsz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                guard fsz > 0 && fsz <= 2 * 1024 * 1024 else {
+                    throw PatchError.failed(T("Файл сертификата слишком большой или пустой."))
+                }
                 pendingP12 = PickedFile(name: url.lastPathComponent, data: try Data(contentsOf: url))
                 openTab = .signing
                 Haptics.success()
             case .provision:
+                let fsz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                guard fsz > 0 && fsz <= 2 * 1024 * 1024 else {
+                    throw PatchError.failed(T("Файл профиля слишком большой или пустой."))
+                }
                 let data = try Data(contentsOf: url)
                 _ = try ProvisionInfo.parse(data)
                 pendingProvision = PickedFile(name: url.lastPathComponent, data: data)
@@ -807,6 +815,28 @@ final class PatcherModel: ObservableObject {
     }
 
     private var runGen: Int = 0
+    private var patchWorkerActive = false
+
+    /// Strict single-path-component sanitizer preventing CWE-22 path traversal from untrusted release JSON.
+    private static func safePathToken(_ raw: String, fallback: String) -> String {
+        let filtered = String(raw.unicodeScalars.map { sc -> Character in
+            let v = sc.value
+            let ok = (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 45 || v == 46 || v == 95
+            return ok ? Character(sc) : "_"
+        }).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if filtered.isEmpty || filtered.contains("..") { return fallback }
+        return String(filtered.prefix(80))
+    }
+
+    private static func safeChildURL(in base: URL, name: String, isDirectory: Bool = false) throws -> URL {
+        let resolved = base.appendingPathComponent(name, isDirectory: isDirectory).standardizedFileURL
+        let basePath = base.standardizedFileURL.path
+        let prefix = basePath.hasSuffix("/") ? basePath : (basePath + "/")
+        guard resolved.path.hasPrefix(prefix) else {
+            throw PatchError.failed(T("Некорректное имя файла в релизе."))
+        }
+        return resolved
+    }
 
     func cancel() {
         runGen &+= 1
@@ -845,9 +875,11 @@ final class PatcherModel: ObservableObject {
 
     /// "Скачать TikTok": only the IPA, no build.
     func downloadTikTokOnly() {
-        guard !phase.isBusy, let r = selectedRelease, let a = resolvedTikTokAsset(for: r) else { return }
+        guard !phase.isBusy, !patchWorkerActive, let r = selectedRelease, let a = resolvedTikTokAsset(for: r) else { return }
         Haptics.tap()
         BuildLog.begin("download TikTok \(r.tiktokVersion ?? "?")")
+        runGen &+= 1
+        let myGen = runGen
         tiktokOnly = true
         activeRelease = r
         warnings = []
@@ -855,21 +887,27 @@ final class PatcherModel: ObservableObject {
             guard let self else { return }
             beginBackgroundWork()
             UIApplication.shared.isIdleTimerDisabled = true
-            defer { UIApplication.shared.isIdleTimerDisabled = false }
+            defer { if myGen == self.runGen { UIApplication.shared.isIdleTimerDisabled = false } }
             do {
                 try await fetchTikTok(r, a)
-                withAnimation(.spring()) { phase = .idle }
-                tiktokOnly = false
-                Haptics.success()
+                if myGen == self.runGen {
+                    withAnimation(.spring()) { phase = .idle }
+                    tiktokOnly = false
+                    Haptics.success()
+                }
             } catch is CancellationError {
-                try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
-                phase = .idle
-                tiktokOnly = false
+                if myGen == self.runGen {
+                    try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
+                    phase = .idle
+                    tiktokOnly = false
+                }
             } catch {
-                try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
-                fail(error.localizedDescription)
+                if myGen == self.runGen {
+                    try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
+                    fail(error.localizedDescription)
+                }
             }
-            endBackgroundWork()
+            if myGen == self.runGen { endBackgroundWork() }
         }
     }
 
@@ -949,6 +987,10 @@ final class PatcherModel: ObservableObject {
     }
 
     private func start(_ mode: BuildMode, _ release: GHRelease) {
+        guard !patchWorkerActive else {
+            fail(T("Подожди завершения предыдущей сборки…"))
+            return
+        }
         Haptics.tap()
         BuildLog.begin("build \(release.tagName) (\(mode))")
         BuildLog.watchMainThread()
@@ -1000,10 +1042,10 @@ final class PatcherModel: ObservableObject {
             var opts = options
             if mode == .export { opts.removeExtensions = !exportKeepsExtensions }
             exportedWithExtensions = !opts.removeExtensions
-            let safeName = options.displayName.isEmpty ? "MeowTok" : options.displayName
-                .replacingOccurrences(of: "/", with: "-")
+            let safeName = Self.safePathToken(options.displayName.isEmpty ? "MeowTok" : options.displayName, fallback: "MeowTok")
+            let safeVer = Self.safePathToken(release.version, fallback: "build")
             let suffix = mode == .export ? (opts.removeExtensions ? "-unsigned" : "-unsigned-ext") : mode == .jailbreak ? "-jailbreak" : ""
-            let output = Self.builtDir.appendingPathComponent("\(safeName)-\(release.version)\(suffix).ipa")
+            let output = try Self.safeChildURL(in: Self.builtDir, name: "\(safeName)-\(safeVer)\(suffix).ipa")
             let iconFile: URL? = {
                 switch options.icon {
                 case .meowtok: return modDir.appendingPathComponent("icon.png")
@@ -1013,6 +1055,8 @@ final class PatcherModel: ObservableObject {
             }()
             Self.discardInBackground(work)
             BuildLog.add("patch start (\(mode))")
+            patchWorkerActive = true
+            defer { patchWorkerActive = false }
             let report = try await IPAPatcher.patch(
                 tiktok: Self.tiktokURL, modDir: modDir, output: output, workDir: work,
                 options: opts, iconFile: iconFile, credentials: creds, zipLevel: mode == .install ? 0 : 1,
@@ -1022,19 +1066,24 @@ final class PatcherModel: ObservableObject {
                 onStage: { stage in
                     BuildLog.add("stage \(stage)")
                     Task { @MainActor [weak self] in
-                        guard let self, case .patching = self.phase else { return }
+                        guard let self, myGen == self.runGen, case .patching = self.phase else { return }
                         withAnimation(.spring()) { self.phase = .patching(stage) }
                     }
                 },
                 onProgress: { fraction in
-                    Task { @MainActor [weak self] in self?.packProgress = fraction }
+                    Task { @MainActor [weak self] in
+                        guard let self, myGen == self.runGen else { return }
+                        self.packProgress = fraction
+                    }
                 })
             creds?.wipe()
-            finishingWatch?.cancel()
-            finishingSlow = false
-            BuildLog.add("patch done (main) · \(BuildLog.footprint())")
             Self.discardInBackground(work)
-            warnings = report.warnings
+            if myGen == runGen {
+                finishingWatch?.cancel()
+                finishingSlow = false
+                warnings = report.warnings
+            }
+            BuildLog.add("patch done (main) · \(BuildLog.footprint())")
             try Task.checkCancellation()
 
             // 3a. Export: hand the file to the share sheet (Files, AirDrop, SideStore, eSign…).
@@ -1129,26 +1178,24 @@ final class PatcherModel: ObservableObject {
     private func prepareMod(_ release: GHRelease, _ asset: GHAsset) async throws -> URL {
         let fm = FileManager.default
         try fm.createDirectory(at: Self.modsDir, withIntermediateDirectories: true)
-        let zip = Self.modsDir.appendingPathComponent("\(release.tagName).zip")
-        let dir = Self.modsDir.appendingPathComponent(release.tagName, isDirectory: true)
+        let safeTag = Self.safePathToken(release.tagName, fallback: "mod-\(release.id)")
+        let zip = try Self.safeChildURL(in: Self.modsDir, name: "\(safeTag).zip")
+        let dir = try Self.safeChildURL(in: Self.modsDir, name: safeTag, isDirectory: true)
         let expected = release.expectedSHA256(of: asset)
         var ok = false
-        if fm.fileExists(atPath: zip.path) {
+        if let expected, fm.fileExists(atPath: zip.path) {
             phase = .verifying
-            if let expected {
-                ok = (try? await Self.hash(zip)) == expected
-            } else {
-                ok = true
-            }
+            ok = (try? await Self.hash(zip)) == expected
         }
         if !ok {
             phase = .downloadingMod(received: 0, total: asset.size)
             // Beta packages are behind the token, like the beta feed itself.
             var headers: [String: String] = [:]
             if BetaAccess.isBetaURL(asset.browserDownloadUrl), let t = BetaAccess.credential {
-                headers = await BetaAccess.signedHeaders(t, method: "GET", url: asset.browserDownloadUrl)
+                headers = try await BetaAccess.signedHeaders(t, method: "GET", url: asset.browserDownloadUrl)
             }
-            _ = try await Downloader().download(asset.browserDownloadUrl, to: zip, headers: headers) { got, total in
+            _ = try await Downloader().download(asset.browserDownloadUrl, to: zip, headers: headers,
+                                                maxBytes: 256 * 1024 * 1024) { got, total in
                 Task { @MainActor [weak self] in
                     guard let self, case .downloadingMod = self.phase else { return }
                     self.phase = .downloadingMod(received: got, total: total > 0 ? total : asset.size)
@@ -1162,6 +1209,8 @@ final class PatcherModel: ObservableObject {
                     try? fm.removeItem(at: zip)
                     throw DownloadError.checksum(expected: expected, actual: actual)
                 }
+            } else {
+                BuildLog.add("warn: release asset \(asset.name) has no SHA-256 digest in feed")
             }
             try? fm.removeItem(at: dir)
         }
@@ -1174,12 +1223,9 @@ final class PatcherModel: ObservableObject {
     /// Make sure the server's manifest is reachable and matches this build (bundle id, our port), so a
     /// server problem is reported here and not as a silent no-op install prompt.
     private func checkManifest(_ url: URL) async throws {
-        var req = URLRequest(url: url)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        // 1.2.0: a stalled connection (VPN, proxy) kept the card on «Упаковка IPA 100%» with nothing said;
-        // 20 s is plenty for a 1 KB plist.
-        req.timeoutInterval = 20
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.httpMethod = "GET"
+        guard let (data, resp) = try? await SafeHTTP.data(for: req, maxBytes: 64 * 1024, allowHTTPSRedirects: true),
               (resp as? HTTPURLResponse)?.statusCode == 200 else {
             throw PatchError.failed(T("Сервер установки %@ не ответил. Проверь интернет и нажми «Повторить».", ReleaseSource.slug))
         }
@@ -1210,6 +1256,7 @@ final class PatcherModel: ObservableObject {
                     self.interruptedGrace?.cancel()
                     withAnimation(.spring()) { self.phase = .transferring(sent: 0, total: 0) }
                 case .progress(let sent, let total):
+                    self.interruptedGrace?.cancel()
                     // 1.3.3: every quarter of the file goes to the log (where an install stops is the first question).
                     if total > 0 {
                         let q = Int(sent * 4 / total)

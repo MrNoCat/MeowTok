@@ -9,4 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// can never crash the app on launch. Returns nil on success, or the exception description if caught.
 NSString * _Nullable ct_try_objc(NS_NOESCAPE void (^block)(void));
 
+/// Securely zeros `len` bytes at `ptr` in a way the compiler cannot optimize away.
+void ct_secure_zero(void * _Nullable ptr, size_t len);
+
 NS_ASSUME_NONNULL_END

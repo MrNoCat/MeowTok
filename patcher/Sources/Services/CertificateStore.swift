@@ -219,7 +219,13 @@ enum CertificateStore {
     /// Writes the credentials to a private temp folder with complete file protection for zsign,
     /// which reads files by path. The caller must call `wipe()` right after signing.
     static func materialize() throws -> Materialized {
-        guard let p12 = read(.p12), let pw = read(.password), let prov = read(.provision) else {
+        let (p12, s1) = readWithStatus(.p12)
+        let (pw, s2) = readWithStatus(.password)
+        let (prov, s3) = readWithStatus(.provision)
+        for st in [s1, s2, s3] where st != errSecSuccess && st != errSecItemNotFound {
+            throw SigningError.keychain(st)
+        }
+        guard let p12, let pw, let prov else {
             throw SigningError.notConfigured
         }
         _ = try validate(p12: p12, password: String(decoding: pw, as: UTF8.self), provision: prov)
@@ -242,22 +248,31 @@ enum CertificateStore {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service,
                                 kSecAttrAccount as String: item.rawValue]
-        SecItemDelete(q as CFDictionary)
-        var add = q
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let s = SecItemAdd(add as CFDictionary, nil)
+        let attrs: [String: Any] = [kSecValueData as String: data,
+                                    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var s = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+        if s == errSecItemNotFound {
+            var add = q
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            s = SecItemAdd(add as CFDictionary, nil)
+        }
         if s != errSecSuccess { throw SigningError.keychain(s) }
     }
 
-    private static func read(_ item: Item) -> Data? {
+    private static func readWithStatus(_ item: Item) -> (Data?, OSStatus) {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service,
                                 kSecAttrAccount as String: item.rawValue,
                                 kSecReturnData as String: true,
                                 kSecMatchLimit as String: kSecMatchLimitOne]
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
-        return out as? Data
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        guard status == errSecSuccess else { return (nil, status) }
+        return (out as? Data, status)
+    }
+
+    private static func read(_ item: Item) -> Data? {
+        readWithStatus(item).0
     }
 }

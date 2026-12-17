@@ -143,7 +143,17 @@ struct SigningView: View {
                 .buttonStyle(PrimaryButtonStyle(enabled: model.pendingP12 != nil && model.pendingProvision != nil))
                 .disabled(model.pendingP12 == nil || model.pendingProvision == nil)
             if replacing {
-                Button(T("Отмена")) { withAnimation(.spring()) { replacing = false; error = nil } }
+                Button(T("Отмена")) {
+                    withAnimation(.spring()) {
+                        model.pendingP12 = nil
+                        model.pendingProvision = nil
+                        password = ""
+                        showPassword = false
+                        p12Probe = nil
+                        replacing = false
+                        error = nil
+                    }
+                }
                     .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
             }
         }

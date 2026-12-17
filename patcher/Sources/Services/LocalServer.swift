@@ -1,4 +1,4 @@
-// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
+// MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3.
 import Foundation
 import Network
 
@@ -7,6 +7,8 @@ import Network
 final class LocalServer {
     static let port: UInt16 = 47555
     static let ipaPath = "/meowtok.ipa"
+    private static let maxConnections = 4
+    private static let headerTimeoutSec: TimeInterval = 15
 
     enum Event {
         case requested
@@ -17,64 +19,121 @@ final class LocalServer {
         case failed(String)
     }
 
-    private var listener: NWListener?
     private let queue = DispatchQueue(label: "patcher.localserver")
+    private var listener: NWListener?
     private var file: URL?
     private var fileSize: Int64 = 0
     private var onEvent: ((Event) -> Void)?
+    private var generation: Int = 0
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
 
-    var isRunning: Bool { listener != nil }
+    var isRunning: Bool {
+        queue.sync { listener != nil }
+    }
 
     func start(serving file: URL, onEvent: @escaping (Event) -> Void) throws {
-        stop()
-        self.file = file
-        self.fileSize = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
-        self.onEvent = onEvent
+        try queue.sync {
+            stopLocked()
+            generation &+= 1
+            let gen = generation
+            self.file = file
+            self.fileSize = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+            self.onEvent = onEvent
 
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        if let port = NWEndpoint.Port(rawValue: Self.port) {
-            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
-        }
-        let l = try NWListener(using: params)
-        l.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
-        l.stateUpdateHandler = { [weak self] state in
-            if case .failed(let err) = state {
-                self?.onEvent?(.failed(T("Локальный сервер не запустился (порт %@): %@", String(Self.port), err.localizedDescription)))
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            if let port = NWEndpoint.Port(rawValue: Self.port) {
+                params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
             }
+            let l = try NWListener(using: params)
+            l.newConnectionHandler = { [weak self] conn in
+                self?.accept(conn, gen: gen)
+            }
+            l.stateUpdateHandler = { [weak self] state in
+                guard let self, self.generation == gen else { return }
+                if case .failed(let err) = state {
+                    self.onEvent?(.failed(T("Локальный сервер не запустился (порт %@): %@", String(Self.port), err.localizedDescription)))
+                }
+            }
+            l.start(queue: queue)
+            listener = l
         }
-        l.start(queue: queue)
-        listener = l
     }
 
     func stop() {
+        queue.sync {
+            stopLocked()
+        }
+    }
+
+    private func stopLocked() {
+        generation &+= 1
         listener?.cancel()
         listener = nil
+        for (_, conn) in connections {
+            conn.cancel()
+        }
+        connections.removeAll()
+        file = nil
+        fileSize = 0
+        onEvent = nil
     }
 
-    // MARK: - HTTP
+    private func closeConn(_ conn: NWConnection) {
+        connections.removeValue(forKey: ObjectIdentifier(conn))
+        conn.cancel()
+    }
 
-    private func accept(_ conn: NWConnection) {
+    // MARK: - HTTP (all methods below run exclusively on `queue`)
+
+    private func accept(_ conn: NWConnection, gen: Int) {
+        guard gen == generation, connections.count < Self.maxConnections else {
+            conn.cancel()
+            return
+        }
+        let cid = ObjectIdentifier(conn)
+        connections[cid] = conn
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed:
+                self?.connections.removeValue(forKey: cid)
+            default:
+                break
+            }
+        }
         conn.start(queue: queue)
-        readHeader(conn, buffer: Data())
+
+        let timeout = DispatchWorkItem { [weak self, weak conn] in
+            guard let self, let conn else { return }
+            self.closeConn(conn)
+        }
+        queue.asyncAfter(deadline: .now() + Self.headerTimeoutSec, execute: timeout)
+        readHeader(conn, gen: gen, buffer: Data(), timeout: timeout)
     }
 
-    private func readHeader(_ conn: NWConnection, buffer: Data) {
+    private func readHeader(_ conn: NWConnection, gen: Int, buffer: Data, timeout: DispatchWorkItem) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, done, error in
-            guard let self else { return }
+            guard let self, self.generation == gen else {
+                timeout.cancel()
+                conn.cancel()
+                return
+            }
             var buf = buffer
             if let data { buf.append(data) }
             if let end = buf.range(of: Data("\r\n\r\n".utf8)) {
-                self.handle(conn, header: String(decoding: buf[..<end.lowerBound], as: UTF8.self))
+                timeout.cancel()
+                self.handle(conn, gen: gen, header: String(decoding: buf[..<end.lowerBound], as: UTF8.self))
             } else if error != nil || done || buf.count > 64 * 1024 {
-                conn.cancel()
+                timeout.cancel()
+                self.closeConn(conn)
             } else {
-                self.readHeader(conn, buffer: buf)
+                self.readHeader(conn, gen: gen, buffer: buf, timeout: timeout)
             }
         }
     }
 
-    private func handle(_ conn: NWConnection, header: String) {
+    private func handle(_ conn: NWConnection, gen: Int, header: String) {
+        guard gen == generation else { closeConn(conn); return }
         let lines = header.components(separatedBy: "\r\n")
         let parts = (lines.first ?? "").split(separator: " ")
         guard parts.count >= 2 else { return respond(conn, status: "400 Bad Request") }
@@ -104,12 +163,16 @@ final class LocalServer {
         head += "Content-Type: application/octet-stream\r\n"
         head += "Content-Length: \(length)\r\n"
         head += "Accept-Ranges: bytes\r\n"
+        head += "Cache-Control: no-store\r\n"
         if partial { head += "Content-Range: bytes \(start)-\(end)/\(fileSize)\r\n" }
         head += "Connection: close\r\n\r\n"
 
         if method == "HEAD" {
             conn.send(content: Data(head.utf8), contentContext: .finalMessage, isComplete: true,
-                      completion: .contentProcessed { _ in conn.cancel() })
+                      completion: .contentProcessed { [weak self] _ in
+                          self?.closeConn(conn)
+                          if self == nil { conn.cancel() }
+                      })
             return
         }
         guard let handle = try? FileHandle(forReadingFrom: file) else {
@@ -121,18 +184,37 @@ final class LocalServer {
         }
         onEvent?(.requested)
         conn.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] err in
-            if err != nil { try? handle.close(); conn.cancel(); return }
-            self?.pump(conn, handle: handle, remaining: length, sent: 0, total: length)
+            guard let self, self.generation == gen else {
+                try? handle.close()
+                conn.cancel()
+                return
+            }
+            if err != nil {
+                try? handle.close()
+                self.closeConn(conn)
+                return
+            }
+            self.pump(conn, gen: gen, handle: handle, remaining: length, sent: 0, total: length)
         })
     }
 
-    private func pump(_ conn: NWConnection, handle: FileHandle, remaining: Int64, sent: Int64, total: Int64) {
+    private func pump(_ conn: NWConnection, gen: Int, handle: FileHandle, remaining: Int64, sent: Int64, total: Int64) {
+        guard gen == generation else {
+            try? handle.close()
+            closeConn(conn)
+            return
+        }
         if remaining <= 0 {
             try? handle.close()
+            let finishedFull = total >= fileSize
+            let cb = onEvent
             conn.send(content: nil, contentContext: .finalMessage, isComplete: true,
-                      completion: .contentProcessed { _ in conn.cancel() })
-            if total >= fileSize {
-                onEvent?(.finished)
+                      completion: .contentProcessed { [weak self] _ in
+                          self?.closeConn(conn)
+                          if self == nil { conn.cancel() }
+                      })
+            if finishedFull {
+                cb?(.finished)
             }
             return
         }
@@ -140,27 +222,34 @@ final class LocalServer {
         let chunk = (try? handle.read(upToCount: n)) ?? Data()
         if chunk.isEmpty {
             try? handle.close()
-            conn.cancel()
+            closeConn(conn)
             onEvent?(.failed(T("Файл IPA обрезан при отдаче установщику.")))
             return
         }
         conn.send(content: chunk, completion: .contentProcessed { [weak self] err in
-            guard let self else { try? handle.close(); return }
-            if let err {
+            guard let self, self.generation == gen else {
                 try? handle.close()
                 conn.cancel()
+                return
+            }
+            if let err {
+                try? handle.close()
+                self.closeConn(conn)
                 self.onEvent?(.interrupted(sent: sent, total: total, err.localizedDescription))
                 return
             }
             let s = sent + Int64(chunk.count)
             self.onEvent?(.progress(sent: s, total: total))
-            self.pump(conn, handle: handle, remaining: remaining - Int64(chunk.count), sent: s, total: total)
+            self.pump(conn, gen: gen, handle: handle, remaining: remaining - Int64(chunk.count), sent: s, total: total)
         })
     }
 
     private func respond(_ conn: NWConnection, status: String) {
         let r = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         conn.send(content: Data(r.utf8), contentContext: .finalMessage, isComplete: true,
-                  completion: .contentProcessed { _ in conn.cancel() })
+                  completion: .contentProcessed { [weak self] _ in
+                      self?.closeConn(conn)
+                      if self == nil { conn.cancel() }
+                  })
     }
 }

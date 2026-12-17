@@ -6,7 +6,7 @@ Copyright (C) 2026 m3owmeres (@m3owmeres). GNU GPL v3.
 
 import struct
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 
 MH_MAGIC_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
@@ -21,6 +21,7 @@ LC_ENCRYPTION_INFO_64 = 0x2C
 LC_CODE_SIGNATURE = 0x1D
 
 CPU_TYPE_ARM64 = 0x0100000C
+MAX_FAT_ARCHS = 64
 
 
 @dataclass
@@ -37,14 +38,14 @@ def _align8(n: int) -> int:
     return (n + 7) & ~7
 
 
-def _read_cstr(buf: bytes, offset: int, limit: int) -> str:
+def _read_cstr(buf: Union[bytes, bytearray], offset: int, limit: int) -> str:
     end = buf.find(b"\x00", offset, limit)
     if end == -1:
         end = limit
-    return buf[offset:end].decode("utf-8", errors="replace")
+    return bytes(buf[offset:end]).decode("utf-8", errors="replace")
 
 
-def _find_arm64_slice(data: bytes) -> Tuple[int, int, bool]:
+def _find_arm64_slice(data: Union[bytes, bytearray]) -> Tuple[int, int, bool]:
     """Return (slice_offset, slice_size, is_fat) for the arm64 slice of a Mach-O."""
     if len(data) < 32:
         raise ValueError("File too small to be a Mach-O binary")
@@ -54,11 +55,16 @@ def _find_arm64_slice(data: bytes) -> Tuple[int, int, bool]:
         return 0, len(data), False
     if magic_be == FAT_MAGIC:
         nfat = struct.unpack_from(">I", data, 4)[0]
+        if nfat == 0 or nfat > MAX_FAT_ARCHS or 8 + nfat * 20 > len(data):
+            raise ValueError("Invalid FAT Mach-O header")
+        header_end = 8 + nfat * 20
         off = 8
         for _ in range(nfat):
             cputype, _cpusub, foff, fsize, _align = struct.unpack_from(">IIIII", data, off)
             off += 20
             if cputype == CPU_TYPE_ARM64:
+                if foff < header_end or fsize < 32 or foff + fsize > len(data):
+                    raise ValueError("FAT arm64 slice out of bounds")
                 return foff, fsize, True
         raise ValueError("Fat Mach-O does not contain an arm64 slice")
     raise ValueError(f"Unsupported Mach-O magic: 0x{magic_le:08X}")
@@ -70,8 +76,13 @@ def inspect_macho(data: bytes) -> MachOInspection:
     except ValueError:
         return MachOInspection(False, False, False, [], [], False)
 
+    if size < 32 or base + size > len(data):
+        return MachOInspection(False, is_fat, False, [], [], False)
+
     magic, _cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<IIIIIIII", data, base)
     if magic != MH_MAGIC_64:
+        return MachOInspection(False, is_fat, False, [], [], False)
+    if sizeofcmds > size - 32:
         return MachOInspection(False, is_fat, False, [], [], False)
 
     encrypted = False
@@ -83,17 +94,27 @@ def inspect_macho(data: bytes) -> MachOInspection:
     end_cmds = pos + sizeofcmds
     for _ in range(ncmds):
         if pos + 8 > end_cmds:
-            break
+            return MachOInspection(False, is_fat, False, [], [], False)
         cmd, cmdsize = struct.unpack_from("<II", data, pos)
-        if cmdsize < 8:
-            break
+        if cmdsize < 8 or pos + cmdsize > end_cmds:
+            return MachOInspection(False, is_fat, False, [], [], False)
         if cmd in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
+            if cmdsize < 24:
+                return MachOInspection(False, is_fat, False, [], [], False)
             str_off = struct.unpack_from("<I", data, pos + 8)[0]
+            if str_off < 24 or str_off >= cmdsize:
+                return MachOInspection(False, is_fat, False, [], [], False)
             dylibs.append(_read_cstr(data, pos + str_off, pos + cmdsize))
         elif cmd == LC_RPATH:
+            if cmdsize < 12:
+                return MachOInspection(False, is_fat, False, [], [], False)
             str_off = struct.unpack_from("<I", data, pos + 8)[0]
+            if str_off < 12 or str_off >= cmdsize:
+                return MachOInspection(False, is_fat, False, [], [], False)
             rpaths.append(_read_cstr(data, pos + str_off, pos + cmdsize))
         elif cmd in (LC_ENCRYPTION_INFO, LC_ENCRYPTION_INFO_64):
+            if cmdsize < 20:
+                return MachOInspection(False, is_fat, False, [], [], False)
             cryptid = struct.unpack_from("<I", data, pos + 16)[0]
             if cryptid != 0:
                 encrypted = True
@@ -121,11 +142,15 @@ def _build_rpath_cmd(rpath: str) -> bytes:
     return struct.pack("<III", LC_RPATH, cmdsize, header_size) + path_bytes + pad
 
 
-def _first_section_offset(data: bytes, base: int, ncmds: int, sizeofcmds: int) -> int:
-    """Find the lowest non-zero file offset of any section in __TEXT (header padding limit)."""
+def _first_section_offset(
+    data: Union[bytes, bytearray], base: int, slice_size: int, ncmds: int, sizeofcmds: int
+) -> int:
+    """Find the lowest non-zero file offset of any section or non-empty segment in the slice."""
+    if 32 + sizeofcmds > slice_size:
+        raise ValueError("Mach-O load commands exceed slice size")
     pos = base + 32
     end_cmds = pos + sizeofcmds
-    lowest = len(data) - base
+    lowest = slice_size
     for _ in range(ncmds):
         if pos + 8 > end_cmds:
             break
@@ -133,6 +158,9 @@ def _first_section_offset(data: bytes, base: int, ncmds: int, sizeofcmds: int) -
         if cmdsize < 8 or pos + cmdsize > end_cmds:
             break
         if cmd == LC_SEGMENT_64 and cmdsize >= 72:
+            seg_fileoff, seg_filesize = struct.unpack_from("<QQ", data, pos + 40)
+            if seg_fileoff > 0 and seg_filesize > 0 and seg_fileoff < lowest:
+                lowest = seg_fileoff
             nsects = struct.unpack_from("<I", data, pos + 64)[0]
             sec_pos = pos + 72
             for _s in range(nsects):
@@ -166,7 +194,7 @@ def inject_dylib(
             "MeowTok Patcher requires a decrypted TikTok .ipa."
         )
 
-    base, _size, _is_fat = _find_arm64_slice(data)
+    base, slice_size, _is_fat = _find_arm64_slice(data)
     buf = bytearray(data)
     actions: List[str] = []
 
@@ -190,17 +218,24 @@ def inject_dylib(
         return bytes(buf), actions
 
     cmds_end = 32 + sizeofcmds
-    first_sec = _first_section_offset(bytes(buf), base, ncmds, sizeofcmds)
+    first_sec = _first_section_offset(buf, base, slice_size, ncmds, sizeofcmds)
     available = first_sec - cmds_end
-    if len(to_append) > available:
+    if len(to_append) > available or cmds_end + len(to_append) > slice_size:
         raise ValueError(
             f"Not enough Mach-O header padding ({available} bytes free, need {len(to_append)} bytes)"
         )
 
-    # Verify padding is zeroed (or safe to overwrite)
-    buf[base + cmds_end : base + cmds_end + len(to_append)] = to_append
+    pad_start = base + cmds_end
+    pad_end = pad_start + len(to_append)
+    if any(b != 0 for b in buf[pad_start:pad_end]):
+        raise ValueError("Mach-O header padding region is not zeroed; refusing to overwrite data")
+
     new_ncmds = ncmds + added_cmds
     new_sizeofcmds = sizeofcmds + len(to_append)
+    if new_ncmds > 0xFFFFFFFF or new_sizeofcmds > 0xFFFFFFFF:
+        raise ValueError("Mach-O header ncmds/sizeofcmds overflow")
+
+    buf[pad_start:pad_end] = to_append
     struct.pack_into("<II", buf, base + 16, new_ncmds, new_sizeofcmds)
 
     return bytes(buf), actions

@@ -5,6 +5,14 @@
 *.deb
 *.zip
 *.p12
+*.pfx
+*.p8
+*.cer
+*.crt
+*.der
+*.csr
+*.key
+*.pem
 *.mobileprovision
 *.log
 packages/
@@ -14,6 +22,7 @@ patcher/release/server-archive-*/
 node_modules/
 .DS_Store
 # secrets live only on the server
+.env
+.env.*
 *.env
-
 .wrangler/

@@ -71,10 +71,13 @@ enum BetaAccess {
     static func clearToken() { delete("token") }
 
     /// Random, made once per device (survives reinstalling the patcher while its Keychain stays).
+    /// Only generates a new ID when errSecItemNotFound is returned (never overwrites on locked-device errors).
     static var deviceID: String {
-        if let d = read("device").map({ String(decoding: $0, as: UTF8.self) }), !d.isEmpty { return d }
+        let (data, status) = readWithStatus("device")
+        if let data, let d = String(data: data, encoding: .utf8), !d.isEmpty { return d }
+        guard status == errSecItemNotFound else { return "" }
         let d = UUID().uuidString
-        write("device", Data(d.utf8))
+        _ = write("device", Data(d.utf8))
         return d
     }
 
@@ -84,34 +87,44 @@ enum BetaAccess {
 
     private struct Challenge: Decodable { let nonce: String }
 
-    /// 1.2.4 (owner: «uuid устройства можно вытащить через MITM-прокси»): every beta request is also signed with this
-    /// device's own key (DeviceKey: in the Secure Enclave, it never leaves the phone) over a one-time server nonce:
-    /// «<nonce>\n<METHOD>\n<path>». The server binds the key to the token on first use; a captured request is then
-    /// worth nothing on another phone. If the nonce cannot be had, the plain headers go (an older server).
-    static func signedHeaders(_ token: String, method: String, url: URL) async -> [String: String] {
+    /// Every beta request is signed with this device's Secure Enclave P-256 key over a one-time server nonce:
+    /// «<nonce>\n<METHOD>\n<path>». Fails closed instead of downgrading to unsigned bearer auth.
+    static func signedHeaders(_ token: String, method: String, url: URL) async throws -> [String: String] {
         if token.hasPrefix("session:") { return ["X-MeowTok-Session": String(token.dropFirst(8))] }
         var h = headers(token)
         guard let key = DeviceKey.publicKey(),
-              let challengeURL = URL(string: "\(ReleaseSource.base)/beta/challenge") else { return h }
-        var req = URLRequest(url: challengeURL)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let challengeURL = URL(string: "\(ReleaseSource.base)/beta/challenge") else {
+            throw BetaError.server("device_key")
+        }
+        var req = URLRequest(url: challengeURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.httpMethod = "GET"
+        let (data, resp): (Data, URLResponse)
+        do {
+            (data, resp) = try await SafeHTTP.data(for: req, maxBytes: 64 * 1024, allowHTTPSRedirects: false)
+        } catch {
+            throw BetaError.offline(error.localizedDescription)
+        }
+        guard (resp as? HTTPURLResponse)?.statusCode == 200,
               let c = try? JSONDecoder().decode(Challenge.self, from: data),
-              let sig = DeviceKey.sign(Data("\(c.nonce)\n\(method.uppercased())\n\(url.path)".utf8)) else { return h }
+              !c.nonce.isEmpty,
+              let sig = DeviceKey.sign(Data("\(c.nonce)\n\(method.uppercased())\n\(url.standardized.path)".utf8)) else {
+            throw BetaError.server("challenge")
+        }
         h["X-MeowTok-Key"] = key.base64EncodedString()
         h["X-MeowTok-Nonce"] = c.nonce
         h["X-MeowTok-Sig"] = sig.base64EncodedString()
         return h
     }
 
-    /// Beta files (mod packages) need the same headers to download — strictly scoped to our HTTPS release host.
+    /// Beta files (mod packages) need the same headers to download — strictly scoped to our HTTPS release origin.
     static func isBetaURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
-              let baseHost = URL(string: ReleaseSource.base)?.host?.lowercased(),
+              let baseURL = URL(string: ReleaseSource.base),
+              let baseHost = baseURL.host?.lowercased(),
               let host = url.host?.lowercased(),
-              host == baseHost else { return false }
-        return url.path.hasPrefix("/beta/")
+              host == baseHost,
+              (url.port ?? 443) == (baseURL.port ?? 443) else { return false }
+        return url.standardized.path.hasPrefix("/beta/")
     }
 
     private struct Auth: Decodable { let role: BetaRole; let name: String? }
@@ -218,10 +231,9 @@ enum BetaAccess {
     private static func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil,
                             token: String) async throws -> Data {
         guard let url = URL(string: "\(ReleaseSource.base)/beta/\(path)") else { throw BetaError.server("url") }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = method
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        (await signedHeaders(token, method: method, url: url)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        (try await signedHeaders(token, method: method, url: url)).forEach { req.setValue($1, forHTTPHeaderField: $0) }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -229,7 +241,8 @@ enum BetaAccess {
         let data: Data
         let resp: URLResponse
         do {
-            (data, resp) = try await URLSession.shared.data(for: req)
+            // Refuse 3xx redirects so X-MeowTok-Session / X-MeowTok-* custom headers can never leak cross-host.
+            (data, resp) = try await SafeHTTP.data(for: req, maxBytes: 5 * 1024 * 1024, allowHTTPSRedirects: false)
         } catch {
             throw BetaError.offline(error.localizedDescription)
         }
@@ -257,21 +270,33 @@ enum BetaAccess {
          kSecAttrAccount as String: account]
     }
 
-    private static func read(_ account: String) -> Data? {
+    private static func readWithStatus(_ account: String) -> (Data?, OSStatus) {
         var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
-        return out as? Data
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        guard status == errSecSuccess else { return (nil, status) }
+        return (out as? Data, status)
     }
 
-    private static func write(_ account: String, _ data: Data) {
-        SecItemDelete(query(account) as CFDictionary)
-        var add = query(account)
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+    private static func read(_ account: String) -> Data? {
+        readWithStatus(account).0
+    }
+
+    @discardableResult
+    private static func write(_ account: String, _ data: Data) -> OSStatus {
+        let q = query(account)
+        let attrs: [String: Any] = [kSecValueData as String: data,
+                                    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let s = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+        if s == errSecItemNotFound {
+            var add = q
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            return SecItemAdd(add as CFDictionary, nil)
+        }
+        return s
     }
 
     private static func delete(_ account: String) {
@@ -283,18 +308,20 @@ enum BetaAccess {
 /// (the private half can never be read out, not even by the patcher); else a key kept in this device's Keychain only.
 enum DeviceKey {
     private static let tag = Data("com.m3owmeres.meowpatcher.devicekey".utf8)
+    private static let lock = NSLock()
     private static var cached: SecKey?
 
-    private static func load() -> SecKey? {
+    private static func load() -> (SecKey?, OSStatus) {
         let q: [String: Any] = [kSecClass as String: kSecClassKey,
                                 kSecAttrApplicationTag as String: tag,
                                 kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
                                 kSecReturnRef as String: true]
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        guard status == errSecSuccess,
               let ref = out,
-              CFGetTypeID(ref) == SecKeyGetTypeID() else { return nil }
-        return (ref as! SecKey)
+              CFGetTypeID(ref) == SecKeyGetTypeID() else { return (nil, status) }
+        return ((ref as! SecKey), status)
     }
 
     private static func make(enclave: Bool) -> SecKey? {
@@ -303,20 +330,29 @@ enum DeviceKey {
         var attrs: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
                                     kSecAttrKeySizeInBits as String: 256]
         if enclave {
-            guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, &err)
+            guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, &err)
             else { return nil }
             priv[kSecAttrAccessControl as String] = ac
             attrs[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave
         } else {
-            priv[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            priv[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         }
         attrs[kSecPrivateKeyAttrs as String] = priv
         return SecKeyCreateRandomKey(attrs as CFDictionary, &err)
     }
 
     static func privateKey() -> SecKey? {
+        lock.lock()
+        defer { lock.unlock() }
         if let k = cached { return k }
-        let k = load() ?? make(enclave: true) ?? make(enclave: false)
+        let (existing, status) = load()
+        if let existing {
+            cached = existing
+            return existing
+        }
+        // Only generate a new keypair when none exists (never duplicate on transient/locked Keychain errors).
+        guard status == errSecItemNotFound else { return nil }
+        let k = make(enclave: true) ?? make(enclave: false)
         cached = k
         return k
     }

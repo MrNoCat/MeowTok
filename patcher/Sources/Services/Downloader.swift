@@ -17,6 +17,104 @@ enum DownloadError: LocalizedError {
     }
 }
 
+/// Shared bounded, redirect-blocking HTTP client for API / JSON / manifest calls so custom auth headers
+/// can never leak on 3xx redirects and oversized responses cannot exhaust device memory.
+final class SafeHTTP: NSObject, URLSessionDataDelegate {
+    private let allowHTTPSRedirects: Bool
+    private let maxBytes: Int
+    private var buffer = Data()
+    private var response: URLResponse?
+    private var overflowed = false
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private let lock = NSLock()
+
+    private init(allowHTTPSRedirects: Bool, maxBytes: Int) {
+        self.allowHTTPSRedirects = allowHTTPSRedirects
+        self.maxBytes = maxBytes
+    }
+
+    static func data(for request: URLRequest, maxBytes: Int = 5 * 1024 * 1024,
+                     allowHTTPSRedirects: Bool = false) async throws -> (Data, URLResponse) {
+        guard request.url?.scheme?.lowercased() == "https" else {
+            throw DownloadError.http(0)
+        }
+        let worker = SafeHTTP(allowHTTPSRedirects: allowHTTPSRedirects, maxBytes: maxBytes)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = request.timeoutInterval > 0 ? request.timeoutInterval : 20
+        cfg.timeoutIntervalForResource = 45
+        let session = URLSession(configuration: cfg, delegate: worker, delegateQueue: nil)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                worker.lock.lock()
+                if Task.isCancelled {
+                    worker.lock.unlock()
+                    session.finishTasksAndInvalidate()
+                    c.resume(throwing: CancellationError())
+                    return
+                }
+                worker.continuation = c
+                let t = session.dataTask(with: request)
+                worker.lock.unlock()
+                t.resume()
+                session.finishTasksAndInvalidate()
+            }
+        } onCancel: {
+            session.invalidateAndCancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard allowHTTPSRedirects, request.url?.scheme?.lowercased() == "https" else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        self.response = response
+        if response.expectedContentLength > Int64(maxBytes) {
+            overflowed = true
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !overflowed else { return }
+        if buffer.count + data.count > maxBytes {
+            overflowed = true
+            buffer.removeAll(keepingCapacity: false)
+            dataTask.cancel()
+            return
+        }
+        buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let c = continuation
+        continuation = nil
+        lock.unlock()
+        guard let c else { return }
+        if overflowed {
+            c.resume(throwing: DownloadError.http(413))
+        } else if let error {
+            c.resume(throwing: (error as NSError).code == NSURLErrorCancelled ? CancellationError() : error)
+        } else if let resp = response {
+            c.resume(returning: (buffer, resp))
+        } else {
+            c.resume(throwing: DownloadError.http(0))
+        }
+    }
+}
+
 /// URLSession download with byte progress, async/await and cancellation (leak-free & thread-safe).
 final class Downloader: NSObject, URLSessionDownloadDelegate {
     private var session: URLSession!
@@ -25,31 +123,39 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
     private var destination: URL?
     private var onProgress: ((Int64, Int64) -> Void)?
     private var task: URLSessionDownloadTask?
+    private var cancelled = false
+    private var maxBytes: Int64 = 1_536 * 1024 * 1024
     private var lastReport: CFAbsoluteTime = 0
 
     override init() {
         super.init()
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 1800
         cfg.waitsForConnectivity = false
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }
 
     func download(_ url: URL, to dest: URL, headers: [String: String] = [:],
+                  maxBytes: Int64 = 1_536 * 1024 * 1024,
                   progress: @escaping (Int64, Int64) -> Void) async throws -> URL {
         guard url.scheme?.lowercased() == "https" else {
+            session.finishTasksAndInvalidate()
             throw DownloadError.http(0)
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<URL, Error>) in
-                if Task.isCancelled {
+                lock.lock()
+                if Task.isCancelled || self.cancelled {
+                    lock.unlock()
+                    self.session.finishTasksAndInvalidate()
                     c.resume(throwing: CancellationError())
                     return
                 }
-                lock.lock()
                 self.continuation = c
                 self.destination = dest
                 self.onProgress = progress
+                self.maxBytes = maxBytes
                 var req = URLRequest(url: url)
                 headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
                 let t = self.session.downloadTask(with: req)
@@ -60,6 +166,7 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
         } onCancel: { [weak self] in
             guard let self else { return }
             self.lock.lock()
+            self.cancelled = true
             let t = self.task
             self.lock.unlock()
             t?.cancel()
@@ -74,9 +181,11 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
             completionHandler(nil)
             return
         }
-        let origHost = task.originalRequest?.url?.host?.lowercased()
-        let nextHost = newURL.host?.lowercased()
-        if origHost != nextHost {
+        let origURL = task.originalRequest?.url
+        let sameOrigin = (origURL?.scheme?.lowercased() == newURL.scheme?.lowercased()) &&
+                         (origURL?.host?.lowercased() == newURL.host?.lowercased()) &&
+                         ((origURL?.port ?? 443) == (newURL.port ?? 443))
+        if !sameOrigin {
             var sanitized = request
             for h in ["Authorization", "X-MeowTok-Session", "X-MeowTok-Device",
                       "X-MeowTok-Key", "X-MeowTok-Nonce", "X-MeowTok-Sig"] {
@@ -90,6 +199,11 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        if totalBytesWritten > maxBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > maxBytes) {
+            downloadTask.cancel()
+            finish(.failure(DownloadError.http(413)))
+            return
+        }
         // ~10 UI updates per second is plenty; URLSession calls this every few dozen KB.
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastReport >= 0.1 || totalBytesWritten == totalBytesExpectedToWrite else { return }

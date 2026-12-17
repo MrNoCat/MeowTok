@@ -8,6 +8,7 @@ Copyright (C) 2026 m3owmeres (@m3owmeres). GNU GPL v3.
 
 import argparse
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -15,6 +16,7 @@ import plistlib
 import re
 import shutil
 import socket
+import ssl
 import stat
 import sys
 import tempfile
@@ -55,7 +57,11 @@ def inspect_ipa(ipa_path: str) -> Dict[str, Optional[str]]:
                 break
         if not app_plist:
             raise ValueError("Not a valid IPA: Payload/*.app/Info.plist not found")
-        plist = plistlib.loads(zf.read(app_plist))
+        with zf.open(app_plist, "r") as pf:
+            raw = pf.read(MAX_PLIST_BYTES + 1)
+        if len(raw) > MAX_PLIST_BYTES:
+            raise ValueError("Info.plist exceeds maximum allowed size")
+        plist = plistlib.loads(raw)
         return {
             "app_dir": app_plist.rsplit("/", 1)[0],
             "bundle_id": plist.get("CFBundleIdentifier"),
@@ -69,7 +75,10 @@ def inspect_ipa(ipa_path: str) -> Dict[str, Optional[str]]:
 _SAFE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MAX_DOWNLOAD_BYTES = 1536 * 1024 * 1024  # 1.5 GiB
 MAX_ZIP_FILES = 50000
-MAX_ZIP_BYTES = 4 * 1024 * 1024 * 1024   # 4 GiB
+MAX_ZIP_ENTRY_BYTES = 1024 * 1024 * 1024  # 1 GiB per file
+MAX_ZIP_BYTES = 4 * 1024 * 1024 * 1024    # 4 GiB total
+MAX_PLIST_BYTES = 10 * 1024 * 1024        # 10 MiB
+MAX_EXE_BYTES = 512 * 1024 * 1024         # 512 MiB
 
 
 def _validate_github_repo(repo: str) -> str:
@@ -78,7 +87,7 @@ def _validate_github_repo(repo: str) -> str:
     return repo
 
 
-def _validate_https_url(url: str) -> str:
+def _validate_https_url_with_ip(url: str) -> Tuple[str, str]:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme.lower() != "https":
         raise ValueError(f"Refusing non-HTTPS URL scheme: {parsed.scheme!r}")
@@ -87,27 +96,80 @@ def _validate_https_url(url: str) -> str:
     host = (parsed.hostname or "").strip().lower()
     if not host or host in ("localhost",) or host.endswith((".localhost", ".local", ".internal")):
         raise ValueError(f"Refusing local/private host: {host!r}")
-    # Resolve host and block loopback/private/link-local/multicast/reserved IPs (SSRF protection)
+    # Resolve host and require globally routable IPs (blocks loopback, RFC1918, link-local, CGNAT 100.64/10, multicast, etc.)
     try:
         infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
     except OSError as e:
         raise RuntimeError(f"DNS lookup failed for {host}: {e}") from e
+    if not infos:
+        raise RuntimeError(f"No DNS records resolved for {host}")
+    pinned_ip = None
     for _fam, _type, _proto, _canon, sockaddr in infos:
         ip = ipaddress.ip_address(sockaddr[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
-            raise ValueError(f"Refusing private/non-public IP address for {host}: {ip}")
-    return url
+        ip_check = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip_check.is_global:
+            raise ValueError(f"Refusing non-global IP address for {host}: {ip}")
+        if pinned_ip is None:
+            pinned_ip = str(ip)
+    assert pinned_ip is not None
+    return url, pinned_ip
+
+
+def _validate_https_url(url: str) -> str:
+    validated, _ip = _validate_https_url_with_ip(url)
+    return validated
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, *, pinned_ip: Optional[str] = None, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        target_host = self._pinned_ip or self.host
+        sock = socket.create_connection((target_host, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pinned_ips: Dict[str, str]):
+        super().__init__(context=ssl.create_default_context())
+        self._pinned_ips = pinned_ips
+
+    def https_open(self, req):
+        parsed = urllib.parse.urlparse(req.full_url)
+        host = (parsed.hostname or "").strip().lower()
+        pinned = self._pinned_ips.get(host)
+
+        def _factory(h, **kw):
+            return _PinnedHTTPSConnection(h, pinned_ip=pinned, **kw)
+
+        return self.do_open(_factory, req)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, pinned_ips: Dict[str, str]):
+        super().__init__()
+        self._pinned_ips = pinned_ips
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _validate_https_url(newurl)
+        _url, ip = _validate_https_url_with_ip(newurl)
+        host = (urllib.parse.urlparse(newurl).hostname or "").strip().lower()
+        self._pinned_ips[host] = ip
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _safe_urlopen(req: urllib.request.Request, timeout: int):
-    _validate_https_url(req.full_url)
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    _url, ip = _validate_https_url_with_ip(req.full_url)
+    host = (urllib.parse.urlparse(req.full_url).hostname or "").strip().lower()
+    pinned_ips = {host: ip}
+    opener = urllib.request.build_opener(
+        _PinnedHTTPSHandler(pinned_ips),
+        _SafeRedirectHandler(pinned_ips),
+    )
     return opener.open(req, timeout=timeout)
 
 
@@ -199,21 +261,38 @@ def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
             unix_mode = (info.external_attr >> 16) & 0xFFFF
             if stat.S_ISLNK(unix_mode):
                 raise ValueError(f"Refusing symlink inside archive: {info.filename}")
-            target = os.path.realpath(os.path.join(root, info.filename))
-            if target != root and not target.startswith(root + os.sep):
-                raise ValueError(f"Unsafe zip path: {info.filename}")
+            fname = info.filename
+            if not fname or "\x00" in fname or "\\" in fname or fname.startswith("/"):
+                raise ValueError(f"Unsafe zip path: {fname!r}")
+            parts = [p for p in fname.split("/") if p]
+            if any(p in (".", "..") for p in parts) or any(":" in p for p in parts):
+                raise ValueError(f"Unsafe zip path: {fname!r}")
+            if info.file_size > MAX_ZIP_ENTRY_BYTES:
+                raise ValueError(f"Archive entry exceeds single-file size limit: {fname}")
+            target = os.path.realpath(os.path.join(root, *parts)) if parts else root
+            if os.path.commonpath([root, target]) != root:
+                raise ValueError(f"Unsafe zip path: {fname}")
             if info.is_dir():
-                os.makedirs(target, exist_ok=True)
+                if target != root:
+                    os.makedirs(target, exist_ok=True)
             else:
+                if target == root:
+                    raise ValueError(f"Unsafe zip file path targeting root: {fname!r}")
                 os.makedirs(os.path.dirname(target), exist_ok=True)
+                entry_bytes = 0
                 with zf.open(info, "r") as src, open(target, "wb") as dst:
                     while True:
                         buf = src.read(1024 * 1024)
                         if not buf:
                             break
+                        entry_bytes += len(buf)
                         extracted_bytes += len(buf)
+                        if entry_bytes > MAX_ZIP_ENTRY_BYTES:
+                            raise ValueError("Archive entry exceeds single-file uncompressed limit")
                         if extracted_bytes > MAX_ZIP_BYTES:
                             raise ValueError("Archive exceeds maximum uncompressed size limit")
+                        if info.compress_size > 0 and entry_bytes > (16 * 1024 * 1024) and (entry_bytes / info.compress_size) > 100:
+                            raise ValueError("Archive entry has suspicious compression ratio (possible Zip Bomb)")
                         dst.write(buf)
                 if unix_mode and os.name != "nt":
                     try:
@@ -317,6 +396,8 @@ def patch_ipa(
         app_dir = apps[0]
 
         plist_path = app_dir / "Info.plist"
+        if not plist_path.is_file() or plist_path.stat().st_size > MAX_PLIST_BYTES:
+            raise ValueError("Info.plist missing or exceeds maximum allowed size")
         plist = plistlib.loads(plist_path.read_bytes())
         exe_name = plist.get("CFBundleExecutable")
         if (
@@ -349,6 +430,8 @@ def patch_ipa(
             _extract_zip_preserve_perms(mod_path, str(mod_stage))
             mod_json_path = mod_stage / "mod.json"
             if mod_json_path.is_file():
+                if mod_json_path.stat().st_size > MAX_PLIST_BYTES:
+                    raise ValueError("mod.json exceeds maximum allowed size")
                 mod_meta = json.loads(mod_json_path.read_text(encoding="utf-8"))
                 dylib_name = os.path.basename(mod_meta.get("dylib", dylib_name))
             # Find dylib inside mod package
@@ -395,6 +478,8 @@ def patch_ipa(
 
         # Inject LC_LOAD_WEAK_DYLIB into main Mach-O executable
         exe_path = app_dir / exe_name
+        if exe_path.stat().st_size > MAX_EXE_BYTES:
+            raise ValueError("Main executable exceeds maximum allowed size")
         exe_bytes = exe_path.read_bytes()
         patched_exe, actions = inject_dylib(
             exe_bytes,

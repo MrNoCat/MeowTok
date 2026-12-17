@@ -17,6 +17,10 @@ enum ReleaseSource {
 
     static var slug: String { URL(string: base)?.host ?? base }
 
+    static var isGitHubHost: Bool {
+        URL(string: base)?.host?.lowercased() == "api.github.com"
+    }
+
     static var feedURL: URL {
         if let custom = UserDefaults.standard.string(forKey: "source.feed")?
             .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -24,7 +28,7 @@ enum ReleaseSource {
            let u = URL(string: custom), u.host != nil {
             return u
         }
-        if base.contains("api.github.com/") {
+        if isGitHubHost {
             if let u = URL(string: "\(base)/releases?per_page=50") { return u }
         } else if let u = URL(string: "\(base)/releases.json") {
             return u
@@ -36,7 +40,7 @@ enum ReleaseSource {
     static let defaultManifestBase = "https://meowtok-sponsorblock.egorillarionov69.workers.dev"
 
     static func manifestURL(bundleID: String, title: String, version: String) -> URL {
-        let hostBase = base.contains("api.github.com/") ? defaultManifestBase : base
+        let hostBase = isGitHubHost ? defaultManifestBase : base
         let fallback = URL(string: "\(defaultManifestBase)/install/manifest.plist")!
         guard var c = URLComponents(string: "\(hostBase)/install/manifest.plist")
                 ?? URLComponents(string: "\(defaultManifestBase)/install/manifest.plist") else {
@@ -116,7 +120,10 @@ struct GHRelease: Decodable, Identifiable, Hashable {
     }
 
     func expectedSHA256(of asset: GHAsset) -> String? {
-        if let d = asset.digest, d.hasPrefix("sha256:") { return String(d.dropFirst(7)).lowercased() }
+        if let d = asset.digest, d.hasPrefix("sha256:") {
+            let hex = String(d.dropFirst(7)).lowercased()
+            if hex.count == 64 && hex.allSatisfy(\.isHexDigit) { return hex }
+        }
         guard let hex = field("sha256 \(asset.name)")?.lowercased(), hex.count == 64, hex.allSatisfy(\.isHexDigit)
         else { return nil }
         return hex
@@ -160,12 +167,11 @@ struct VersionStatus: Decodable, Equatable {
     static let empty = VersionStatus(revoked: [:], updated: nil)
 
     static func fetch() async throws -> VersionStatus {
-        guard !ReleaseSource.base.contains("api.github.com/"),
+        guard !ReleaseSource.isGitHubHost,
               let url = URL(string: "\(ReleaseSource.base)/versions/status.json") else { return .empty }
-        var req = URLRequest(url: url)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.timeoutInterval = 20
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.httpMethod = "GET"
+        let (data, resp) = try await SafeHTTP.data(for: req, maxBytes: 2 * 1024 * 1024, allowHTTPSRedirects: true)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return .empty }
         return try JSONDecoder().decode(VersionStatus.self, from: data)
     }
@@ -202,14 +208,13 @@ enum ReleaseFeed {
     }
 
     static func fetch() async throws -> [GHRelease] {
-        var req = URLRequest(url: ReleaseSource.feedURL)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
+        var req = URLRequest(url: ReleaseSource.feedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.setValue("MeowPatcher/1.0", forHTTPHeaderField: "User-Agent")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let data: Data
         let resp: URLResponse
         do {
-            (data, resp) = try await URLSession.shared.data(for: req)
+            (data, resp) = try await SafeHTTP.data(for: req, maxBytes: 5 * 1024 * 1024, allowHTTPSRedirects: true)
         } catch {
             throw FeedError.offline(error.localizedDescription)
         }
@@ -225,13 +230,12 @@ enum ReleaseFeed {
         }
         var decoded = try decode(data)
         // GitHub's /releases list can occasionally lag behind /releases/latest; merge latest if missing.
-        if ReleaseSource.base.contains("api.github.com/"),
+        if ReleaseSource.isGitHubHost,
            let latestURL = URL(string: "\(ReleaseSource.base)/releases/latest") {
-            var lreq = URLRequest(url: latestURL)
-            lreq.cachePolicy = .reloadIgnoringLocalCacheData
+            var lreq = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             lreq.setValue("MeowPatcher/1.0", forHTTPHeaderField: "User-Agent")
             lreq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            if let (ldata, lresp) = try? await URLSession.shared.data(for: lreq),
+            if let (ldata, lresp) = try? await SafeHTTP.data(for: lreq, maxBytes: 2 * 1024 * 1024, allowHTTPSRedirects: true),
                (lresp as? HTTPURLResponse)?.statusCode == 200 {
                 let dec = JSONDecoder()
                 dec.keyDecodingStrategy = .convertFromSnakeCase

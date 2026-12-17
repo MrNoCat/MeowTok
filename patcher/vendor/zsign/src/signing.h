@@ -43,7 +43,7 @@ public:
 													uint32_t& uCodeSlots1DataLength,
 													uint8_t*& pCodeSlots256Data,
 													uint32_t& uCodeSlots256DataLength);
-	static uint32_t GetCodeSignatureLength(uint8_t* pCSBase);
+	static uint32_t GetCodeSignatureLength(uint8_t* pCSBase, size_t uMaxLength = 0);
 
 	static string _DER(const jvalue& data);
 	static void _DERLength(string& strBlob, uint64_t uLength);
@@ -52,7 +52,7 @@ public:
 	// SkyTok: pull the raw CSSLOT_ENTITLEMENTS plist out of an existing signature (empty if none).
 	// Used by the on-device TrollStore export to preserve each binary's own entitlements, the way the
 	// owner's ldid re-sign script does, instead of wiping them in ad-hoc mode.
-	static bool ExtractEntitlements(uint8_t* pCSBase, string& strOut);
+	static bool ExtractEntitlements(uint8_t* pCSBase, string& strOut, size_t uMaxLength = 0);
 	static bool SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi);
 	static bool SlotParseDerEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi);
 	static bool SlotParseCodeDirectory(uint8_t* pSlotBase, CS_BlobIndex* pbi);

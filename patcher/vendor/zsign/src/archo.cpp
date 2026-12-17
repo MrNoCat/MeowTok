@@ -27,12 +27,15 @@ ZArchO::ZArchO()
 
 bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 {
-	if (NULL == pBase || uLength <= 0) {
+	if (NULL == pBase || uLength < sizeof(mach_header)) {
 		return false;
 	}
 
 	m_pBase = pBase;
 	m_uLength = uLength;
+	if (uLength > UINT32_MAX - 16) {
+		return false;
+	}
 	m_uCodeLength = (uLength % 16 == 0) ? uLength : uLength + 16 - (uLength % 16);
 	m_pHeader = (mach_header*)m_pBase;
 	if (MH_MAGIC != m_pHeader->magic && MH_CIGAM != m_pHeader->magic && MH_MAGIC_64 != m_pHeader->magic && MH_CIGAM_64 != m_pHeader->magic) {
@@ -43,47 +46,85 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 	m_b64Bit = (MH_MAGIC_64 == m_pHeader->magic || MH_CIGAM_64 == m_pHeader->magic) ? true : false;
 	m_bBigEndian = (MH_CIGAM == m_pHeader->magic || MH_CIGAM_64 == m_pHeader->magic) ? true : false;
 	m_uHeaderSize = m_b64Bit ? sizeof(mach_header_64) : sizeof(mach_header);
+	if (uLength < m_uHeaderSize) {
+		return false;
+	}
 
+	uint32_t uSizeOfCmds = BO(m_pHeader->sizeofcmds);
+	uint32_t uNumCmds = BO(m_pHeader->ncmds);
+	if ((size_t)uSizeOfCmds > (size_t)(m_uLength - m_uHeaderSize)) {
+		return false;
+	}
 	uint8_t* pLoadCommand = m_pBase + m_uHeaderSize;
-	for (uint32_t i = 0; i < BO(m_pHeader->ncmds); i++) {
+	uint8_t* pEnd = pLoadCommand + uSizeOfCmds;
+	for (uint32_t i = 0; i < uNumCmds; i++) {
+		if ((size_t)(pEnd - pLoadCommand) < sizeof(load_command)) {
+			return false;
+		}
 		load_command* plc = (load_command*)pLoadCommand;
+		uint32_t uCmdSize = BO(plc->cmdsize);
+		if (uCmdSize < sizeof(load_command) || (size_t)uCmdSize > (size_t)(pEnd - pLoadCommand)) {
+			return false;
+		}
 		switch (BO(plc->cmd)) {
 		case LC_SEGMENT:
 		{
+			if (uCmdSize < sizeof(segment_command)) {
+				return false;
+			}
 			segment_command* seglc = (segment_command*)pLoadCommand;
-			if (0 == strcmp("__TEXT", seglc->segname)) {
+			if (0 == strncmp("__TEXT", seglc->segname, 16)) {
 				s_uExecSegLimit = seglc->vmsize;
-				for (uint32_t j = 0; j < BO(seglc->nsects); j++) {
+				uint32_t nsects = BO(seglc->nsects);
+				if ((size_t)nsects > (uCmdSize - sizeof(segment_command)) / sizeof(section)) {
+					return false;
+				}
+				for (uint32_t j = 0; j < nsects; j++) {
 					section* sect = (section*)((pLoadCommand + sizeof(segment_command)) + sizeof(section) * j);
-					if (0 == strcmp("__text", sect->sectname)) {
-						if (BO(sect->offset) > (BO(m_pHeader->sizeofcmds) + m_uHeaderSize)) {
-							m_uLoadCommandsFreeSpace = BO(sect->offset) - BO(m_pHeader->sizeofcmds) - m_uHeaderSize;
+					uint32_t sOff = BO(sect->offset);
+					uint32_t sSize = BO(sect->size);
+					if (0 == strncmp("__text", sect->sectname, 16)) {
+						if (sOff <= m_uLength && sOff > (uSizeOfCmds + m_uHeaderSize)) {
+							m_uLoadCommandsFreeSpace = sOff - uSizeOfCmds - m_uHeaderSize;
 						}
-					} else if (0 == strcmp("__info_plist", sect->sectname)) {
-						m_strInfoPlist.append((const char*)m_pBase + BO(sect->offset), BO(sect->size));
+					} else if (0 == strncmp("__info_plist", sect->sectname, 16)) {
+						if ((size_t)sOff <= m_uLength && (size_t)sSize <= m_uLength - (size_t)sOff && sSize <= (4u << 20)) {
+							m_strInfoPlist.append((const char*)m_pBase + sOff, sSize);
+						}
 					}
 				}
-			} else if (0 == strcmp("__LINKEDIT", seglc->segname)) {
+			} else if (0 == strncmp("__LINKEDIT", seglc->segname, 16)) {
 				m_pLinkEditSegment = pLoadCommand;
 			}
 		}
 		break;
 		case LC_SEGMENT_64:
 		{
+			if (uCmdSize < sizeof(segment_command_64)) {
+				return false;
+			}
 			segment_command_64* seglc = (segment_command_64*)pLoadCommand;
-			if (0 == strcmp("__TEXT", seglc->segname)) {
+			if (0 == strncmp("__TEXT", seglc->segname, 16)) {
 				s_uExecSegLimit = seglc->vmsize;
-				for (uint32_t j = 0; j < BO(seglc->nsects); j++) {
+				uint32_t nsects = BO(seglc->nsects);
+				if ((size_t)nsects > (uCmdSize - sizeof(segment_command_64)) / sizeof(section_64)) {
+					return false;
+				}
+				for (uint32_t j = 0; j < nsects; j++) {
 					section_64* sect = (section_64*)((pLoadCommand + sizeof(segment_command_64)) + sizeof(section_64) * j);
-					if (0 == strcmp("__text", sect->sectname)) {
-						if (BO(sect->offset) > (BO(m_pHeader->sizeofcmds) + m_uHeaderSize)) {
-							m_uLoadCommandsFreeSpace = BO(sect->offset) - BO(m_pHeader->sizeofcmds) - m_uHeaderSize;
+					uint32_t sOff = BO(sect->offset);
+					uint64_t sSize = m_bBigEndian ? LE(sect->size) : sect->size;
+					if (0 == strncmp("__text", sect->sectname, 16)) {
+						if (sOff <= m_uLength && sOff > (uSizeOfCmds + m_uHeaderSize)) {
+							m_uLoadCommandsFreeSpace = sOff - uSizeOfCmds - m_uHeaderSize;
 						}
-					} else if (0 == strcmp("__info_plist", sect->sectname)) {
-						m_strInfoPlist.append((const char*)m_pBase + BO(sect->offset), BO((uint32_t)sect->size));
+					} else if (0 == strncmp("__info_plist", sect->sectname, 16)) {
+						if ((size_t)sOff <= m_uLength && sSize <= (uint64_t)(m_uLength - sOff) && sSize <= (4u << 20)) {
+							m_strInfoPlist.append((const char*)m_pBase + sOff, (size_t)sSize);
+						}
 					}
 				}
-			} else if (0 == strcmp("__LINKEDIT", seglc->segname)) {
+			} else if (0 == strncmp("__LINKEDIT", seglc->segname, 16)) {
 				m_pLinkEditSegment = pLoadCommand;
 			}
 		}
@@ -91,6 +132,9 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 		case LC_ENCRYPTION_INFO:
 		case LC_ENCRYPTION_INFO_64:
 		{
+			if (uCmdSize < sizeof(encryption_info_command)) {
+				return false;
+			}
 			encryption_info_command* crypt_cmd = (encryption_info_command*)pLoadCommand;
 			if (BO(crypt_cmd->cryptid) >= 1) {
 				m_bEncrypted = true;
@@ -99,19 +143,25 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 		break;
 		case LC_CODE_SIGNATURE:
 		{
+			if (uCmdSize < sizeof(codesignature_command)) {
+				return false;
+			}
 			codesignature_command* pcslc = (codesignature_command*)pLoadCommand;
+			uint32_t uDataOff = BO(pcslc->dataoff);
+			if (uDataOff > m_uLength) {
+				return false;
+			}
 			m_pCodeSignSegment = pLoadCommand;
-			m_uCodeLength = BO(pcslc->dataoff);
+			m_uCodeLength = uDataOff;
 			m_pSignBase = m_pBase + m_uCodeLength;
-			m_uSignLength = ZSign::GetCodeSignatureLength(m_pSignBase);
-			// SkyTok: keep this binary's current entitlements so the TrollStore ad-hoc re-sign can
-			// preserve them (the owner's ldid -e / -S<ents> script), not blank them out.
-			ZSign::ExtractEntitlements(m_pSignBase, m_strExistEntitlements);
+			size_t uMaxSigLen = (size_t)(m_uLength - m_uCodeLength);
+			m_uSignLength = ZSign::GetCodeSignatureLength(m_pSignBase, uMaxSigLen);
+			ZSign::ExtractEntitlements(m_pSignBase, m_strExistEntitlements, uMaxSigLen);
 		}
 		break;
 		}
 
-		pLoadCommand += BO(plc->cmdsize);
+		pLoadCommand += uCmdSize;
 	}
 
 	return true;
@@ -583,11 +633,15 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 		ZFile::WriteFile("./.zsign_debug/Requirements.slot.new", strRequirementsSlot);
 		ZFile::WriteFile("./.zsign_debug/Entitlements.slot.new", strEntitlementsSlot);
 		ZFile::WriteFile("./.zsign_debug/Entitlements.der.slot.new", strDerEntitlementsSlot);
-		ZFile::WriteFile("./.zsign_debug/Entitlements.plist.new", strEntitlementsSlot.data() + 8, strEntitlementsSlot.size() - 8);
+		if (strEntitlementsSlot.size() > 8) {
+			ZFile::WriteFile("./.zsign_debug/Entitlements.plist.new", strEntitlementsSlot.data() + 8, strEntitlementsSlot.size() - 8);
+		}
 		ZFile::WriteFile("./.zsign_debug/CodeDirectory_SHA1.slot.new", strCodeDirectorySlot);
 		ZFile::WriteFile("./.zsign_debug/CodeDirectory_SHA256.slot.new", strAltnateCodeDirectorySlot);
 		ZFile::WriteFile("./.zsign_debug/CMSSignature.slot.new", strCMSSignatureSlot);
-		ZFile::WriteFile("./.zsign_debug/CMSSignature.der.new", strCMSSignatureSlot.data() + 8, strCMSSignatureSlot.size() - 8);
+		if (strCMSSignatureSlot.size() > 8) {
+			ZFile::WriteFile("./.zsign_debug/CMSSignature.der.new", strCMSSignatureSlot.data() + 8, strCMSSignatureSlot.size() - 8);
+		}
 		ZFile::WriteFile("./.zsign_debug/CodeSignature.blob.new", strOutput);
 	}
 
@@ -622,15 +676,14 @@ bool ZArchO::Sign(ZSignAsset* pSignAsset,
 		return false;
 	}
 
-	int nSpaceLength = (int)m_uLength - (int)m_uCodeLength - (int)strCodeSignBlob.size();
-	if (nSpaceLength < 0) {
+	if (m_uCodeLength > m_uLength || strCodeSignBlob.size() > (size_t)(m_uLength - m_uCodeLength)) {
 		m_bEnoughSpace = false;
-		ZLog::WarnV(">>> No enough CodeSignature space (now: %d, need: %d).\n", (int)m_uLength - (int)m_uCodeLength, (int)strCodeSignBlob.size());
+		size_t avail = (m_uCodeLength <= m_uLength) ? (size_t)(m_uLength - m_uCodeLength) : 0;
+		ZLog::WarnV(">>> No enough CodeSignature space (now: %zu, need: %zu).\n", avail, strCodeSignBlob.size());
 		return false;
 	}
 
 	memcpy(m_pBase + m_uCodeLength, strCodeSignBlob.data(), strCodeSignBlob.size());
-	//memset(m_pBase + m_uCodeLength + strCodeSignBlob.size(), 0, nSpaceLength);
 	return true;
 }
 
@@ -638,28 +691,33 @@ uint32_t ZArchO::ReallocCodeSignSpace(const string& strNewFile)
 {
 	ZFile::RemoveFile(strNewFile.c_str());
 
-	uint32_t uNewLength = m_uCodeLength + ZUtil::ByteAlign(((m_uCodeLength / 4096) + 1) * (20 + 32), 4096) + 32768; //32K Should Be Enough
-	if (NULL == m_pLinkEditSegment || uNewLength <= m_uLength) {
+	uint64_t uNewLength64 = (uint64_t)m_uCodeLength + (uint64_t)ZUtil::ByteAlign(((m_uCodeLength / 4096) + 1) * (20 + 32), 4096) + 32768ULL;
+	if (NULL == m_pLinkEditSegment || uNewLength64 > UINT32_MAX || uNewLength64 <= m_uLength) {
 		return 0;
 	}
+	uint32_t uNewLength = (uint32_t)uNewLength64;
 
 	load_command* pseglc = (load_command*)m_pLinkEditSegment;
 	switch (BO(pseglc->cmd)) {
 	case LC_SEGMENT:
 	{
 		segment_command* seglc = (segment_command*)m_pLinkEditSegment;
+		uint32_t uFileOff = BO(seglc->fileoff);
+		if (uFileOff > uNewLength) return 0;
 		seglc->vmsize = ZUtil::ByteAlign(BO(seglc->vmsize) + (uNewLength - m_uLength), 4096);
 		seglc->vmsize = BO(seglc->vmsize);
-		seglc->filesize = uNewLength - BO(seglc->fileoff);
+		seglc->filesize = uNewLength - uFileOff;
 		seglc->filesize = BO(seglc->filesize);
 	}
 	break;
 	case LC_SEGMENT_64:
 	{
 		segment_command_64* seglc = (segment_command_64*)m_pLinkEditSegment;
+		uint32_t uFileOff = BO((uint32_t)seglc->fileoff);
+		if (uFileOff > uNewLength) return 0;
 		seglc->vmsize = ZUtil::ByteAlign(BO((uint32_t)seglc->vmsize) + (uNewLength - m_uLength), 4096);
 		seglc->vmsize = BO((uint32_t)seglc->vmsize);
-		seglc->filesize = uNewLength - BO((uint32_t)seglc->fileoff);
+		seglc->filesize = uNewLength - uFileOff;
 		seglc->filesize = BO((uint32_t)seglc->filesize);
 	}
 	break;
@@ -667,17 +725,20 @@ uint32_t ZArchO::ReallocCodeSignSpace(const string& strNewFile)
 
 	codesignature_command* pcslc = (codesignature_command*)m_pCodeSignSegment;
 	if (NULL == pcslc) {
-		if (m_uLoadCommandsFreeSpace < 4) {
+		uint32_t uCurCmds = BO(m_pHeader->sizeofcmds);
+		if (m_uLoadCommandsFreeSpace < sizeof(codesignature_command) ||
+			(size_t)m_uHeaderSize + (size_t)uCurCmds + sizeof(codesignature_command) > (size_t)m_uLength) {
 			ZLog::Error(">>> Can't find free space of LoadCommands for CodeSignature!\n");
 			return 0;
 		}
 
-		pcslc = (codesignature_command*)(m_pBase + m_uHeaderSize + BO(m_pHeader->sizeofcmds));
+		pcslc = (codesignature_command*)(m_pBase + m_uHeaderSize + uCurCmds);
 		pcslc->cmd = BO(LC_CODE_SIGNATURE);
 		pcslc->cmdsize = BO((uint32_t)sizeof(codesignature_command));
 		pcslc->dataoff = BO(m_uCodeLength);
 		m_pHeader->ncmds = BO(BO(m_pHeader->ncmds) + 1);
-		m_pHeader->sizeofcmds = BO(BO(m_pHeader->sizeofcmds) + sizeof(codesignature_command));
+		m_pHeader->sizeofcmds = BO(uCurCmds + (uint32_t)sizeof(codesignature_command));
+		m_uLoadCommandsFreeSpace -= (uint32_t)sizeof(codesignature_command);
 	}
 	pcslc->datasize = BO(uNewLength - m_uCodeLength);
 
@@ -697,40 +758,62 @@ uint32_t ZArchO::ReallocCodeSignSpace(const string& strNewFile)
 
 bool ZArchO::InjectDylib(bool bWeakInject, const char* szDylibFile)
 {
-	if (NULL == m_pHeader) {
+	if (NULL == m_pHeader || NULL == szDylibFile) {
 		return false;
 	}
 
+	uint32_t uCurSizeOfCmds = BO(m_pHeader->sizeofcmds);
+	if ((size_t)m_uHeaderSize + (size_t)uCurSizeOfCmds > (size_t)m_uLength) {
+		return false;
+	}
 	uint8_t* pLoadCommand = m_pBase + m_uHeaderSize;
+	uint8_t* pEnd = pLoadCommand + uCurSizeOfCmds;
 	for (uint32_t i = 0; i < BO(m_pHeader->ncmds); i++) {
+		if ((size_t)(pEnd - pLoadCommand) < sizeof(load_command)) {
+			return false;
+		}
 		load_command* plc = (load_command*)pLoadCommand;
+		uint32_t uCmdSize = BO(plc->cmdsize);
+		if (uCmdSize < sizeof(load_command) || (size_t)uCmdSize > (size_t)(pEnd - pLoadCommand)) {
+			return false;
+		}
 		uint32_t uLoadType = BO(plc->cmd);
-		if (LC_LOAD_DYLIB == uLoadType || LC_LOAD_WEAK_DYLIB == uLoadType) {
+		if ((LC_LOAD_DYLIB == uLoadType || LC_LOAD_WEAK_DYLIB == uLoadType) && uCmdSize >= sizeof(dylib_command)) {
 			dylib_command* dlc = (dylib_command*)pLoadCommand;
-			const char* szDylib = (const char*)(pLoadCommand + BO(dlc->dylib.name.offset));
-			if (0 == strcmp(szDylib, szDylibFile)) {
-				if ((bWeakInject && (LC_LOAD_WEAK_DYLIB != uLoadType)) || (!bWeakInject && (LC_LOAD_DYLIB != uLoadType))) {
-					dlc->cmd = BO((uint32_t)(bWeakInject ? LC_LOAD_WEAK_DYLIB : LC_LOAD_DYLIB));
-					const char* oldLoadType = bWeakInject ? "LC_LOAD_DYLIB" : "LC_LOAD_WEAK_DYLIB";
-					const char* newLoadType = bWeakInject ? "LC_LOAD_WEAK_DYLIB" : "LC_LOAD_DYLIB";
-					ZLog::WarnV(">>>\t\t %s -> %s\n", oldLoadType, newLoadType);
+			uint32_t nameOff = BO(dlc->dylib.name.offset);
+			if (nameOff >= sizeof(dylib_command) && nameOff < uCmdSize) {
+				const char* szDylib = (const char*)(pLoadCommand + nameOff);
+				size_t maxLen = (size_t)(uCmdSize - nameOff);
+				size_t dLen = strnlen(szDylib, maxLen);
+				if (dLen == strlen(szDylibFile) && 0 == memcmp(szDylib, szDylibFile, dLen)) {
+					if ((bWeakInject && (LC_LOAD_WEAK_DYLIB != uLoadType)) || (!bWeakInject && (LC_LOAD_DYLIB != uLoadType))) {
+						dlc->cmd = BO((uint32_t)(bWeakInject ? LC_LOAD_WEAK_DYLIB : LC_LOAD_DYLIB));
+						const char* oldLoadType = bWeakInject ? "LC_LOAD_DYLIB" : "LC_LOAD_WEAK_DYLIB";
+						const char* newLoadType = bWeakInject ? "LC_LOAD_WEAK_DYLIB" : "LC_LOAD_DYLIB";
+						ZLog::WarnV(">>>\t\t %s -> %s\n", oldLoadType, newLoadType);
+					}
+					return true;
 				}
-				return true;
 			}
 		}
-		pLoadCommand += BO(plc->cmdsize);
+		pLoadCommand += uCmdSize;
 	}
 
-	uint32_t uDylibFileLength = (uint32_t)strlen(szDylibFile);
+	size_t sDylibFileLength = strlen(szDylibFile);
+	if (sDylibFileLength > 4096) {
+		return false;
+	}
+	uint32_t uDylibFileLength = (uint32_t)sDylibFileLength;
 	uint32_t uDylibFilePadding = (8 - uDylibFileLength % 8);
-	uint32_t uDylibCommandSize = sizeof(dylib_command) + uDylibFileLength + uDylibFilePadding;
-	if (m_uLoadCommandsFreeSpace < uDylibCommandSize) {
+	uint32_t uDylibCommandSize = (uint32_t)sizeof(dylib_command) + uDylibFileLength + uDylibFilePadding;
+	if (m_uLoadCommandsFreeSpace < uDylibCommandSize ||
+		(size_t)m_uHeaderSize + (size_t)uCurSizeOfCmds + (size_t)uDylibCommandSize > (size_t)m_uLength) {
 		ZLog::Error(">>> Can't find free space of LoadCommands for LC_LOAD_DYLIB or LC_LOAD_WEAK_DYLIB!\n");
 		return false;
 	}
 
 	//add
-	dylib_command* dlc = (dylib_command*)(m_pBase + m_uHeaderSize + BO(m_pHeader->sizeofcmds));
+	dylib_command* dlc = (dylib_command*)(m_pBase + m_uHeaderSize + uCurSizeOfCmds);
 	dlc->cmd = BO((uint32_t)(bWeakInject ? LC_LOAD_WEAK_DYLIB : LC_LOAD_DYLIB));
 	dlc->cmdsize = BO(uDylibCommandSize);
 	dlc->dylib.name.offset = BO((uint32_t)sizeof(dylib_command));
@@ -745,51 +828,74 @@ bool ZArchO::InjectDylib(bool bWeakInject, const char* szDylibFile)
 	memcpy(pDylibFile, strDylibFile.data(), strDylibFile.size());
 
 	m_pHeader->ncmds = BO(BO(m_pHeader->ncmds) + 1);
-	m_pHeader->sizeofcmds = BO(BO(m_pHeader->sizeofcmds) + uDylibCommandSize);
+	m_pHeader->sizeofcmds = BO(uCurSizeOfCmds + uDylibCommandSize);
+	m_uLoadCommandsFreeSpace -= uDylibCommandSize;
 
 	return true;
 }
 
 void ZArchO::RemoveDylibs(const set<string>& setDylibs)
 {
-	uint8_t* pLoadCommand = m_pBase + m_uHeaderSize;
-	uint32_t old_load_command_size = m_pHeader->sizeofcmds;
-	uint8_t* new_load_command_data = (uint8_t*)malloc(old_load_command_size);
-	if (NULL == new_load_command_data) {
+	if (NULL == m_pHeader) {
+		return;
+	}
+	uint32_t old_load_command_size = BO(m_pHeader->sizeofcmds);
+	if (old_load_command_size == 0 || (size_t)m_uHeaderSize + (size_t)old_load_command_size > (size_t)m_uLength) {
+		return;
+	}
+	uint8_t* pStart = m_pBase + m_uHeaderSize;
+	uint8_t* pEnd = pStart + old_load_command_size;
+	uint8_t* pLoadCommand = pStart;
+	uint8_t* new_load_command_buf = (uint8_t*)malloc(old_load_command_size);
+	if (NULL == new_load_command_buf) {
 		return;
 	}
 
-	memset(new_load_command_data, 0, old_load_command_size);
+	memset(new_load_command_buf, 0, old_load_command_size);
 	uint32_t new_load_command_size = 0;
 	uint32_t clear_num = 0;
 	uint32_t clear_data_size = 0;
-	for (uint32_t i = 0; i < BO(m_pHeader->ncmds); i++) {
+	uint32_t totalCmds = BO(m_pHeader->ncmds);
+	for (uint32_t i = 0; i < totalCmds; i++) {
+		if ((size_t)(pEnd - pLoadCommand) < sizeof(load_command)) {
+			free(new_load_command_buf);
+			return;
+		}
 		load_command* plc = (load_command*)pLoadCommand;
 		uint32_t load_command_size = BO(plc->cmdsize);
-		if (LC_LOAD_DYLIB == BO(plc->cmd) || LC_LOAD_WEAK_DYLIB == BO(plc->cmd)) {
-			dylib_command* dlc = (dylib_command*)pLoadCommand;
-			const char* szDylib = (const char*)(pLoadCommand + BO(dlc->dylib.name.offset));
-			string dylibName = szDylib;
-			if (setDylibs.count(dylibName) > 0) {
-				ZLog::PrintV("\t\t\t%s\tclear\n", szDylib);
-				clear_num++;
-				clear_data_size += load_command_size;
-				pLoadCommand += BO(plc->cmdsize);
-				continue;
-			}
-			ZLog::PrintV("\t\t\t%s\n", szDylib);
+		if (load_command_size < sizeof(load_command) || (size_t)load_command_size > (size_t)(pEnd - pLoadCommand)) {
+			free(new_load_command_buf);
+			return;
 		}
+		if ((LC_LOAD_DYLIB == BO(plc->cmd) || LC_LOAD_WEAK_DYLIB == BO(plc->cmd)) && load_command_size >= sizeof(dylib_command)) {
+			dylib_command* dlc = (dylib_command*)pLoadCommand;
+			uint32_t nameOff = BO(dlc->dylib.name.offset);
+			if (nameOff >= sizeof(dylib_command) && nameOff < load_command_size) {
+				const char* szDylib = (const char*)(pLoadCommand + nameOff);
+				size_t dLen = strnlen(szDylib, (size_t)(load_command_size - nameOff));
+				string dylibName(szDylib, dLen);
+				if (setDylibs.count(dylibName) > 0) {
+					ZLog::PrintV("\t\t\t%s\tclear\n", dylibName.c_str());
+					clear_num++;
+					clear_data_size += load_command_size;
+					pLoadCommand += load_command_size;
+					continue;
+				}
+				ZLog::PrintV("\t\t\t%s\n", dylibName.c_str());
+			}
+		}
+		if ((size_t)new_load_command_size + (size_t)load_command_size > (size_t)old_load_command_size) {
+			free(new_load_command_buf);
+			return;
+		}
+		memcpy(new_load_command_buf + new_load_command_size, pLoadCommand, load_command_size);
 		new_load_command_size += load_command_size;
-		memcpy(new_load_command_data, pLoadCommand, load_command_size);
-		new_load_command_data += load_command_size;
-		pLoadCommand += BO(plc->cmdsize);
+		pLoadCommand += load_command_size;
 	}
-	pLoadCommand -= m_pHeader->sizeofcmds;
 
-	m_pHeader->ncmds = BO(BO(m_pHeader->ncmds) - clear_num);
-	m_pHeader->sizeofcmds = BO(BO(m_pHeader->sizeofcmds) - clear_data_size);
-	new_load_command_data -= new_load_command_size;
-	memset(pLoadCommand, 0, old_load_command_size);
-	memcpy(pLoadCommand, new_load_command_data, new_load_command_size);
-	free(new_load_command_data);
+	m_pHeader->ncmds = BO(totalCmds - clear_num);
+	m_pHeader->sizeofcmds = BO(old_load_command_size - clear_data_size);
+	memset(pStart, 0, old_load_command_size);
+	memcpy(pStart, new_load_command_buf, new_load_command_size);
+	free(new_load_command_buf);
 }

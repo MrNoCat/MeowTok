@@ -140,6 +140,13 @@ bool Zip::_EnumZipItems(const char* zip_file, enum_zip_items_callback callback)
 		return false;
 	}
 
+	static const uint64_t kMaxZipEntries = 65536ULL;
+	if (gi.number_entry > kMaxZipEntries) {
+		ZLog::ErrorV(">>> Zip: too many entries (%llu)\n", (unsigned long long)gi.number_entry);
+		unzClose(uf);
+		return false;
+	}
+
 	bool bRet = true;
 	unz_file_info64 fi = { 0 };
 	char szPath[PATH_MAX] = { 0 };
@@ -150,6 +157,14 @@ bool Zip::_EnumZipItems(const char* zip_file, enum_zip_items_callback callback)
 			break;
 		}
 		szPath[sizeof(szPath) - 1] = '\0';
+
+		// Reject symlink entries (Unix S_IFLNK = 0120000 in upper 16 bits of external_fa).
+		uint32_t unixMode = (uint32_t)(fi.external_fa >> 16);
+		if ((unixMode & 0170000u) == 0120000u) {
+			ZLog::ErrorV(">>> Zip: rejected symlink entry: %s\n", szPath);
+			bRet = false;
+			break;
+		}
 
 		string strPath = szPath;
 		ZUtil::StringTrim(strPath);
@@ -194,8 +209,15 @@ bool Zip::_EnumZipItems(const char* zip_file, enum_zip_items_callback callback)
 	return bRet;
 }
 
-bool Zip::_ReadFileFromZip(void* hZip, const string& strPath, const string& strRootFolder)
+bool Zip::_ReadFileFromZip(void* hZip, const string& strPath, const string& strRootFolder, uint64_t& totalExtracted, uint64_t uCompSize, uint64_t uUncompSize)
 {
+	static const uint64_t kMaxSingleFileBytes = 2ULL * 1024 * 1024 * 1024;
+	static const uint64_t kMaxTotalExtractBytes = 4ULL * 1024 * 1024 * 1024;
+	if (uUncompSize > kMaxSingleFileBytes) {
+		ZLog::ErrorV(">>> Zip: entry exceeds single-file cap (%s)\n", strPath.c_str());
+		return false;
+	}
+
 	string strFile = strRootFolder + "/" + strPath;
 	string strFolder = strFile;
 	ZFile::PathRemoveFileSpec(strFolder);
@@ -215,11 +237,24 @@ bool Zip::_ReadFileFromZip(void* hZip, const string& strPath, const string& strR
 	}
 
 	bool bRet = true;
+	uint64_t fileWritten = 0;
 	uint32_t uBufSize = 512 * 1024;
 	char* pbuff = (char*)malloc(uBufSize);
 	if (NULL != pbuff) {
 		int32_t nReaded = unzReadCurrentFile(hZip, pbuff, uBufSize);
 		while (nReaded > 0) {
+			fileWritten += (uint64_t)nReaded;
+			totalExtracted += (uint64_t)nReaded;
+			if (fileWritten > kMaxSingleFileBytes || totalExtracted > kMaxTotalExtractBytes) {
+				ZLog::ErrorV(">>> Zip: extraction size limit exceeded (%s)\n", strPath.c_str());
+				bRet = false;
+				break;
+			}
+			if (uCompSize > 0 && fileWritten > (16ULL << 20) && (fileWritten / uCompSize) > 100ULL) {
+				ZLog::ErrorV(">>> Zip: suspicious compression ratio (%s)\n", strPath.c_str());
+				bRet = false;
+				break;
+			}
 			if ((size_t)nReaded != fwrite(pbuff, 1, (size_t)nReaded, fp)) {
 				bRet = false;
 				break;
@@ -234,8 +269,13 @@ bool Zip::_ReadFileFromZip(void* hZip, const string& strPath, const string& strR
 		bRet = false;
 	}
 
-	fclose(fp);
-	unzCloseCurrentFile(hZip);
+	if (fclose(fp) != 0) {
+		bRet = false;
+	}
+	// Verify CRC-32 checksum returned by unzCloseCurrentFile.
+	if (UNZ_OK != unzCloseCurrentFile(hZip)) {
+		bRet = false;
+	}
 	return bRet;
 }
 
@@ -246,8 +286,10 @@ static bool _IsPathSafe(const string& strPath)
 	}
 
 	string strNormalized = strPath;
-	ZUtil::StringReplace(strNormalized, "\\", "/");
-	if (strNormalized[0] == '/' || strNormalized[0] == '\\') {
+	if (string::npos != strNormalized.find('\\') || string::npos != strNormalized.find('\0')) {
+		return false;
+	}
+	if (strNormalized[0] == '/') {
 		return false;
 	}
 	if (string::npos != strNormalized.find(':')) {
@@ -262,7 +304,8 @@ static bool _IsPathSafe(const string& strPath)
 			end = len;
 		}
 		size_t compLen = end - start;
-		if (compLen == 2 && strNormalized[start] == '.' && strNormalized[start + 1] == '.') {
+		if ((compLen == 2 && strNormalized[start] == '.' && strNormalized[start + 1] == '.') ||
+			(compLen == 1 && strNormalized[start] == '.')) {
 			return false;
 		}
 		start = end + 1;
@@ -272,17 +315,23 @@ static bool _IsPathSafe(const string& strPath)
 
 bool Zip::_Extract(const char* zip_file, const char* output_folder)
 {
+	uint64_t totalExtracted = 0;
 	return _EnumZipItems(zip_file, [&](unzFile uFile, bool bFolder, const string& strPath) {
 		if (!_IsPathSafe(strPath)) {
-			ZLog::ErrorV(">>> Zip: Skipping unsafe path: %s\n", strPath.c_str());
-			return true;
+			ZLog::ErrorV(">>> Zip: Rejected unsafe path: %s\n", strPath.c_str());
+			return false;
 		}
 		if (bFolder) {
-			if (!ZFile::CreateFolderV("%s/%s", output_folder, strPath.c_str())) {
+			string dirPath = string(output_folder) + "/" + strPath;
+			if (!ZFile::CreateFolder(dirPath.c_str())) {
 				return false;
 			}
 		} else {
-			if (!_ReadFileFromZip(uFile, strPath, output_folder)) {
+			unz_file_info64 fi = { 0 };
+			if (UNZ_OK != unzGetCurrentFileInfo64(uFile, &fi, NULL, 0, NULL, 0, NULL, 0)) {
+				return false;
+			}
+			if (!_ReadFileFromZip(uFile, strPath, output_folder, totalExtracted, fi.compressed_size, fi.uncompressed_size)) {
 				return false;
 			}
 		}

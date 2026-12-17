@@ -7,12 +7,14 @@
 #import "CLDSettings.h"
 #import "CLDDownloadHUD.h"
 #import "CLDPickerHost.h"
+#import "CLDSafeKV.h"
 #import <Photos/Photos.h>
 #import <ImageIO/ImageIO.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
 static NSString *const kCLDMobileUA = @"TikTok 48.1.0 rv:481032 (iPhone; iOS 18.0; en_US) Cronet";
+static const uint64_t kCLDMaxImagePixels = 64000000ULL;
 
 /// Multi-tier image decoder supporting JPEG, PNG, HEIC, WebP, AVIF, and TikTok's BDImage/YYImage formats.
 static UIImage *CLDDecodeImageData(NSData *d) {
@@ -20,6 +22,18 @@ static UIImage *CLDDecodeImageData(NSData *d) {
     // Tier 1: ImageIO (handles JPEG, PNG, HEIC, WebP on iOS 14+, AVIF on iOS 16+)
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, NULL);
     if (src) {
+        // Reject image decompression bombs before allocating full RGBA pixel buffers.
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
+        if (props) {
+            NSDictionary *p = (__bridge NSDictionary *)props;
+            NSInteger pw = [p[(__bridge id)kCGImagePropertyPixelWidth] integerValue];
+            NSInteger ph = [p[(__bridge id)kCGImagePropertyPixelHeight] integerValue];
+            CFRelease(props);
+            if (pw <= 0 || ph <= 0 || pw > 16384 || ph > 16384 || ((uint64_t)pw * (uint64_t)ph) > kCLDMaxImagePixels) {
+                CFRelease(src);
+                return nil;
+            }
+        }
         CGImageRef cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
         CFRelease(src);
         if (cg) {
@@ -30,7 +44,8 @@ static UIImage *CLDDecodeImageData(NSData *d) {
     }
     // Tier 2: UIKit standard decoder
     UIImage *uImg = [UIImage imageWithData:d];
-    if (uImg.size.width > 0 && uImg.size.height > 0) return uImg;
+    if (uImg.size.width > 0 && uImg.size.height > 0 &&
+        uImg.size.width * uImg.scale <= 16384 && uImg.size.height * uImg.scale <= 16384) return uImg;
     // Tier 3: TikTok's bundled BDImage / YYImage decoders (handles custom ByteDance HEIF/WebP variants)
     for (NSString *clsName in @[@"BDImage", @"YYImage"]) {
         Class c = objc_getClass(clsName.UTF8String);
@@ -43,6 +58,83 @@ static UIImage *CLDDecodeImageData(NSData *d) {
     }
     return nil;
 }
+
+/// Bounded streaming photo fetcher: validates HTTPS redirects and cancels immediately if body exceeds maxBytes.
+@interface CLDBoundedPhotoFetch : NSObject <NSURLSessionDataDelegate>
++ (void)fetchRequest:(NSURLRequest *)req maxBytes:(NSUInteger)maxBytes
+          completion:(void (^)(NSData * _Nullable data, NSInteger statusCode, NSError * _Nullable error))completion;
+@end
+
+@implementation CLDBoundedPhotoFetch {
+    NSUInteger _maxBytes;
+    NSMutableData *_buf;
+    NSInteger _statusCode;
+    BOOL _overflowed;
+    void (^_completion)(NSData *, NSInteger, NSError *);
+}
+
++ (void)fetchRequest:(NSURLRequest *)req maxBytes:(NSUInteger)maxBytes
+          completion:(void (^)(NSData * _Nullable, NSInteger, NSError * _Nullable))completion {
+    CLDBoundedPhotoFetch *f = [CLDBoundedPhotoFetch new];
+    f->_maxBytes = maxBytes;
+    f->_buf = [NSMutableData data];
+    f->_completion = [completion copy];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 18.0;
+    cfg.timeoutIntervalForResource = 45.0;
+    NSURLSession *s = [NSURLSession sessionWithConfiguration:cfg delegate:f delegateQueue:nil];
+    [[s dataTaskWithRequest:req] resume];
+    [s finishTasksAndInvalidate];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+        willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+        completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    if (!CLDIsSafeHTTPSURL(request.URL)) { completionHandler(nil); return; }
+    NSMutableURLRequest *next = [request mutableCopy];
+    if (![request.URL.host.lowercaseString isEqualToString:task.originalRequest.URL.host.lowercaseString]) {
+        [next setValue:nil forHTTPHeaderField:@"Referer"];
+    }
+    completionHandler(next);
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask
+        didReceiveResponse:(NSURLResponse *)response
+        completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    if ([response isKindOfClass:NSHTTPURLResponse.class]) {
+        _statusCode = ((NSHTTPURLResponse *)response).statusCode;
+    }
+    if (response.expectedContentLength > 0 && (uint64_t)response.expectedContentLength > (uint64_t)_maxBytes) {
+        _overflowed = YES;
+        completionHandler(NSURLSessionResponseCancel);
+        return;
+    }
+    completionHandler(NSURLSessionResponseAllow);
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
+    if (_overflowed) return;
+    if (_buf.length + data.length > _maxBytes) {
+        _overflowed = YES;
+        [_buf setLength:0];
+        [dataTask cancel];
+        return;
+    }
+    [_buf appendData:data];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    void (^cb)(NSData *, NSInteger, NSError *) = _completion;
+    _completion = nil;
+    if (!cb) return;
+    if (_overflowed || error) {
+        cb(nil, _statusCode, error ?: [NSError errorWithDomain:@"meowtok.photo" code:413 userInfo:nil]);
+    } else {
+        cb([_buf copy], _statusCode, nil);
+    }
+}
+@end
 
 @interface CLDDownloader () <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) NSURLSession *session;
@@ -93,12 +185,13 @@ static NSMutableSet *gSavers;
         // qualities TikTok streams (AWEVideoBSModel: bitrate + playAddr) — usually above the
         // «download» file. The highest bitrate wins; the old chain stays the fallback.
         @try {
-            NSArray *models = [(id)v valueForKey:@"bitrateModels"];
+            NSArray *models = CLDSafeKV(v, @"bitrateModels");
             id best = nil; double bestRate = -1;
             for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
-                double rate = [[m valueForKey:@"bitrate"] doubleValue];
-                id addr = [m valueForKey:@"playAddr"];
-                NSArray *list = [addr valueForKey:@"URLList"];
+                id brObj = CLDSafeKV(m, @"bitrate");
+                double rate = [brObj respondsToSelector:@selector(doubleValue)] ? [brObj doubleValue] : 0;
+                id addr = CLDSafeKV(m, @"playAddr");
+                NSArray *list = CLDSafeKV(addr, @"URLList");
                 if (![list isKindOfClass:NSArray.class] || !list.count) continue;
                 if (rate > bestRate) { bestRate = rate; best = list; }
             }
@@ -152,14 +245,17 @@ static NSInteger CLDGearHeight(NSString *gear) {
         AWEVideoModel *v = aweme.video;
         NSMutableArray<NSDictionary *> *rated = [NSMutableArray array];
         @try {
-            NSArray *models = [v respondsToSelector:NSSelectorFromString(@"bitrateModels")] ? [(id)v valueForKey:@"bitrateModels"] : nil;
+            NSArray *models = CLDSafeKV(v, @"bitrateModels");
             for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
-                NSArray *list = [[m valueForKey:@"playAddr"] valueForKey:@"URLList"];
+                NSArray *list = CLDSafeKV(CLDSafeKV(m, @"playAddr"), @"URLList");
                 if (![list isKindOfClass:NSArray.class]) continue;
-                NSString *gear = [m respondsToSelector:NSSelectorFromString(@"gearName")] ? [m valueForKey:@"gearName"] : nil;
-                NSInteger fps = [m respondsToSelector:NSSelectorFromString(@"fps")] ? [[m valueForKey:@"fps"] integerValue] : 0;
+                NSString *gear = CLDSafeKV(m, @"gearName");
+                id fpsObj = CLDSafeKV(m, @"fps");
+                NSInteger fps = [fpsObj respondsToSelector:@selector(integerValue)] ? [fpsObj integerValue] : 0;
+                id brObj = CLDSafeKV(m, @"bitrate");
+                double brVal = [brObj respondsToSelector:@selector(doubleValue)] ? [brObj doubleValue] : 0;
                 for (id u in list) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) {
-                    [rated addObject:@{ @"r": @([[m valueForKey:@"bitrate"] doubleValue]), @"u": u, @"h": @(CLDGearHeight(gear)), @"f": @(fps) }];
+                    [rated addObject:@{ @"r": @(brVal), @"u": u, @"h": @(CLDGearHeight(gear)), @"f": @(fps) }];
                     break;
                 }
             }
@@ -249,9 +345,10 @@ static BOOL CLDHasFreeDiskSpace(uint64_t requiredBytes) {
 static BOOL CLDHasValidAudioHeader(NSURL *fileURL) {
     NSFileHandle *fh = [NSFileHandle fileHandleForReadingFromURL:fileURL error:nil];
     if (!fh) return NO;
-    NSData *head = [fh readDataOfLength:16];
-    [fh closeFile];
-    if (head.length < 12) return NO;
+    NSError *readErr = nil;
+    NSData *head = [fh readDataUpToLength:16 error:&readErr];
+    [fh closeAndReturnError:nil];
+    if (readErr || head.length < 12) return NO;
     const uint8_t *b = head.bytes;
     if (!memcmp(b, "ID3", 3)) return YES;                         // MP3 with ID3
     if (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) return YES;        // MP3 / AAC ADTS frame sync
@@ -343,32 +440,23 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     NSMutableArray *out = [NSMutableArray array];
     @try {
         NSArray *photos = nil;
-        if ([(id)aweme respondsToSelector:NSSelectorFromString(@"photoAlbum")]) {
-            id album = [(id)aweme valueForKey:@"photoAlbum"];
-            if ([album respondsToSelector:NSSelectorFromString(@"photos")]) {
-                photos = [album valueForKey:@"photos"];
-            }
-        }
-        if ((![photos isKindOfClass:NSArray.class] || !photos.count) &&
-            [(id)aweme respondsToSelector:NSSelectorFromString(@"imageInfos")]) {
-            photos = [(id)aweme valueForKey:@"imageInfos"];
+        id album = CLDSafeKV(aweme, @"photoAlbum");
+        if (album) photos = CLDSafeKV(album, @"photos");
+        if (![photos isKindOfClass:NSArray.class] || !photos.count) {
+            photos = CLDSafeKV(aweme, @"imageInfos");
         }
         if (![photos isKindOfClass:NSArray.class]) return nil;
         for (id p in photos) {
             NSMutableArray<NSString *> *urls = [NSMutableArray array];
             NSMutableArray *models = [NSMutableArray array];
             for (NSString *key in @[@"originPhotoURL", @"displayImage", @"downloadURL", @"photoRankedURLModels", @"labelLarge", @"thumbnailPhotoURL"]) {
-                id m = nil;
-                if (![p respondsToSelector:NSSelectorFromString(key)]) continue;
-                @try { m = [p valueForKey:key]; } @catch (__unused NSException *e) {}
+                id m = CLDSafeKV(p, key);
                 if ([m isKindOfClass:NSArray.class]) [models addObjectsFromArray:[(NSArray *)m subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)6, [(NSArray *)m count]))]];
                 else if (m) [models addObject:m];
             }
             for (id m in models) {
                 for (NSString *lk in @[@"originURLList", @"URLList", @"urlList"]) {
-                    if (![m respondsToSelector:NSSelectorFromString(lk)]) continue;
-                    id list = nil;
-                    @try { list = [m valueForKey:lk]; } @catch (__unused NSException *e) {}
+                    id list = CLDSafeKV(m, lk);
                     for (id u in [list isKindOfClass:NSArray.class] ? list : @[]) {
                         if ([u isKindOfClass:NSString.class] && [(NSString *)u hasPrefix:@"http"] && ![urls containsObject:u]) {
                             [urls addObject:u];
@@ -446,8 +534,7 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     r.timeoutInterval = 18.0;
     [r setValue:kCLDMobileUA forHTTPHeaderField:@"User-Agent"];
     if (withRef) [r setValue:@"https://www.tiktok.com/" forHTTPHeaderField:@"Referer"];
-    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+    [CLDBoundedPhotoFetch fetchRequest:r maxBytes:kCLDMaxPhotoBytes completion:^(NSData *d, NSInteger code, NSError *err) {
         UIImage *img = (d.length > 32 && d.length <= kCLDMaxPhotoBytes && code >= 200 && code < 300) ? CLDDecodeImageData(d) : nil;
         if (img) {
             done(img);
@@ -457,10 +544,26 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
             CLDLog(@"photo: %ld len=%lu %@ — next url", (long)code, (unsigned long)d.length, err.localizedDescription ?: @"");
             [self fetchURLs:urls index:k + 1 withReferer:NO done:done];
         }
-    }] resume];
+    }];
 }
 
 #pragma mark - NSURLSessionDownloadDelegate
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+        willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+        completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    if (!CLDIsSafeHTTPSURL(request.URL)) {
+        CLDLog(@"download: blocked unsafe redirect");
+        completionHandler(nil);
+        return;
+    }
+    NSMutableURLRequest *next = [request mutableCopy];
+    if (![request.URL.host.lowercaseString isEqualToString:task.originalRequest.URL.host.lowercaseString]) {
+        [next setValue:nil forHTTPHeaderField:@"Referer"];
+    }
+    completionHandler(next);
+}
 
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task
                                            didWriteData:(int64_t)bytesWritten
@@ -508,49 +611,59 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
         [self finishBusy];
         return;
     }
-    if (self.audioFileName) {
-        if (!CLDHasValidAudioHeader(dst)) {
-            [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-            [self.hud failWithTitle:CLDL(@"Некорректный аудиофайл")];
-            [self finishBusy];
-            return;
-        }
-        [self shareAudioFile:dst];
-        return;
-    }
-    // Check that the downloaded MP4 actually has video + audio tracks and is compatible with iOS Photos
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
-    BOOL hasVideo = [asset tracksWithMediaType:AVMediaTypeVideo].count > 0;
-    BOOL photosOK = UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(dst.path);
-    if ((!hasVideo || !photosOK) && self.videoFallbacks.count > 0) {
-        CLDLog(@"download: stream video=%d photosOK=%d — trying fallback (%lu left)",
-               hasVideo, photosOK, (unsigned long)self.videoFallbacks.count);
-        [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-        if ([self tryNextVideoFallback]) return;
-    }
-    if (!photosOK && hasVideo) {
-        // Last-resort fast transcode for ByteVC1 (hev1) / AV1 streams rejected by Photos
-        AVAssetExportSession *exp = [AVAssetExportSession exportSessionWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
-        if (exp) {
-            NSURL *compat = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-                             [NSString stringWithFormat:@"meowtok_compat_%@.mp4", NSUUID.UUID.UUIDString]]];
-            [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
-            exp.outputURL = compat;
-            exp.outputFileType = AVFileTypeMPEG4;
-            exp.shouldOptimizeForNetworkUse = YES;
-            [exp exportAsynchronouslyWithCompletionHandler:^{
-                if (exp.status == AVAssetExportSessionStatusCompleted) {
+    BOOL isAudio = (self.audioFileName != nil);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (isAudio) {
+            BOOL validAudio = CLDHasValidAudioHeader(dst);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!validAudio) {
                     [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-                    [self saveVideoToPhotos:compat];
-                } else {
-                    [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
-                    [self saveVideoToPhotos:dst];
+                    [self.hud failWithTitle:CLDL(@"Некорректный аудиофайл")];
+                    [self finishBusy];
+                    return;
                 }
-            }];
+                [self shareAudioFile:dst];
+            });
             return;
         }
-    }
-    [self saveVideoToPhotos:dst];
+        // Inspect media tracks off the main thread to avoid UI hangs on large MP4s.
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
+        BOOL hasVideo = [asset tracksWithMediaType:AVMediaTypeVideo].count > 0;
+        BOOL photosOK = UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(dst.path);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ((!hasVideo || !photosOK) && self.videoFallbacks.count > 0) {
+                CLDLog(@"download: stream video=%d photosOK=%d — trying fallback (%lu left)",
+                       hasVideo, photosOK, (unsigned long)self.videoFallbacks.count);
+                if ([self tryNextVideoFallback]) {
+                    [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                    return;
+                }
+            }
+            if (!photosOK && hasVideo) {
+                // Last-resort fast transcode for ByteVC1 (hev1) / AV1 streams rejected by Photos
+                AVAssetExportSession *exp = [AVAssetExportSession exportSessionWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
+                if (exp) {
+                    NSURL *compat = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+                                     [NSString stringWithFormat:@"meowtok_compat_%@.mp4", NSUUID.UUID.UUIDString]]];
+                    [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
+                    exp.outputURL = compat;
+                    exp.outputFileType = AVFileTypeMPEG4;
+                    exp.shouldOptimizeForNetworkUse = YES;
+                    [exp exportAsynchronouslyWithCompletionHandler:^{
+                        if (exp.status == AVAssetExportSessionStatusCompleted) {
+                            [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                            [self saveVideoToPhotos:compat];
+                        } else {
+                            [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
+                            [self saveVideoToPhotos:dst];
+                        }
+                    }];
+                    return;
+                }
+            }
+            [self saveVideoToPhotos:dst];
+        });
+    });
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
@@ -649,21 +762,18 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     return nil;
 }
 
-// Shallow safe scan of one object for an instance of `cls` (avoids unsafe object_getIvar on Swift / __weak ivars).
+// Shallow safe scan of one object for an instance of `cls` (avoids unsafe object_getIvar on Swift / __weak / assign ivars).
 + (id)scanObject:(id)obj forClass:(Class)cls {
     if (!obj || !cls) return nil;
     for (NSString *k in @[@"model", @"awemeModel", @"aweme", @"currentAwemeModel"]) {
-        SEL sel = NSSelectorFromString(k);
-        if ([obj respondsToSelector:sel]) {
-            @try {
-                id v = [obj valueForKey:k];
-                if ([v isKindOfClass:cls]) return v;
-            } @catch (__unused NSException *e) {}
-        }
+        id v = CLDSafeKV(obj, k);
+        if ([v isKindOfClass:cls]) return v;
     }
     Class objCls = object_getClass(obj);
-    const char *cname = class_getName(objCls);
-    if (!cname || strstr(cname, "_Tt") || strchr(cname, '.')) return nil;
+    for (Class sc = objCls; sc; sc = class_getSuperclass(sc)) {
+        const char *cname = class_getName(sc);
+        if (!cname || strstr(cname, "_Tt") || strchr(cname, '.')) return nil;
+    }
     unsigned int n = 0;
     Ivar *ivars = class_copyIvarList(objCls, &n);
     id result = nil;
@@ -674,10 +784,15 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
         if (strstr(iname, "delegate") || strstr(iname, "Delegate") || strstr(iname, "weak") || strstr(iname, "Weak") || strstr(iname, "parent") || strstr(iname, "owner")) continue;
         const char *pname = iname[0] == '_' ? iname + 1 : iname;
         objc_property_t prop = class_getProperty(objCls, pname);
-        if (prop) {
-            char *w = property_copyAttributeValue(prop, "W");
-            if (w) { free(w); continue; }
-        }
+        if (!prop) continue;
+        char *w = property_copyAttributeValue(prop, "W");
+        if (w) { free(w); continue; }
+        char *sAttr = property_copyAttributeValue(prop, "&");
+        char *cAttr = property_copyAttributeValue(prop, "C");
+        BOOL owned = (sAttr != NULL || cAttr != NULL);
+        if (sAttr) free(sAttr);
+        if (cAttr) free(cAttr);
+        if (!owned) continue;
         @try {
             id val = object_getIvar(obj, ivars[i]);
             if ([val isKindOfClass:cls]) result = val;

@@ -16,13 +16,98 @@
 // menu sends POST /account/tg/visibility {uid, hidden}.
 // Trust is the one of me.json: the server believes the uid the mod sends.
 #import <UIKit/UIKit.h>
+#import <ImageIO/ImageIO.h>
+#import <os/lock.h>
 #import "CLDRegistry.h"
 #import "CLDSettings.h"
+#import "CLDSafeKV.h"
 #import "CLDSheet.h"
 #import "CLDLoc.h"
 #import "CLDLogger.h"
 #import "CLDDownloadHUD.h"
 NSString *CLDVerifyToken(NSString *uid);   // CLDVerify.x (2.1.40)
+
+// Bounded, redirect-hardened NSURLSessionDataDelegate for account & avatar requests.
+@interface CLDAccFetch : NSObject <NSURLSessionDataDelegate>
++ (void)sendRequest:(NSURLRequest *)req
+           maxBytes:(NSUInteger)maxBytes
+ allowSafeRedirects:(BOOL)allowSafeRedirects
+         completion:(void (^)(NSData * _Nullable data, NSInteger status, NSError * _Nullable error))completion;
+@end
+
+@implementation CLDAccFetch {
+    NSUInteger _maxBytes;
+    BOOL _allowSafeRedirects;
+    NSMutableData *_buf;
+    NSInteger _status;
+    BOOL _overflowed;
+    void (^_completion)(NSData *, NSInteger, NSError *);
+}
+
++ (void)sendRequest:(NSURLRequest *)req
+           maxBytes:(NSUInteger)maxBytes
+ allowSafeRedirects:(BOOL)allowSafeRedirects
+         completion:(void (^)(NSData * _Nullable, NSInteger, NSError * _Nullable))completion {
+    CLDAccFetch *f = [CLDAccFetch new];
+    f->_maxBytes = maxBytes;
+    f->_allowSafeRedirects = allowSafeRedirects;
+    f->_buf = [NSMutableData data];
+    f->_completion = [completion copy];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = req.timeoutInterval > 0 ? req.timeoutInterval : 15.0;
+    cfg.timeoutIntervalForResource = 30.0;
+    NSURLSession *s = [NSURLSession sessionWithConfiguration:cfg delegate:f delegateQueue:nil];
+    [[s dataTaskWithRequest:req] resume];
+    [s finishTasksAndInvalidate];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+        willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+        completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    if (!_allowSafeRedirects || !CLDIsSafeHTTPSURL(request.URL)) {
+        completionHandler(nil);
+        return;
+    }
+    completionHandler(request);
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask
+        didReceiveResponse:(NSURLResponse *)response
+        completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    if ([response isKindOfClass:NSHTTPURLResponse.class]) {
+        _status = ((NSHTTPURLResponse *)response).statusCode;
+    }
+    if (response.expectedContentLength > 0 && (uint64_t)response.expectedContentLength > (uint64_t)_maxBytes) {
+        _overflowed = YES;
+        completionHandler(NSURLSessionResponseCancel);
+        return;
+    }
+    completionHandler(NSURLSessionResponseAllow);
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
+    if (_overflowed) return;
+    if (_buf.length + data.length > _maxBytes) {
+        _overflowed = YES;
+        [_buf setLength:0];
+        [dataTask cancel];
+        return;
+    }
+    [_buf appendData:data];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    void (^cb)(NSData *, NSInteger, NSError *) = _completion;
+    _completion = nil;
+    if (!cb) return;
+    if (_overflowed || error) {
+        cb(nil, _status, error ?: [NSError errorWithDomain:@"meowtok.acc" code:413 userInfo:nil]);
+    } else {
+        cb([_buf copy], _status, nil);
+    }
+}
+@end
 
 static NSString * const kAccountBase = @"https://github.com/MrNoCat/MeowTok";
 
@@ -54,12 +139,11 @@ static void CLDAccPost(NSString *path, NSDictionary *body, void (^done)(NSIntege
     r.timeoutInterval = 20;
     [r setValue:@"application/json" forHTTPHeaderField:@"content-type"];
     r.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
-    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+    [CLDAccFetch sendRequest:r maxBytes:(512 * 1024) allowSafeRedirects:NO completion:^(NSData *d, NSInteger code, NSError *err) {
         id json = (d && d.length <= 512 * 1024) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         if (err) CLDLog(@"patcher account: %@ failed (%@)", path, err.localizedDescription);
         dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(code, [json isKindOfClass:NSDictionary.class] ? json : nil); });
-    }] resume];
+    }];
 }
 
 static void CLDOpenPatcher(NSString *code, BOOL cancel) {
@@ -77,19 +161,37 @@ static void CLDAccProfile(void (^done)(NSDictionary *profile)) {
     id user = reg.currentUserModel;
     NSString *nick = nil;
     NSArray *urls = nil;
-    @try {
-        id n = [user valueForKey:@"nickname"];
-        if ([n isKindOfClass:NSString.class]) nick = n;
-        urls = [[user valueForKey:@"avatarThumb"] valueForKey:@"originURLList"];
-    } @catch (__unused NSException *e) {}
+    id n = CLDSafeKV(user, @"nickname");
+    if ([n isKindOfClass:NSString.class]) nick = n;
+    id thumb = CLDSafeKV(user, @"avatarThumb");
+    id ulist = thumb ? CLDSafeKV(thumb, @"originURLList") : nil;
+    if ([ulist isKindOfClass:NSArray.class]) urls = ulist;
     NSMutableDictionary *p = [@{ @"uid": uid, @"handle": handle, @"nick": nick ?: handle } mutableCopy];
     NSString *au = [urls isKindOfClass:NSArray.class] && [urls.firstObject isKindOfClass:NSString.class] ? urls.firstObject : nil;
     NSURL *avatarURL = au.length ? [NSURL URLWithString:au] : nil;
     if (!CLDIsSafeHTTPSURL(avatarURL)) { done(p); return; }
     NSURLRequest *avReq = [NSURLRequest requestWithURL:avatarURL cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:12];
-    [[NSURLSession.sharedSession dataTaskWithRequest:avReq completionHandler:^(NSData *d, NSURLResponse *r, __unused NSError *e) {
-        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        UIImage *img = (code >= 200 && code < 300 && d && d.length <= 4 * 1024 * 1024) ? [UIImage imageWithData:d] : nil;
+    [CLDAccFetch sendRequest:avReq maxBytes:(4 * 1024 * 1024) allowSafeRedirects:YES completion:^(NSData *d, NSInteger code, __unused NSError *e) {
+        UIImage *img = nil;
+        if (code >= 200 && code < 300 && d && d.length <= 4 * 1024 * 1024) {
+            CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, NULL);
+            if (src) {
+                BOOL safeDims = YES;
+                CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
+                if (props) {
+                    NSDictionary *pr = (__bridge NSDictionary *)props;
+                    NSInteger pw = [pr[(__bridge id)kCGImagePropertyPixelWidth] integerValue];
+                    NSInteger ph = [pr[(__bridge id)kCGImagePropertyPixelHeight] integerValue];
+                    CFRelease(props);
+                    if (pw <= 0 || ph <= 0 || pw > 4096 || ph > 4096) safeDims = NO;
+                }
+                if (safeDims) {
+                    CGImageRef cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+                    if (cg) { img = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
+                }
+                CFRelease(src);
+            }
+        }
         NSString *b64 = nil;
         if (img.size.width > 1) {
             CGFloat side = 160;
@@ -103,7 +205,7 @@ static void CLDAccProfile(void (^done)(NSDictionary *profile)) {
             if (jpg.length <= 120 * 1024) b64 = [jpg base64EncodedStringWithOptions:0];
         }
         dispatch_async(dispatch_get_main_queue(), ^{ if (b64) p[@"avatar"] = b64; done(p); });
-    }] resume];
+    }];
 }
 
 static NSString *CLDLoginCode(NSURL *url) {
@@ -120,8 +222,10 @@ static NSString *CLDLoginCode(NSURL *url) {
 // YES when the URL was the patcher's login (taken here, not given to TikTok).
 BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
     if (![url.scheme.lowercaseString isEqualToString:@"meowtok"] || ![url.host.lowercaseString isEqualToString:@"patcher-login"]) return NO;
+    if (!CLDAccEndpointReady()) { CLDLog(@"patcher account: login endpoint disabled"); return YES; }
     NSString *code = CLDLoginCode(url);
     if (!code) { CLDLog(@"patcher account: login link without a valid code"); return YES; }
+    NSString *shortCode = [[code substringToIndex:4] uppercaseString];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIViewController *top = CLDAccTop();
         NSString *handle = CLDRegistry.shared.currentUsername;
@@ -133,8 +237,10 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
             }];
             return;
         }
+        NSString *sub = [NSString stringWithFormat:@"%@\nКод сессии: %@",
+                         CLDL(@"Патчер получит твой @юзернейм, ник и аватарку. Пароль и вход TikTok остаются в TikTok."), shortCode];
         [CLDSheet showActionsFrom:top title:[NSString stringWithFormat:CLDL(@"Войти в Meow Patcher как @%@?"), handle]
-                         subtitle:CLDL(@"Патчер получит твой @юзернейм, ник и аватарку. Пароль и вход TikTok остаются в TikTok.")
+                         subtitle:sub
                           actions:@[CLDL(@"Войти"), CLDL(@"Отмена")] symbols:@[@"checkmark.circle", @"xmark"] destructive:-1 onPick:^(NSInteger i) {
             if (i != 0) {
                 CLDAccPost(@"/account/login/cancel", @{ @"code": code }, nil);
@@ -145,9 +251,6 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
                 if (!profile) { CLDOpenPatcher(code, YES); return; }
                 NSMutableDictionary *body = [profile mutableCopy];
                 body[@"code"] = code;
-                // 2.1.46 (owner via Meow Patcher: «бета по значку саппорта, только для подтверждённого аккаунта»): the token
-                // that proved this account (the one every change of its badges carries); without it the patcher logs in,
-                // but shows no beta
                 NSString *proof = [profile[@"uid"] isKindOfClass:NSString.class] ? CLDVerifyToken(profile[@"uid"]) : nil;
                 if (proof) body[@"verify"] = proof;
                 CLDAccPost(@"/account/login/confirm", body, ^(NSInteger http, NSDictionary *json) {
@@ -163,6 +266,7 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
                                                 : CLDL(@"Сервер не ответил. Проверь интернет и попробуй снова.");
                     CLDLog(@"patcher account: login refused (%ld %@)", (long)http, json[@"error"] ?: @"");
                     UIViewController *t2 = CLDAccTop();
+                    if (!t2) { CLDOpenPatcher(code, YES); return; }
                     [CLDSheet showActionsFrom:t2 title:CLDL(@"Не получилось войти") subtitle:why actions:@[CLDL(@"Понятно")] symbols:@[@"exclamationmark.triangle"]
                                   destructive:-1 onPick:^(__unused NSInteger k) { CLDOpenPatcher(code, YES); }];
                 });
@@ -192,32 +296,37 @@ static void CLDAccRefresh(void) {
 
 #pragma mark - Telegram
 
+static os_unfair_lock gTGLock = OS_UNFAIR_LOCK_INIT;
 static NSDictionary *gTG;
 static CFAbsoluteTime gTGAt;
 static BOOL gTGLoading;
 
 static void CLDTGLoad(void) {
     if (!CLDAccEndpointReady()) return;
-    if (gTGLoading || (gTG && CFAbsoluteTimeGetCurrent() - gTGAt < 60)) return;
-    gTGLoading = YES;
+    os_unfair_lock_lock(&gTGLock);
+    BOOL skip = gTGLoading || (gTG && CFAbsoluteTimeGetCurrent() - gTGAt < 60);
+    if (!skip) gTGLoading = YES;
+    os_unfair_lock_unlock(&gTGLock);
+    if (skip) return;
     NSURLRequest *r = [NSURLRequest requestWithURL:[NSURL URLWithString:[kAccountBase stringByAppendingString:@"/tg.json"]]
                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
-    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, __unused NSError *e) {
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+    [CLDAccFetch sendRequest:r maxBytes:(2 * 1024 * 1024) allowSafeRedirects:NO completion:^(NSData *d, NSInteger code, __unused NSError *e) {
         id json = (d && d.length <= 2 * 1024 * 1024 && code == 200) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            gTGLoading = NO;
-            gTGAt = CFAbsoluteTimeGetCurrent();
-            if ([json isKindOfClass:NSDictionary.class]) gTG = json;
-            else if (!gTG) gTG = @{};
-        });
-    }] resume];
+        os_unfair_lock_lock(&gTGLock);
+        gTGLoading = NO;
+        gTGAt = CFAbsoluteTimeGetCurrent();
+        if ([json isKindOfClass:NSDictionary.class]) gTG = [json copy];
+        else if (!gTG) gTG = @{};
+        os_unfair_lock_unlock(&gTGLock);
+    }];
 }
 
 // The Telegram username an account shows on its profile, nil for none (the list is refreshed every 60 s).
 NSString *CLDTelegramFor(NSString *uid) {
     CLDTGLoad();
+    os_unfair_lock_lock(&gTGLock);
     id u = uid ? gTG[uid] : nil;
+    os_unfair_lock_unlock(&gTGLock);
     if (![u isKindOfClass:NSString.class]) return nil;
     NSString *name = [(NSString *)u stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"@ "]];
     NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"].invertedSet;
@@ -243,7 +352,9 @@ void CLDTelegramSetHidden(BOOL hidden, void (^done)(BOOL ok, NSString *msg)) {
     CLDAccPost(@"/account/tg/visibility", body, ^(NSInteger http, NSDictionary *json) {
         if (http == 200 && [json[@"ok"] boolValue]) {
             [CLDSettings.shared setBool:hidden forKey:@"tg.hidden"];
+            os_unfair_lock_lock(&gTGLock);
             gTGAt = 0;   // the list again on the next look
+            os_unfair_lock_unlock(&gTGLock);
             if (done) done(YES, nil);
         } else if (done) done(NO, http == 404 ? CLDL(@"Сначала войди в Meow Patcher через этот аккаунт и привяжи Telegram в @m3owmeres.")
                                          : CLDL(@"Сервер не ответил. Проверь интернет и попробуй снова."));

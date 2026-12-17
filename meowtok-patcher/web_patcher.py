@@ -38,9 +38,10 @@ from meowtok_patcher import (
 
 JOBS: Dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+JOB_SEMAPHORE = threading.BoundedSemaphore(value=2)
 WORK_ROOT = Path(tempfile.mkdtemp(prefix="meowtok_web_"))
 CSRF_TOKEN = secrets.token_urlsafe(32)
-MAX_UPLOAD_BYTES = MAX_DOWNLOAD_BYTES
+MAX_UPLOAD_BYTES = 1024 * 1024 * 1024  # 1 GiB
 JOB_TTL_SECONDS = 3600
 
 
@@ -56,7 +57,11 @@ def _prune_old_jobs() -> None:
     stale = []
     with JOBS_LOCK:
         for jid, info in list(JOBS.items()):
-            if info.get("state") != "running" and now - info.get("created_at", now) > JOB_TTL_SECONDS:
+            if (
+                info.get("state") != "running"
+                and info.get("downloading", 0) == 0
+                and now - info.get("created_at", now) > JOB_TTL_SECONDS
+            ):
                 stale.append(jid)
                 JOBS.pop(jid, None)
     for jid in stale:
@@ -329,31 +334,107 @@ def _run_job(job_id: str, params: dict) -> None:
             JOBS[job_id]["progress"] = 100
             JOBS[job_id]["output"] = output_ipa
             JOBS[job_id]["filename"] = filename
-    except Exception as e:
+    except ValueError as e:
         log(f"ERROR: {e}")
         with JOBS_LOCK:
             JOBS[job_id]["state"] = "error"
             JOBS[job_id]["error"] = str(e)
+    except Exception as e:
+        print(f"[MeowTok Web Patcher] job {job_id} failed: {e}", flush=True)
+        log("ERROR: Внутренняя ошибка сборки (подробности в консоли сервера)")
+        with JOBS_LOCK:
+            JOBS[job_id]["state"] = "error"
+            JOBS[job_id]["error"] = "Ошибка сборки IPA"
+    finally:
+        JOB_SEMAPHORE.release()
+
+
+def _stream_multipart_to_dir(rfile, ctype: str, clen: int, job_dir: Path):
+    """Stream multipart/form-data body to a bounded spooled temp file before parsing parts."""
+    if "\r" in ctype or "\n" in ctype or not ctype.lower().startswith("multipart/form-data"):
+        raise ValueError("Invalid Content-Type header")
+    with tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, dir=str(job_dir)) as tmp:
+        tmp.write(f"Content-Type: {ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8"))
+        remaining = clen
+        while remaining > 0:
+            chunk = rfile.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise ValueError("Unexpected EOF while reading upload")
+            tmp.write(chunk)
+            remaining -= len(chunk)
+        tmp.seek(0)
+        msg = BytesParser(policy=email_default_policy).parse(tmp)
+        fields = {}
+        ipa_path = None
+        mod_path = None
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            fname = part.get_filename()
+            payload = part.get_payload(decode=True) or b""
+            if name == "ipa_file" and fname and payload:
+                ipa_path = str(job_dir / "input.ipa")
+                with open(ipa_path, "wb") as out:
+                    out.write(payload)
+            elif name == "mod_file" and fname and payload:
+                safe_mod = _safe_filename(fname, "mod.zip")
+                mod_path = str(job_dir / safe_mod)
+                with open(mod_path, "wb") as out:
+                    out.write(payload)
+            elif name:
+                fields[name] = payload.decode("utf-8", errors="replace").strip()
+        return fields, ipa_path, mod_path
 
 
 class PatcherHandler(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        try:
+            self.request.settimeout(60)
+        except OSError:
+            pass
+
     def log_message(self, fmt, *args):
         pass
+
+    def _allowed_hosts(self) -> set:
+        bind_host, bind_port = self.server.server_address[:2]
+        if bind_host in ("127.0.0.1", "localhost", "::1"):
+            return {
+                f"127.0.0.1:{bind_port}",
+                f"localhost:{bind_port}",
+                f"[::1]:{bind_port}",
+            }
+        return {f"{bind_host}:{bind_port}", bind_host}
+
+    def _check_host_header(self) -> bool:
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        return host_hdr in self._allowed_hosts()
 
     def _send_json(self, code: int, obj: dict) -> None:
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
 
     def do_GET(self):
+        if not self._check_host_header():
+            self.send_error(403, "Invalid Host header")
+            return
         if self.path == "/" or self.path.startswith("/?"):
             raw = HTML_PAGE.replace("__CSRF_TOKEN__", CSRF_TOKEN).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+            )
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -363,41 +444,58 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
             job_id = self.path.split("/")[-1]
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
-            if not job:
+                snap = None if not job else {
+                    "state": job["state"],
+                    "progress": job["progress"],
+                    "logs": list(job["logs"]),
+                    "filename": job.get("filename"),
+                    "error": job.get("error"),
+                }
+            if not snap:
                 self._send_json(404, {"error": "Job not found"})
                 return
-            self._send_json(200, {
-                "state": job["state"],
-                "progress": job["progress"],
-                "logs": job["logs"],
-                "filename": job.get("filename"),
-                "error": job.get("error"),
-            })
+            self._send_json(200, snap)
             return
 
         if self.path.startswith("/api/download/"):
             job_id = self.path.split("/")[-1]
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
-            if not job or job.get("state") != "done" or not os.path.isfile(job["output"]):
+                if not job or job.get("state") != "done" or not job.get("output"):
+                    self.send_error(404, "IPA not ready")
+                    return
+                path = job["output"]
+                fname = _safe_filename(job.get("filename", ""), "MeowTok.ipa")
+                job["downloading"] = job.get("downloading", 0) + 1
+            try:
+                if not os.path.isfile(path):
+                    self.send_error(404, "IPA not ready")
+                    return
+                size = os.path.getsize(path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                with open(path, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, length=1024 * 1024)
+            except FileNotFoundError:
                 self.send_error(404, "IPA not ready")
-                return
-            path = job["output"]
-            fname = _safe_filename(job.get("filename", ""), "MeowTok.ipa")
-            size = os.path.getsize(path)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
-            self.send_header("Content-Length", str(size))
-            self.end_headers()
-            with open(path, "rb") as f:
-                shutil.copyfileobj(f, self.wfile, length=1024 * 1024)
+            finally:
+                with JOBS_LOCK:
+                    j2 = JOBS.get(job_id)
+                    if j2 and j2.get("downloading", 0) > 0:
+                        j2["downloading"] -= 1
             return
 
         self.send_error(404)
 
     def do_POST(self):
+        if not self._check_host_header():
+            self._send_json(403, {"error": "Invalid Host header"})
+            return
         if self.path != "/api/patch":
             self.send_error(404)
             return
@@ -409,44 +507,27 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin:
             o = urllib.parse.urlparse(origin)
-            host_hdr = (self.headers.get("Host") or "").lower()
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
             if o.scheme != "http" or (o.netloc or "").lower() != host_hdr:
                 self._send_json(403, {"error": "Cross-origin request rejected"})
                 return
+        if not JOB_SEMAPHORE.acquire(blocking=False):
+            self._send_json(429, {"error": "Too many concurrent patching jobs; please wait"})
+            return
         _prune_old_jobs()
+        job_dir = None
+        registered = False
         try:
             ctype = self.headers.get("Content-Type", "")
             clen = int(self.headers.get("Content-Length") or 0)
             if clen <= 0 or clen > MAX_UPLOAD_BYTES:
                 self._send_json(413, {"error": "Upload size out of allowed bounds"})
                 return
-            body = self.rfile.read(clen)
-            msg = BytesParser(policy=email_default_policy).parsebytes(
-                f"Content-Type: {ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + body
-            )
 
             job_id = uuid.uuid4().hex[:12]
             job_dir = WORK_ROOT / job_id
             job_dir.mkdir(parents=True, exist_ok=True)
-
-            fields = {}
-            ipa_path = None
-            mod_path = None
-            for part in msg.iter_parts():
-                name = part.get_param("name", header="content-disposition")
-                fname = part.get_filename()
-                payload = part.get_payload(decode=True) or b""
-                if name == "ipa_file" and fname and payload:
-                    ipa_path = str(job_dir / "input.ipa")
-                    with open(ipa_path, "wb") as out:
-                        out.write(payload)
-                elif name == "mod_file" and fname and payload:
-                    safe_mod = _safe_filename(fname, "mod.zip")
-                    mod_path = str(job_dir / safe_mod)
-                    with open(mod_path, "wb") as out:
-                        out.write(payload)
-                elif name:
-                    fields[name] = payload.decode("utf-8", errors="replace").strip()
+            fields, ipa_path, mod_path = _stream_multipart_to_dir(self.rfile, ctype, clen, job_dir)
 
             params = {
                 "ipa_path": ipa_path,
@@ -463,15 +544,26 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
                     "progress": 10,
                     "logs": ["Старт сборки MeowTok..."],
                     "created_at": time.time(),
+                    "downloading": 0,
                 }
+            registered = True
             threading.Thread(target=_run_job, args=(job_id, params), daemon=True).start()
             self._send_json(200, {"job_id": job_id})
-        except Exception as e:
+        except ValueError as e:
             self._send_json(400, {"error": str(e)})
+        except Exception as e:
+            print(f"[MeowTok Web Patcher] POST /api/patch error: {e}", flush=True)
+            self._send_json(400, {"error": "Invalid patch request"})
+        finally:
+            if not registered:
+                JOB_SEMAPHORE.release()
+                if job_dir is not None:
+                    shutil.rmtree(job_dir, ignore_errors=True)
 
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
 
 def main() -> None:

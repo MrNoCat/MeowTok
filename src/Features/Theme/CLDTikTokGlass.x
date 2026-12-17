@@ -111,18 +111,27 @@ static void CLDForceTUXSwitches(void) {
     Class c = objc_getClass("_TtC12TUXSwiftBase14TUXExperiments");
     SEL sh = sel_registerName("shared");
     if (!c || ![c respondsToSelector:sh]) return;
+    Method sm = class_getClassMethod(c, sh);
+    if (!sm || method_getNumberOfArguments(sm) != 2) return;
+    char ret[16] = {0};
+    method_getReturnType(sm, ret, sizeof ret);
+    if (ret[0] != '@') return;
     id ex = nil;
     @try { ex = ((id (*)(id, SEL))objc_msgSend)(c, sh); } @catch (__unused NSException *e) {}
-    if (!ex) return;
+    if (!ex || ![ex isKindOfClass:c]) return;
+    size_t instSize = class_getInstanceSize(object_getClass(ex));
+    if (instSize <= sizeof(Class)) return;
     unsigned n = 0;
     Ivar *ivars = class_copyIvarList(c, &n);
     int set = 0;
     for (unsigned i = 0; i < n; i++) {
         const char *name = ivar_getName(ivars[i]);
         const char *enc = ivar_getTypeEncoding(ivars[i]);
-        // Only write to explicitly single-byte BOOL/char ivars (avoid corrupting pointers/Swift structs if layout changes).
-        if (name && strncmp(name, "_isLiquidGlass", 14) == 0 && enc && (enc[0] == 'B' || enc[0] == 'c') && enc[1] == '\0') {
-            *((uint8_t *)(__bridge void *)ex + ivar_getOffset(ivars[i])) = 1;
+        ptrdiff_t off = ivar_getOffset(ivars[i]);
+        // Only write to explicitly single-byte BOOL/char ivars within validated instance bounds (never isa/OOB).
+        if (name && strncmp(name, "_isLiquidGlass", 14) == 0 && enc && (enc[0] == 'B' || enc[0] == 'c') && enc[1] == '\0' &&
+            off >= (ptrdiff_t)sizeof(Class) && (size_t)off < instSize) {
+            *((uint8_t *)(__bridge void *)ex + off) = 1;
             set++;
         }
     }

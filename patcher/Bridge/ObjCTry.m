@@ -13,3 +13,12 @@ NSString * _Nullable ct_try_objc(NS_NOESCAPE void (^block)(void)) {
         return [NSString stringWithFormat:@"%@: %@", name, reason];
     }
 }
+
+void ct_secure_zero(void * _Nullable ptr, size_t len) {
+    if (!ptr || len == 0) return;
+    volatile unsigned char *p = (volatile unsigned char *)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+    __asm__ __volatile__("" : : "r"(ptr) : "memory");
+}

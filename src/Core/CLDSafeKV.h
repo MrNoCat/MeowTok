@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <malloc/malloc.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,17 +36,24 @@ static inline id CLDSafeKV(id o, NSString *k) {
             }
         }
         if (class_isMetaClass(cls)) return nil;
-        // Skip Swift classes and weak properties/ivars: object_getIvar cannot safely load __weak storage under ARC.
-        const char *cname = class_getName(cls);
-        if (!cname || strstr(cname, "_Tt") || strchr(cname, '.')) return nil;
-        objc_property_t prop = class_getProperty(cls, k.UTF8String);
-        if (prop) {
-            char *weakAttr = property_copyAttributeValue(prop, "W");
-            if (weakAttr) { free(weakAttr); return nil; }
+        // Walk full superclass chain: skip Swift classes and non-strong/copy properties before object_getIvar.
+        for (Class sc = cls; sc; sc = class_getSuperclass(sc)) {
+            const char *cname = class_getName(sc);
+            if (!cname || strstr(cname, "_Tt") || strchr(cname, '.')) return nil;
         }
+        objc_property_t prop = class_getProperty(cls, k.UTF8String);
+        if (!prop) return nil;
+        char *weakAttr = property_copyAttributeValue(prop, "W");
+        if (weakAttr) { free(weakAttr); return nil; }
+        char *strongAttr = property_copyAttributeValue(prop, "&");
+        char *copyAttr = property_copyAttributeValue(prop, "C");
+        BOOL owned = (strongAttr != NULL || copyAttr != NULL);
+        if (strongAttr) free(strongAttr);
+        if (copyAttr) free(copyAttr);
+        if (!owned) return nil;
         NSString *low = k.lowercaseString;
         if ([low containsString:@"delegate"] || [low containsString:@"weak"] || [low isEqualToString:@"parent"] || [low isEqualToString:@"owner"]) return nil;
-        // No getter: only a strong object-typed Obj-C ivar, «_key» or «key».
+        // No getter: only an explicitly strong/copy object-typed Obj-C ivar, «_key» or «key».
         for (NSString *name in @[[@"_" stringByAppendingString:k], k]) {
             Ivar iv = class_getInstanceVariable(cls, name.UTF8String);
             if (!iv) continue;
@@ -71,11 +79,9 @@ static inline NSURL *CLDImageURLOf(id iv) {
     method_getReturnType(m, t, sizeof t);
     if (t[0] != '@') return nil;
     void *raw = ((void *(*)(id, SEL))objc_msgSend)(iv, sel);
-    if (!raw) return nil;
-    if ((intptr_t)raw >= 0) {
-        if (((uintptr_t)raw & 7) != 0) return nil;
-        if (malloc_zone_from_ptr(raw) == NULL) return nil;
-    }
-    id o = (__bridge id)raw;
-    return [o isKindOfClass:NSURL.class] ? (NSURL *)o : nil;
+    // NSURL is never a tagged pointer on Darwin; reject negative/high-bit/unaligned/non-heap pointers before ARC retain.
+    if ((intptr_t)raw <= 0 || ((uintptr_t)raw & 7) != 0) return nil;
+    if (malloc_zone_from_ptr(raw) == NULL || malloc_size(raw) < sizeof(Class)) return nil;
+    __unsafe_unretained id uo = (__bridge id)raw;
+    return [uo isKindOfClass:NSURL.class] ? (NSURL *)uo : nil;
 }

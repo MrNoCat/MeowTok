@@ -347,5 +347,9 @@ extension Strings {
         "Скачать TikTok IPA (ARMConverter)": "Download TikTok IPA (ARMConverter)",
         "Некорректный CFBundleExecutable в Info.plist": "Invalid CFBundleExecutable in Info.plist",
         "Исполняемый файл приложения недоступен или является ссылкой": "App executable is missing or is a symbolic link",
+        "Некорректное имя файла в релизе.": "Invalid filename in release metadata.",
+        "Подожди завершения предыдущей сборки…": "Wait for the previous build to finish…",
+        "Файл профиля слишком большой или пустой.": "Provisioning profile file is too large or empty.",
+        "Файл сертификата слишком большой или пустой.": "Certificate file is too large or empty.",
 ]
 }

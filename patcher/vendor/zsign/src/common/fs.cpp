@@ -45,19 +45,20 @@ void* ZFile::MapFile(const char* path, size_t offset, size_t size, size_t* psize
 
 	int fd = open(path, ro ? O_RDONLY : O_RDWR);
 	if (fd >= 0) {
-		if (size <= 0) {
-			struct stat st = { 0 };
-			fstat(fd, &st);
-			size = st.st_size;
-		}
-
-		if (NULL != psize) {
-			*psize = size;
-		}
-
-		base = mmap(NULL, size, ro ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset);
-		if (MAP_FAILED == base) {
-			base = NULL;
+		struct stat st = { 0 };
+		if (0 == fstat(fd, &st) && S_ISREG(st.st_mode) && offset <= (size_t)st.st_size) {
+			if (size <= 0) {
+				size = (size_t)st.st_size - offset;
+			}
+			if (size > 0 && size <= (size_t)st.st_size - offset) {
+				if (NULL != psize) {
+					*psize = size;
+				}
+				base = mmap(NULL, size, ro ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset);
+				if (MAP_FAILED == base) {
+					base = NULL;
+				}
+			}
 		}
 		close(fd);
 	}
@@ -139,18 +140,22 @@ bool ZFile::ReadFile(const char* szFile, string& strData)
 		_fseeki64(fp, 0, SEEK_SET);
 		to_read = (to_read > 0 ? to_read : 0);
 		strData.resize((size_t)to_read);
-		if (strData.capacity() >= (size_t)to_read) {
-			int64_t readed = 0;
+		int64_t readed = 0;
+		if (strData.size() == (size_t)to_read) {
 			while (readed < to_read) {
 				size_t ret = fread(&(strData[(size_t)readed]), 1, (size_t)(to_read - readed), fp);
 				if (ret <= 0) {
 					break;
 				}
-				readed += ret;
+				readed += (int64_t)ret;
 			}
 		}
 		fclose(fp);
-		return (strData.size() == to_read);
+		if (readed != to_read) {
+			strData.clear();
+			return false;
+		}
+		return true;
 	}
 	return false;
 }
@@ -271,7 +276,7 @@ bool ZFile::RemoveFolder(const char* szFolder)
 	shfs.fFlags |= (FOF_SILENT | FOF_NOERRORUI);
 	return (0 == ::SHFileOperationA(&shfs));
 #else
-	return nftw(szFolder, RemoveFolderCallBack, 64, FTW_DEPTH | FTW_PHYS);
+	return (0 == nftw(szFolder, RemoveFolderCallBack, 64, FTW_DEPTH | FTW_PHYS));
 #endif
 }
 
@@ -336,9 +341,10 @@ bool ZFile::CopyFile(const char* szSrcFile, const char* szDestFile)
 	int dest_fd = -1;
 	ssize_t sum_readed = 0;
 	ssize_t sum_written = 0;
-	src_id = open(szSrcFile, O_RDONLY);
+	bool read_ok = false;
+	src_id = open(szSrcFile, O_RDONLY | O_NOFOLLOW);
 	if (-1 != src_id) {
-		dest_fd = open(szDestFile, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+		dest_fd = open(szDestFile, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0644);
 		if (-1 != dest_fd) {
 			char buffer[65536];
 			ssize_t bytes_read = read(src_id, buffer, sizeof(buffer));
@@ -351,12 +357,13 @@ bool ZFile::CopyFile(const char* szSrcFile, const char* szDestFile)
 				sum_written += bytes_written;
 				bytes_read = read(src_id, buffer, sizeof(buffer));
 			}
+			read_ok = (bytes_read == 0);
 			close(dest_fd);
 		}
 		close(src_id);
 	}
 
-	if (-1 == src_id || -1 == dest_fd || sum_readed != sum_written) {
+	if (-1 == src_id || -1 == dest_fd || !read_ok || sum_readed != sum_written) {
 		return false;
 	}
 
@@ -447,29 +454,30 @@ const char* ZFile::GetTempFolder()
 {
 	static once_flag s_flag;
 	static string s_strTempFolder;
-	if (s_strTempFolder.empty()) {
-		call_once(s_flag, [&]() {
+	call_once(s_flag, [&]() {
 #ifdef _WIN32
-			char szTempPath[PATH_MAX] = { 0 };
-			if (0 != ::GetTempPathA(PATH_MAX, szTempPath)) {
-				s_strTempFolder = szTempPath;
-			} else {
-				s_strTempFolder = GetFullPath("./");
-			}
-			if (!s_strTempFolder.empty() && s_strTempFolder.back() == '\\') {
-				s_strTempFolder.pop_back();
-			}
+		char szTempPath[PATH_MAX] = { 0 };
+		if (0 != ::GetTempPathA(PATH_MAX, szTempPath)) {
+			s_strTempFolder = szTempPath;
+		} else {
+			s_strTempFolder = GetFullPath("./");
+		}
+		if (!s_strTempFolder.empty() && s_strTempFolder.back() == '\\') {
+			s_strTempFolder.pop_back();
+		}
 #else
-			s_strTempFolder = "/tmp";
+		s_strTempFolder = "/tmp";
 #endif
-		});
-	}
+	});
 	return s_strTempFolder.c_str();
 }
 
-bool ZFile::EnumFolder(const char* szFolder, bool bRecursive, enum_folder_callback filter, enum_folder_callback callback)
+static bool EnumFolderDepth(const char* szFolder, bool bRecursive, ZFile::enum_folder_callback filter, ZFile::enum_folder_callback callback, int depth)
 {
-	string strFolder = szFolder;
+	if (depth > 64) {
+		return false;
+	}
+	string strFolder = szFolder ? szFolder : "";
 	if (strFolder.empty() || NULL == callback) {
 		return false;
 	}
@@ -502,7 +510,7 @@ bool ZFile::EnumFolder(const char* szFolder, bool bRecursive, enum_folder_callba
 		}
 
 		if (bFolder && bRecursive) {
-			EnumFolder(strPath.c_str(), bRecursive, filter, callback);
+			EnumFolderDepth(strPath.c_str(), bRecursive, filter, callback, depth + 1);
 		}
 	}
 	::FindClose(hFind);
@@ -523,12 +531,20 @@ bool ZFile::EnumFolder(const char* szFolder, bool bRecursive, enum_folder_callba
 
 		string strPath = strFolder + "/" + ptr->d_name;
 
+		if (DT_LNK == ptr->d_type) {
+			ptr = readdir(dir);
+			continue;
+		}
 		bool bFolder = false;
 		if (DT_DIR == ptr->d_type) {
 			bFolder = true;
 		} else if (DT_UNKNOWN == ptr->d_type) {
 			struct stat st = { 0 };
-			if (0 == stat(strPath.c_str(), &st) && S_ISDIR(st.st_mode)) {
+			if (0 != lstat(strPath.c_str(), &st) || S_ISLNK(st.st_mode)) {
+				ptr = readdir(dir);
+				continue;
+			}
+			if (S_ISDIR(st.st_mode)) {
 				bFolder = true;
 			}
 		}
@@ -545,7 +561,7 @@ bool ZFile::EnumFolder(const char* szFolder, bool bRecursive, enum_folder_callba
 		}
 
 		if (bFolder && bRecursive) {
-			EnumFolder(strPath.c_str(), bRecursive, filter, callback);
+			EnumFolderDepth(strPath.c_str(), bRecursive, filter, callback, depth + 1);
 		}
 
 		ptr = readdir(dir);
@@ -555,6 +571,11 @@ bool ZFile::EnumFolder(const char* szFolder, bool bRecursive, enum_folder_callba
 #endif
 
 	return true;
+}
+
+bool ZFile::EnumFolder(const char* szFolder, bool bRecursive, enum_folder_callback filter, enum_folder_callback callback)
+{
+	return EnumFolderDepth(szFolder, bRecursive, filter, callback, 0);
 }
 
 bool ZFile::PathRemoveFileSpec(string& path)

@@ -167,7 +167,7 @@ enum IPAPatcher {
         defer {
             for p in dup {
                 let n = strlen(p)
-                if n > 0 { _ = memset(p, 0, n) }
+                if n > 0 { ct_secure_zero(p, n) }
                 free(p)
             }
         }

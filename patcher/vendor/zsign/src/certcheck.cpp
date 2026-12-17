@@ -24,7 +24,10 @@
 #include <openssl/err.h>
 #include <openssl/provider.h>
 #include <openssl/x509v3.h>
+#include <openssl/x509_vfy.h>
+#include <cctype>
 #include <ctime>
+#include <mutex>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -34,6 +37,7 @@ typedef int ssize_t;
 #define OCSP_CLOSE_SOCKET(s) closesocket(s)
 #else
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netdb.h>
 #include <unistd.h>
 #define OCSP_CLOSE_SOCKET(s) close(s)
@@ -262,8 +266,11 @@ static X509* LoadFromP12(const string& data, const string& password, STACK_OF(X5
 {
 	BIO* bio = BIO_new_mem_buf(data.data(), (int)data.size());
 	if (!bio) return NULL;
-	OSSL_PROVIDER_load(NULL, "default");
-	OSSL_PROVIDER_load(NULL, "legacy");
+	static std::once_flag s_provOnce;
+	std::call_once(s_provOnce, []() {
+		OSSL_PROVIDER_load(NULL, "default");
+		OSSL_PROVIDER_load(NULL, "legacy");
+	});
 	ERR_clear_error();
 	PKCS12* p12 = d2i_PKCS12_bio(bio, NULL);
 	BIO_free(bio);
@@ -332,16 +339,23 @@ static MachOSignInfo ExtractFromMachOData(uint8_t* pBase, uint32_t uLength)
 	MachOSignInfo info = { false, NULL };
 	ZArchO archo;
 	if (!archo.Init(pBase, uLength)) return info;
-	if (archo.m_pSignBase && archo.m_uSignLength > 0) {
+	if (archo.m_pSignBase && archo.m_uSignLength > 0 && archo.m_uCodeLength <= uLength) {
+		size_t maxSig = (size_t)(uLength - archo.m_uCodeLength);
+		size_t bound = std::min<size_t>(maxSig, archo.m_uSignLength);
+		if (bound < sizeof(CS_SuperBlob)) return info;
 		info.isSigned = true;
 		CS_SuperBlob* psb = (CS_SuperBlob*)archo.m_pSignBase;
 		if (CSMAGIC_EMBEDDED_SIGNATURE == LE(psb->magic)) {
+			uint32_t cnt = LE(psb->count);
+			if ((size_t)cnt > (bound - sizeof(CS_SuperBlob)) / sizeof(CS_BlobIndex)) return info;
 			CS_BlobIndex* pbi = (CS_BlobIndex*)(archo.m_pSignBase + sizeof(CS_SuperBlob));
-			for (uint32_t i = 0; i < LE(psb->count); i++, pbi++) {
+			for (uint32_t i = 0; i < cnt; i++, pbi++) {
 				if (LE(pbi->type) != CSSLOT_SIGNATURESLOT) continue;
-				uint8_t* pSlotBase = archo.m_pSignBase + LE(pbi->offset);
+				uint32_t off = LE(pbi->offset);
+				if ((size_t)off > bound || bound - (size_t)off < 8) break;
+				uint8_t* pSlotBase = archo.m_pSignBase + off;
 				uint32_t uSlotLength = LE(*(((uint32_t*)pSlotBase) + 1));
-				if (uSlotLength <= 8) continue;
+				if (uSlotLength <= 8 || (size_t)uSlotLength > bound - (size_t)off) continue;
 				info.cert = ExtractCertFromCMS(pSlotBase + 8, uSlotLength - 8);
 				break;
 			}
@@ -352,16 +366,24 @@ static MachOSignInfo ExtractFromMachOData(uint8_t* pBase, uint32_t uLength)
 
 // --- Read from zip (no extraction) ----------------------------------
 
-static bool ReadFileFromZipToMemory(unzFile uf, string& outData)
+static bool ReadFileFromZipToMemory(unzFile uf, string& outData, size_t maxBytes)
 {
 	if (UNZ_OK != unzOpenCurrentFile(uf)) return false;
 	outData.clear();
 	char buf[65536];
 	int nRead;
-	while ((nRead = unzReadCurrentFile(uf, buf, sizeof(buf))) > 0)
+	bool ok = true;
+	while ((nRead = unzReadCurrentFile(uf, buf, sizeof(buf))) > 0) {
+		if (outData.size() + (size_t)nRead > maxBytes) {
+			ok = false;
+			outData.clear();
+			break;
+		}
 		outData.append(buf, nRead);
-	unzCloseCurrentFile(uf);
-	return (nRead >= 0);
+	}
+	if (nRead < 0) ok = false;
+	if (UNZ_OK != unzCloseCurrentFile(uf)) ok = false;
+	return ok;
 }
 
 static MachOSignInfo LoadFromIPA(const string& ipaPath)
@@ -371,20 +393,22 @@ static MachOSignInfo LoadFromIPA(const string& ipaPath)
 	if (!uf) return info;
 
 	unz_global_info64 gi;
-	if (UNZ_OK != unzGetGlobalInfo64(uf, &gi)) { unzClose(uf); return info; }
+	if (UNZ_OK != unzGetGlobalInfo64(uf, &gi) || gi.number_entry > 65536ULL) { unzClose(uf); return info; }
 
 	string strAppFolder, strInfoPlistData, strExecName;
 	char szPath[PATH_MAX];
 
 	for (uint64_t i = 0; i < gi.number_entry; i++) {
 		unz_file_info64 fi;
-		if (UNZ_OK != unzGetCurrentFileInfo64(uf, &fi, szPath, PATH_MAX, NULL, 0, NULL, 0)) break;
+		szPath[0] = '\0';
+		if (UNZ_OK != unzGetCurrentFileInfo64(uf, &fi, szPath, sizeof(szPath) - 1, NULL, 0, NULL, 0)) break;
+		szPath[sizeof(szPath) - 1] = '\0';
 		string path = szPath;
 		if (path.find("Payload/") == 0 && path.find(".app/Info.plist") != string::npos) {
 			size_t s1 = path.find('/'), s2 = path.find('/', s1 + 1), s3 = path.find('/', s2 + 1);
 			if (s3 == string::npos) {
 				strAppFolder = path.substr(0, s2 + 1);
-				ReadFileFromZipToMemory(uf, strInfoPlistData);
+				ReadFileFromZipToMemory(uf, strInfoPlistData, 4u << 20);
 				break;
 			}
 		}
@@ -396,7 +420,11 @@ static MachOSignInfo LoadFromIPA(const string& ipaPath)
 	jvalue jvInfo;
 	if (jvInfo.read_plist(strInfoPlistData))
 		strExecName = jvInfo["CFBundleExecutable"].as_cstr();
-	if (strExecName.empty()) { unzClose(uf); return info; }
+	if (strExecName.empty() || strExecName == "." || strExecName == ".." ||
+		strExecName.find('/') != string::npos || strExecName.find('\\') != string::npos) {
+		unzClose(uf);
+		return info;
+	}
 
 	string strExecPath = strAppFolder + strExecName;
 
@@ -404,8 +432,10 @@ static MachOSignInfo LoadFromIPA(const string& ipaPath)
 	if (UNZ_OK != unzGoToFirstFile(uf)) { unzClose(uf); return info; }
 	for (uint64_t i = 0; i < gi.number_entry; i++) {
 		unz_file_info64 fi;
-		if (UNZ_OK != unzGetCurrentFileInfo64(uf, &fi, szPath, PATH_MAX, NULL, 0, NULL, 0)) break;
-		if (string(szPath) == strExecPath) { ReadFileFromZipToMemory(uf, strBinaryData); break; }
+		szPath[0] = '\0';
+		if (UNZ_OK != unzGetCurrentFileInfo64(uf, &fi, szPath, sizeof(szPath) - 1, NULL, 0, NULL, 0)) break;
+		szPath[sizeof(szPath) - 1] = '\0';
+		if (string(szPath) == strExecPath) { ReadFileFromZipToMemory(uf, strBinaryData, 256u << 20); break; }
 		if (i < gi.number_entry - 1 && UNZ_OK != unzGoToNextFile(uf)) break;
 	}
 	unzClose(uf);
@@ -422,6 +452,26 @@ struct OCSPResult {
 	string errorDetail;
 };
 
+static bool IsSafeOCSPHost(const string& h)
+{
+	if (h.empty() || h.size() > 128) return false;
+	for (unsigned char c : h) {
+		if (!isalnum(c) && c != '.' && c != '-') return false;
+	}
+	// Restrict AIA OCSP host to Apple domains to prevent SSRF via untrusted certificates.
+	const string suffix = ".apple.com";
+	return h.size() > suffix.size() && h.compare(h.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static bool IsSafeOCSPPath(const string& p)
+{
+	if (p.empty() || p[0] != '/' || p.size() > 256) return false;
+	for (unsigned char c : p) {
+		if (c <= 0x20 || c >= 0x7F) return false;
+	}
+	return true;
+}
+
 static bool ExtractOCSPUrl(X509* cert, string& host, string& port, string& path)
 {
 	AUTHORITY_INFO_ACCESS* aia = (AUTHORITY_INFO_ACCESS*)X509_get_ext_d2i(cert, NID_info_access, NULL, NULL);
@@ -432,23 +482,27 @@ static bool ExtractOCSPUrl(X509* cert, string& host, string& port, string& path)
 		if (ad->location->type != GEN_URI) continue;
 		const unsigned char* uriData = ASN1_STRING_get0_data(ad->location->d.uniformResourceIdentifier);
 		int uriLen = ASN1_STRING_length(ad->location->d.uniformResourceIdentifier);
-		if (!uriData || uriLen <= 0) continue;
+		if (!uriData || uriLen <= 0 || uriLen > 512) continue;
 		string url((const char*)uriData, uriLen);
-		// parse http://host[:port]/path
-		size_t schemeEnd = url.find("://");
-		if (schemeEnd == string::npos) continue;
-		size_t hostStart = schemeEnd + 3;
+		if (url.compare(0, 7, "http://") != 0) continue;
+		size_t hostStart = 7;
 		size_t pathStart = url.find('/', hostStart);
 		string hostPort = (pathStart != string::npos) ? url.substr(hostStart, pathStart - hostStart) : url.substr(hostStart);
-		path = (pathStart != string::npos) ? url.substr(pathStart) : "/";
+		string candPath = (pathStart != string::npos) ? url.substr(pathStart) : "/";
+		string candHost, candPort = "80";
 		size_t colonPos = hostPort.find(':');
 		if (colonPos != string::npos) {
-			host = hostPort.substr(0, colonPos);
-			port = hostPort.substr(colonPos + 1);
+			candHost = hostPort.substr(0, colonPos);
+			candPort = hostPort.substr(colonPos + 1);
 		} else {
-			host = hostPort;
-			port = "80";
+			candHost = hostPort;
 		}
+		if (!IsSafeOCSPHost(candHost) || !IsSafeOCSPPath(candPath) || (candPort != "80" && candPort != "443")) {
+			continue;
+		}
+		host = candHost;
+		port = candPort;
+		path = candPath;
 		AUTHORITY_INFO_ACCESS_free(aia);
 		return true;
 	}
@@ -477,7 +531,7 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 	if (!certId) { result.errorDetail = "Failed to create cert ID"; return result; }
 	OCSP_REQUEST* req = OCSP_REQUEST_new();
 	if (!req) { OCSP_CERTID_free(certId); result.errorDetail = "Request failed"; return result; }
-	if (!OCSP_request_add0_id(req, certId)) { OCSP_REQUEST_free(req); result.errorDetail = "Add ID failed"; return result; }
+	if (!OCSP_request_add0_id(req, certId)) { OCSP_CERTID_free(certId); OCSP_REQUEST_free(req); result.errorDetail = "Add ID failed"; return result; }
 
 	unsigned char* derReq = NULL;
 	int derReqLen = i2d_OCSP_REQUEST(req, &derReq);
@@ -501,6 +555,17 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 		freeaddrinfo(res); OPENSSL_free(derReq); OCSP_REQUEST_free(req);
 		result.errorDetail = "Socket failed"; return result;
 	}
+#ifdef _WIN32
+	DWORD tv = 10000;
+	setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+	setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
+#else
+	struct timeval tv;
+	tv.tv_sec = 10;
+	tv.tv_usec = 0;
+	setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
 	if (connect(sock, res->ai_addr, (int)res->ai_addrlen) < 0) {
 		freeaddrinfo(res); OCSP_CLOSE_SOCKET(sock); OPENSSL_free(derReq); OCSP_REQUEST_free(req);
 		result.errorDetail = "Connect failed"; return result;
@@ -509,7 +574,7 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 
 	char hdr[512];
 	snprintf(hdr, sizeof(hdr),
-		"POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: zsign\r\nContent-Type: application/ocsp-request\r\nContent-Length: %d\r\n\r\n",
+		"POST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nUser-Agent: zsign\r\nContent-Type: application/ocsp-request\r\nContent-Length: %d\r\n\r\n",
 		ocspPath.c_str(), ocspHost.c_str(), derReqLen);
 	string request(hdr);
 	request.append((const char*)derReq, derReqLen);
@@ -525,10 +590,11 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 		sendRemain -= sent;
 	}
 
-	// read response: first read until headers are complete
+	// read bounded response (max 64 KiB for OCSP headers + DER body)
+	static const size_t kMaxOCSPBytes = 65536;
 	string resp;
 	char rb[4096];
-	while (resp.find("\r\n\r\n") == string::npos) {
+	while (resp.find("\r\n\r\n") == string::npos && resp.size() < 16384) {
 		ssize_t br = recv(sock, rb, sizeof(rb), 0);
 		if (br <= 0) break;
 		resp.append(rb, br);
@@ -537,15 +603,17 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 	size_t he = resp.find("\r\n\r\n");
 	if (he == string::npos) { OCSP_CLOSE_SOCKET(sock); result.errorDetail = "Invalid response"; return result; }
 
-	// parse Content-Length and read remaining body
 	long contentLength = 0;
 	{
 		size_t clPos = resp.find("Content-Length:");
 		if (clPos == string::npos) clPos = resp.find("content-length:");
-		if (clPos != string::npos) contentLength = atol(resp.c_str() + clPos + 15);
+		if (clPos != string::npos && clPos < he) contentLength = atol(resp.c_str() + clPos + 15);
+	}
+	if (contentLength < 0 || (size_t)contentLength > kMaxOCSPBytes) {
+		OCSP_CLOSE_SOCKET(sock); result.errorDetail = "Response too large"; return result;
 	}
 	size_t bodyHave = resp.size() - he - 4;
-	while (contentLength > 0 && bodyHave < (size_t)contentLength) {
+	while (contentLength > 0 && bodyHave < (size_t)contentLength && resp.size() < kMaxOCSPBytes + he + 4) {
 		ssize_t br = recv(sock, rb, sizeof(rb), 0);
 		if (br <= 0) break;
 		resp.append(rb, br);
@@ -555,7 +623,7 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 
 	const unsigned char* bodyPtr = (const unsigned char*)resp.data() + he + 4;
 	long bodyLen = (long)(resp.size() - he - 4);
-	if (bodyLen <= 0) { result.errorDetail = "Empty body"; return result; }
+	if (bodyLen <= 0 || (size_t)bodyLen > kMaxOCSPBytes) { result.errorDetail = "Empty or oversized body"; return result; }
 
 	OCSP_RESPONSE* oresp = d2i_OCSP_RESPONSE(NULL, &bodyPtr, bodyLen);
 	if (!oresp) { result.errorDetail = "Parse failed"; return result; }
@@ -565,6 +633,24 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 
 	OCSP_BASICRESP* basic = OCSP_response_get1_basic(oresp);
 	if (!basic) { OCSP_RESPONSE_free(oresp); result.errorDetail = "Parse error"; return result; }
+
+	// Verify OCSP responder signature strictly against issuer (partial chain allows WWDR issuer as trust anchor).
+	X509_STORE* store = X509_STORE_new();
+	STACK_OF(X509)* chain = sk_X509_new_null();
+	bool sigOk = false;
+	if (store && chain) {
+		X509_STORE_set_flags(store, X509_V_FLAG_PARTIAL_CHAIN);
+		X509_STORE_add_cert(store, issuer);
+		sk_X509_push(chain, issuer);
+		sigOk = (OCSP_basic_verify(basic, chain, store, 0) == 1);
+	}
+	if (chain) sk_X509_free(chain);
+	if (store) X509_STORE_free(store);
+	if (!sigOk) {
+		OCSP_BASICRESP_free(basic); OCSP_RESPONSE_free(oresp);
+		result.errorDetail = "OCSP signature verification failed";
+		return result;
+	}
 
 	int cs = -1, reason = 0;
 	ASN1_GENERALIZEDTIME *rt = NULL, *tu = NULL, *nu = NULL;
@@ -576,6 +662,12 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 		result.status = "Unknown"; result.errorDetail = "Not in response"; return result;
 	}
 	OCSP_CERTID_free(lid);
+
+	if (OCSP_check_validity(tu, nu, 300, -1) != 1) {
+		OCSP_BASICRESP_free(basic); OCSP_RESPONSE_free(oresp);
+		result.errorDetail = "OCSP response expired or not yet valid";
+		return result;
+	}
 
 	switch (cs) {
 	case V_OCSP_CERTSTATUS_GOOD: result.status = "Valid"; result.errorDetail = ""; break;
@@ -654,13 +746,34 @@ static int PrintOCSPResult(const OCSPResult& result)
 
 int CheckCertificate(const string& strFilePath, const string& strPassword)
 {
-	string data;
-	if (!ZFile::ReadFile(strFilePath.c_str(), data) || data.empty()) {
-		ZLog::ErrorV(">>> Cannot read file: %s\n", strFilePath.c_str());
-		return -1;
+	// Peek only the first 64 KiB to detect file type without loading huge IPAs into RAM.
+	string head;
+	{
+		FILE* fp = NULL;
+		_fopen64(fp, strFilePath.c_str(), "rb");
+		if (!fp) {
+			ZLog::ErrorV(">>> Cannot read file: %s\n", strFilePath.c_str());
+			return -1;
+		}
+		char hbuf[65536];
+		size_t hn = fread(hbuf, 1, sizeof(hbuf), fp);
+		fclose(fp);
+		if (hn == 0) {
+			ZLog::ErrorV(">>> Cannot read file: %s\n", strFilePath.c_str());
+			return -1;
+		}
+		head.assign(hbuf, hn);
 	}
 
-	CertFileType fileType = DetectFileType(strFilePath, data);
+	CertFileType fileType = DetectFileType(strFilePath, head);
+	string data;
+	if (fileType != CERT_FILE_IPA) {
+		int64_t fsz = ZFile::GetFileSize(strFilePath.c_str());
+		if (fsz <= 0 || fsz > (256LL << 20) || !ZFile::ReadFile(strFilePath.c_str(), data) || data.empty()) {
+			ZLog::ErrorV(">>> Cannot read file: %s\n", strFilePath.c_str());
+			return -1;
+		}
+	}
 	X509* cert = NULL;
 	STACK_OF(X509)* ca = NULL;
 	string fileTypeStr;
@@ -697,11 +810,14 @@ int CheckCertificate(const string& strFilePath, const string& strPassword)
 	ZLog::PrintV("\n>>> Check:\t%s (%s)\n", strFilePath.c_str(), fileTypeStr.c_str());
 
 	if (showSigned && !isSigned) {
+		if (cert) X509_free(cert);
+		if (ca) sk_X509_pop_free(ca, X509_free);
 		ZLog::Print(">>> Signed:\tNo\n\n");
 		return -2;
 	}
 
 	if (!cert) {
+		if (ca) sk_X509_pop_free(ca, X509_free);
 		if (showSigned) {
 			ZLog::Print(">>> Signed:\tNo\n\n");
 			return -2;
@@ -748,6 +864,7 @@ int CheckCertificate(const string& strFilePath, const string& strPassword)
 
 int CheckSignedBinary(const string& strAppFolder)
 {
+	if (strAppFolder.empty()) return -1;
 	string strInfoPath = strAppFolder;
 	if (strInfoPath.back() != '/') strInfoPath += '/';
 	strInfoPath += "Info.plist";
@@ -759,7 +876,8 @@ int CheckSignedBinary(const string& strAppFolder)
 	if (!jvInfo.read_plist(strInfoPlist)) return -1;
 
 	string strExecName = jvInfo["CFBundleExecutable"].as_cstr();
-	if (strExecName.empty()) return -1;
+	if (strExecName.empty() || strExecName == "." || strExecName == ".." ||
+		strExecName.find('/') != string::npos || strExecName.find('\\') != string::npos) return -1;
 
 	string strBinaryPath = strAppFolder;
 	if (strBinaryPath.back() != '/') strBinaryPath += '/';

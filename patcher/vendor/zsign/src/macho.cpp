@@ -62,31 +62,59 @@ void ZMachO::FreeArchOes()
 
 bool ZMachO::OpenFile(const char* szPath)
 {
+	CloseFile();
 	FreeArchOes();
 
 	m_sSize = 0;
 	m_pBase = (uint8_t*)ZFile::MapFile(szPath, 0, 0, &m_sSize, false);
 	if (NULL != m_pBase) {
+		if (m_sSize < sizeof(uint32_t) || m_sSize > UINT32_MAX) {
+			ZLog::ErrorV(">>> Invalid mach-o file size (%zu)!\n", m_sSize);
+			CloseFile();
+			return false;
+		}
 		uint32_t magic = *((uint32_t*)m_pBase);
 		if (FAT_CIGAM == magic || FAT_MAGIC == magic) {
+			if (m_sSize < sizeof(fat_header)) {
+				ZLog::ErrorV(">>> Truncated fat mach-o header!\n");
+				CloseFile();
+				return false;
+			}
 			fat_header* pFatHeader = (fat_header*)m_pBase;
-			int nFatArch = (FAT_MAGIC == magic) ? pFatHeader->nfat_arch : LE(pFatHeader->nfat_arch);
-			for (int i = 0; i < nFatArch; i++) {
+			uint32_t nFatArch = (FAT_MAGIC == magic) ? pFatHeader->nfat_arch : LE(pFatHeader->nfat_arch);
+			if (nFatArch == 0 || nFatArch > 64 || (size_t)nFatArch > (m_sSize - sizeof(fat_header)) / sizeof(fat_arch)) {
+				ZLog::ErrorV(">>> Invalid fat_header nfat_arch (%u)!\n", nFatArch);
+				CloseFile();
+				return false;
+			}
+			for (uint32_t i = 0; i < nFatArch; i++) {
 				fat_arch* pFatArch = (fat_arch*)(m_pBase + sizeof(fat_header) + sizeof(fat_arch) * i);
-				uint8_t* pArchBase = m_pBase + ((FAT_MAGIC == magic) ? pFatArch->offset : LE(pFatArch->offset));
+				uint32_t uOffset = (FAT_MAGIC == magic) ? pFatArch->offset : LE(pFatArch->offset);
 				uint32_t uArchLength = (FAT_MAGIC == magic) ? pFatArch->size : LE(pFatArch->size);
+				if ((size_t)uOffset > m_sSize || (size_t)uArchLength > m_sSize - (size_t)uOffset || uArchLength < sizeof(mach_header)) {
+					ZLog::ErrorV(">>> Fat mach-o arch slice out of bounds!\n");
+					CloseFile();
+					FreeArchOes();
+					return false;
+				}
+				uint8_t* pArchBase = m_pBase + uOffset;
 				if (!NewArchO(pArchBase, uArchLength)) {
 					ZLog::ErrorV(">>> Invalid arch file in fat mach-o file!\n");
+					CloseFile();
+					FreeArchOes();
 					return false;
 				}
 			}
 		} else if (MH_MAGIC == magic || MH_CIGAM == magic || MH_MAGIC_64 == magic || MH_CIGAM_64 == magic) {
 			if (!NewArchO(m_pBase, (uint32_t)m_sSize)) {
 				ZLog::ErrorV(">>> Invalid mach-o file!\n");
+				CloseFile();
+				FreeArchOes();
 				return false;
 			}
 		} else {
 			ZLog::ErrorV(">>> Invalid mach-o file (magic: 0x%08x)!\n", magic);
+			CloseFile();
 			return false;
 		}
 	}
@@ -97,11 +125,18 @@ bool ZMachO::OpenFile(const char* szPath)
 bool ZMachO::CloseFile()
 {
 	if (NULL == m_pBase || m_sSize <= 0) {
+		m_pBase = NULL;
+		m_sSize = 0;
 		return false;
 	}
 
-	if (!ZFile::UnmapFile((void*)m_pBase, m_sSize)) {
-		ZLog::ErrorV(">>> CodeSign write(munmap) failed! Error: %p, %lu, %s\n", m_pBase, m_sSize, strerror(errno));
+	uint8_t* pBase = m_pBase;
+	size_t sSize = m_sSize;
+	m_pBase = NULL;
+	m_sSize = 0;
+
+	if (!ZFile::UnmapFile((void*)pBase, sSize)) {
+		ZLog::ErrorV(">>> CodeSign write(munmap) failed! Error: %p, %lu, %s\n", pBase, sSize, strerror(errno));
 		return false;
 	}
 	return true;

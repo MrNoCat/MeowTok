@@ -95,7 +95,7 @@ int IsEncrypted(const std::string &path) {
         uint8_t *end = sl.first + std::min(sl.second, hdr + (size_t)mh->sizeofcmds);
         for (uint32_t i = 0; i < mh->ncmds && p + sizeof(load_command) <= end; i++) {
             load_command *lc = (load_command *)p;
-            if (lc->cmdsize < sizeof(load_command) || p + lc->cmdsize > end) break;
+            if (lc->cmdsize < sizeof(load_command) || lc->cmdsize > (size_t)(end - p)) break;
             if ((lc->cmd == LC_ENCRYPTION_INFO || lc->cmd == LC_ENCRYPTION_INFO_64) &&
                 p + sizeof(encryption_info_command) <= end) {
                 if (((encryption_info_command *)lc)->cryptid != 0) result = 1;
@@ -167,7 +167,8 @@ bool PackFolder(const std::string &folder, const std::string &out, int level, CT
         it.path = strPath;
         it.rel = strPath.substr(folder.size() + 1) + (bFolder ? "/" : "");
         it.dir = bFolder;
-        if (stat(strPath.c_str(), &it.st) != 0) memset(&it.st, 0, sizeof(it.st));
+        if (lstat(strPath.c_str(), &it.st) != 0) memset(&it.st, 0, sizeof(it.st));
+        if (S_ISLNK(it.st.st_mode)) return false;  // never dereference or pack symlinks
         if (!bFolder) total += (long long)it.st.st_size;
         items.push_back(it);
         return false;
@@ -331,6 +332,8 @@ extern "C" int ct_p12_inspect(const void *data, int len, const char *password,
                 unsigned char *q = der;
                 i2d_X509(cert, &q);
             }
+        } else {
+            rc = -3;
         }
     }
     EVP_PKEY_free(key);
@@ -417,7 +420,7 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     // 2. Signing identity first, so a bad password fails before a minute of unzipping.
     ZSignAsset zsa;
     bool adhoc = !Has(cfg->p12Path);
-    if (!zsa.Init("", adhoc ? "" : cfg->p12Path, adhoc ? "" : cfg->provisionPath, "",
+    if (!zsa.Init("", adhoc ? "" : cfg->p12Path, (adhoc || !Has(cfg->provisionPath)) ? "" : cfg->provisionPath, "",
                   Has(cfg->password) ? cfg->password : "", adhoc, false, false)) {
         return Fail("Не удалось загрузить сертификат или профиль", errBuf, errBufLen);
     }
@@ -515,7 +518,9 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         std::string dir = patches[i]["dir"].as_cstr();
         std::string find = patches[i]["find"].as_cstr();
         std::string repl = patches[i]["replace"].as_cstr();
-        if (dir.empty() || find.empty() || find.size() != repl.size() || dir.find("..") != std::string::npos) {
+        if (dir.empty() || dir == "." || dir[0] == '/' || dir[0] == '\\' ||
+            find.empty() || find.size() != repl.size() ||
+            dir.find("..") != std::string::npos || dir.find('\\') != std::string::npos) {
             Warn("Пропущен некорректный патч в mod.json");
             continue;
         }
@@ -523,6 +528,8 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         std::string target = app + "/" + dir;
         ZFile::EnumFolder(target.c_str(), true, NULL, [&](bool bFolder, const string &strPath) {
             if (bFolder) return false;
+            struct stat pst;
+            if (lstat(strPath.c_str(), &pst) != 0 || !S_ISREG(pst.st_mode) || pst.st_size > (16LL << 20)) return false;
             std::string data;
             if (!ZFile::ReadFile(strPath.c_str(), data)) return false;
             size_t pos = 0;

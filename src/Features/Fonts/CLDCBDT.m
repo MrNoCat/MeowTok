@@ -33,7 +33,7 @@ BOOL CLDFontIsCBDT(NSData *font) {
     if (font.length < 12) return NO;
     int n = U16(b + 4);
     BOOL cbdt = NO, sbix = NO;
-    for (int i = 0; i < n && 12 + i * 16 + 16 <= (int)font.length; i++) {
+    for (int i = 0; i < n && 12ULL + (uint64_t)i * 16ULL + 16ULL <= (uint64_t)font.length; i++) {
         uint32_t tag = U32(b + 12 + i * 16);
         if (tag == TAG("CBDT")) cbdt = YES;
         if (tag == TAG("sbix")) sbix = YES;
@@ -48,7 +48,7 @@ BOOL CLDFontIsOldConversion(NSData *font) {
     int n = U16(b + 4);
     BOOL sbix = NO, cbdt = NO;
     uint32_t glyfLen = UINT32_MAX;
-    for (int i = 0; i < n && 12 + i * 16 + 16 <= (int)font.length; i++) {
+    for (int i = 0; i < n && 12ULL + (uint64_t)i * 16ULL + 16ULL <= (uint64_t)font.length; i++) {
         uint32_t tag = U32(b + 12 + i * 16);
         if (tag == TAG("sbix")) sbix = YES;
         if (tag == TAG("CBDT")) cbdt = YES;
@@ -60,13 +60,21 @@ BOOL CLDFontIsOldConversion(NSData *font) {
 // A TrueType font from its tables (tag → data): sorted directory, table checksums, and
 // head.checkSumAdjustment = 0xB1B0AFBA − sum of the whole font (as every font tool writes it).
 static NSData *CLDAssembleFont(NSDictionary<NSNumber *, NSData *> *outData, uint32_t sfnt) {
+    static const uint64_t kMaxFontBytes = 160ULL * 1024 * 1024;
+    if (outData.count == 0 || outData.count > 128) return nil;
+    uint64_t estTotal = 12ULL + 16ULL * (uint64_t)outData.count;
+    for (NSData *d in outData.allValues) {
+        uint64_t padded = ((uint64_t)d.length + 3ULL) & ~3ULL;
+        if (padded > kMaxFontBytes || estTotal + padded > kMaxFontBytes) return nil;
+        estTotal += padded;
+    }
     NSMutableArray *outTags = [NSMutableArray array];
     [outTags addObjectsFromArray:[outData.allKeys sortedArrayUsingSelector:@selector(compare:)]];
     uint16_t n = (uint16_t)outTags.count, sr = 1, es = 0;
     while (sr * 2 <= n) { sr *= 2; es++; }
     NSMutableData *out = [NSMutableData data];
     W32(out, sfnt); W16(out, n); W16(out, sr * 16); W16(out, es); W16(out, n * 16 - sr * 16);
-    uint32_t off = 12 + 16 * n, headAt = 0;
+    uint64_t off = 12ULL + 16ULL * n, headAt = 0;
     NSMutableData *body = [NSMutableData data];
     for (NSNumber *t in outTags) {
         NSData *d = outData[t];
@@ -75,19 +83,21 @@ static NSData *CLDAssembleFont(NSDictionary<NSNumber *, NSData *> *outData, uint
         const uint8_t *q = pad.bytes;
         uint32_t sum = 0;
         for (NSUInteger k = 0; k < pad.length; k += 4) sum += U32(q + k);
-        if (t.unsignedIntValue == TAG("head")) headAt = off + (uint32_t)body.length;
-        W32(out, t.unsignedIntValue); W32(out, sum); W32(out, off + (uint32_t)body.length); W32(out, (uint32_t)d.length);
+        uint64_t tblOff = off + (uint64_t)body.length;
+        if (tblOff > UINT32_MAX || d.length > UINT32_MAX) return nil;
+        if (t.unsignedIntValue == TAG("head") && d.length >= 12) headAt = tblOff;
+        W32(out, t.unsignedIntValue); W32(out, sum); W32(out, (uint32_t)tblOff); W32(out, (uint32_t)d.length);
         [body appendData:pad];
     }
     [out appendData:body];
     // head.checkSumAdjustment = 0xB1B0AFBA − sum of the whole font (as every font tool writes it).
-    if (headAt) {
+    if (headAt && headAt + 12ULL <= (uint64_t)out.length) {
         const uint8_t *q = out.bytes;
         uint32_t all = 0;
         for (NSUInteger k = 0; k + 4 <= out.length; k += 4) all += U32(q + k);
         uint32_t adj = 0xB1B0AFBAu - all;
         uint8_t ab[4] = {adj >> 24, (adj >> 16) & 0xFF, (adj >> 8) & 0xFF, adj & 0xFF};
-        [out replaceBytesInRange:NSMakeRange(headAt + 8, 4) withBytes:ab];
+        [out replaceBytesInRange:NSMakeRange((NSUInteger)headAt + 8, 4) withBytes:ab];
     }
     return out;
 }
@@ -98,7 +108,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     NSUInteger L = font.length;
     if (L < 12 || !CLDFontIsCBDT(font)) return nil;
     int nt = U16(b + 4);
-    if (12 + nt * 16 > (int)L) return nil;
+    if (nt <= 0 || nt > 64 || 12ULL + (uint64_t)nt * 16ULL > (uint64_t)L) return nil;
     CLDTable *tabs = calloc((size_t)nt, sizeof(CLDTable));
     if (!tabs) return nil;
     for (int i = 0; i < nt; i++) {
@@ -120,11 +130,12 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     for (uint32_t i = 1; i < nSizes; i++) if (C[8 + i * 48 + 45] > C[8 + best * 48 + 45]) best = i;
     const uint8_t *bs = C + 8 + best * 48;
     uint32_t arrOff = U32(bs), nSub = U32(bs + 8);
-    if (arrOff > cblc->len) { free(tabs); return nil; }
+    if (arrOff > cblc->len || nSub > 1024) { free(tabs); return nil; }
     // per glyph: PNG range in the font + picture size
     uint32_t *pngOff = calloc(N, 4), *pngLen = calloc(N, 4);
     uint8_t *gw = calloc(N, 1), *gh = calloc(N, 1);
     if (!pngOff || !pngLen || !gw || !gh) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
+    uint64_t subWork = 0;
     for (uint32_t s = 0; s < nSub; s++) {
         if ((uint64_t)arrOff + (uint64_t)s * 8 + 8 > cblc->len) break;
         const uint8_t *e = C + arrOff + s * 8;
@@ -136,6 +147,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
         uint32_t dataOff = U32(sub + 4);
         uint8_t bigH = 0, bigW = 0;
         for (uint32_t g = first; g <= last && g < N; g++) {
+            if (++subWork > 262144ULL) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
             uint64_t at64 = 0, len64 = 0;
             BOOL have = NO;
             if (ixFmt == 1) {
@@ -170,6 +182,7 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
             uint32_t cnt = U32(sub + (ixFmt == 4 ? 8 : 20)), sz = ixFmt == 5 ? U32(sub + 8) : 0;
             if (ixFmt == 5) { bigH = sub[12]; bigW = sub[13]; }
             for (uint32_t k = 0; k < cnt; k++) {
+                if (++subWork > 262144ULL) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
                 uint32_t g = 0;
                 uint64_t at64 = 0, len64 = 0;
                 if (ixFmt == 4) {
@@ -285,8 +298,11 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     NSMutableDictionary<NSNumber *, NSData *> *outData = [NSMutableDictionary dictionary];
     NSSet *drop = [NSSet setWithArray:@[@(TAG("CBDT")), @(TAG("CBLC")), @(TAG("head")), @(TAG("hhea")), @(TAG("hmtx")), @(TAG("maxp")),
                                         @(TAG("OS/2")), @(TAG("glyf")), @(TAG("loca")), @(TAG("sbix")), @(TAG("DSIG"))]];
+    uint64_t keptBytes = sbix.length + hm.length + hh.length + hd.length + mx.length + loca.length + glyf.length + os.length;
     for (int i = 0; i < nt; i++) {
         if ([drop containsObject:@(tabs[i].tag)]) continue;
+        if (keptBytes + tabs[i].len > (160ULL * 1024 * 1024)) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
+        keptBytes += tabs[i].len;
         outData[@(tabs[i].tag)] = [NSData dataWithBytes:b + tabs[i].off length:tabs[i].len];
     }
     outData[@(TAG("sbix"))] = sbix; outData[@(TAG("hmtx"))] = hm; outData[@(TAG("hhea"))] = hh; outData[@(TAG("head"))] = hd;
@@ -310,7 +326,7 @@ static uint32_t CLDCmapGlyph(const uint8_t *b, size_t len, const CLDTable *cmap,
     const uint8_t *c = b + cmap->off;
     int n = U16(c + 2);
     uint32_t best12 = 0, best4 = 0;
-    for (int i = 0; i < n && 4 + i * 8 + 8 <= (int)cmap->len; i++) {
+    for (int i = 0; i < n && 4ULL + (uint64_t)i * 8ULL + 8ULL <= (uint64_t)cmap->len; i++) {
         uint16_t pid = U16(c + 4 + i * 8), eid = U16(c + 6 + i * 8);
         uint32_t off = U32(c + 8 + i * 8);
         if ((uint64_t)cmap->off + off + 16 > len) continue;
@@ -356,7 +372,7 @@ NSData *CLDEmojiFixSpacing(NSData *font) {
     uint32_t ver = U32(b);
     if (ver != 0x00010000 && ver != TAG("true") && ver != TAG("OTTO")) return nil;   // not a single font (a collection)
     int n = U16(b + 4);
-    if (n > 64 || 12 + n * 16 > (int)len) return nil;
+    if (n <= 0 || n > 64 || 12ULL + (uint64_t)n * 16ULL > (uint64_t)len) return nil;
     CLDTable t[64];
     for (int i = 0; i < n; i++) {
         const uint8_t *r = b + 12 + i * 16;
@@ -395,8 +411,11 @@ NSData *CLDEmojiFixSpacing(NSData *font) {
     NSMutableData *hd = [NSMutableData dataWithBytes:b + head->off length:head->len];
     memset((uint8_t *)hd.mutableBytes + 8, 0, 4);
     NSMutableDictionary<NSNumber *, NSData *> *out = [NSMutableDictionary dictionary];
+    uint64_t totalOutBytes = hm.length + hh.length + hd.length;
     for (int i = 0; i < n; i++) {
-        if (t[i].tag == TAG("DSIG")) continue;   // a signature no longer matches
+        if (t[i].tag == TAG("DSIG") || t[i].tag == TAG("hmtx") || t[i].tag == TAG("hhea") || t[i].tag == TAG("head")) continue;   // a signature no longer matches
+        if (totalOutBytes + t[i].len > (160ULL * 1024 * 1024)) return nil;
+        totalOutBytes += t[i].len;
         out[@(t[i].tag)] = [NSData dataWithBytes:b + t[i].off length:t[i].len];
     }
     out[@(TAG("hmtx"))] = hm; out[@(TAG("hhea"))] = hh; out[@(TAG("head"))] = hd;

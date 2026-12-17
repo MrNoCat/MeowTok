@@ -141,19 +141,33 @@ enum AccountAPI {
         return path.hasPrefix("/") ? URL(string: base + path) : nil
     }
 
+    static func isSafeID(_ raw: String) -> Bool {
+        guard !raw.isEmpty, raw.count <= 64 else { return false }
+        return raw.unicodeScalars.allSatisfy {
+            ($0.value >= 48 && $0.value <= 57) ||
+            ($0.value >= 65 && $0.value <= 90) ||
+            ($0.value >= 97 && $0.value <= 122) ||
+            $0.value == 45 || $0.value == 95
+        }
+    }
+
     @discardableResult
-    static func call(_ method: String, _ path: String, body: [String: Any]? = nil, auth: Bool = false) async throws -> (Data, Int) {
+    static func call(_ method: String, _ path: String, body: [String: Any]? = nil,
+                     auth: Bool = false, bearerOverride: String? = nil) async throws -> (Data, Int) {
         var req = URLRequest(url: try url(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = method
         if let body {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             req.setValue("application/json", forHTTPHeaderField: "content-type")
         }
-        if auth {
+        if let tok = bearerOverride {
+            req.setValue("Bearer \(tok)", forHTTPHeaderField: "authorization")
+        } else if auth {
             guard let s = session else { throw AccountError.loginRequired }
             req.setValue("Bearer \(s)", forHTTPHeaderField: "authorization")
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        // Refuse 3xx redirects on account API calls so bearer tokens can never leak to third-party hosts.
+        let (data, resp) = try await SafeHTTP.data(for: req, maxBytes: 2 * 1024 * 1024, allowHTTPSRedirects: false)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 && auth { throw AccountError.loginRequired }
         if code >= 400 && code != 410 && code != 404 {
@@ -165,7 +179,7 @@ enum AccountAPI {
 
     static func decode<T: Decodable>(_ t: T.Type, _ data: Data) throws -> T { try JSONDecoder().decode(t, from: data) }
 
-    static var isGitHubOnly: Bool { base.contains("api.github.com/") }
+    static var isGitHubOnly: Bool { ReleaseSource.isGitHubHost }
 
     static func products() async throws -> [Product] {
         if isGitHubOnly { return [.meowtok] }
@@ -175,12 +189,14 @@ enum AccountAPI {
 
     static func reviews(_ product: String) async throws -> ReviewsPage {
         if isGitHubOnly { return ReviewsPage(summary: .empty, items: []) }
+        guard isSafeID(product) else { throw AccountError.server("product") }
         let (d, _) = try await call("GET", "/reviews/\(product).json")
         return try decode(ReviewsPage.self, d)
     }
 
     static func user(_ uid: String) async throws -> PublicUser? {
         if isGitHubOnly { return nil }
+        guard isSafeID(uid) else { return nil }
         let (d, code) = try await call("GET", "/u/\(uid).json")
         return code == 200 ? try decode(PublicUser.self, d) : nil
     }
@@ -199,12 +215,19 @@ enum Keychain {
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
         return out as? Data
     }
-    static func write(_ service: String, _ account: String, _ data: Data) {
-        SecItemDelete(query(service, account) as CFDictionary)
-        var add = query(service, account)
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+    @discardableResult
+    static func write(_ service: String, _ account: String, _ data: Data) -> OSStatus {
+        let q = query(service, account)
+        let attrs: [String: Any] = [kSecValueData as String: data,
+                                    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let s = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+        if s == errSecItemNotFound {
+            var add = q
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            return SecItemAdd(add as CFDictionary, nil)
+        }
+        return s
     }
     static func delete(_ service: String, _ account: String) { SecItemDelete(query(service, account) as CFDictionary) }
 }
@@ -261,6 +284,7 @@ final class AccountStore: ObservableObject {
     }
 
     func sendReview(_ product: String, stars: Int, text: String) async -> Bool {
+        guard AccountAPI.isSafeID(product) else { return false }
         do {
             try await AccountAPI.call("POST", "/reviews/\(product)", body: ["stars": stars, "text": text], auth: true)
             Haptics.success()
@@ -270,6 +294,8 @@ final class AccountStore: ObservableObject {
     }
 
     func deleteReview(_ product: String, uid: String? = nil) async {
+        guard AccountAPI.isSafeID(product) else { return }
+        if let uid, !AccountAPI.isSafeID(uid) { return }
         let q = uid.map { "?uid=\($0)" } ?? ""
         do {
             try await AccountAPI.call("DELETE", "/reviews/\(product)\(q)", auth: true)
@@ -294,7 +320,12 @@ final class AccountStore: ObservableObject {
         do {
             let (d, _) = try await AccountAPI.call("POST", "/account/login/start", body: ["h": h])
             guard let code = (try JSONSerialization.jsonObject(with: d) as? [String: Any])?["code"] as? String,
-                  let url = URL(string: "meowtok://patcher-login?code=\(code)") else { throw AccountError.server("code") }
+                  AccountAPI.isSafeID(code) else { throw AccountError.server("code") }
+            var comps = URLComponents()
+            comps.scheme = "meowtok"
+            comps.host = "patcher-login"
+            comps.queryItems = [URLQueryItem(name: "code", value: code)]
+            guard let url = comps.url else { throw AccountError.server("code") }
             pending = (code, secret)
             let opened = await UIApplication.shared.open(url)
             if !opened { pending = nil; throw AccountError.noMeowTok }
@@ -402,11 +433,15 @@ final class AccountStore: ObservableObject {
     }
 
     func logout() {
+        let oldSession = AccountAPI.session
+        // Clear local Keychain session synchronously so offline/force-quit logout never leaves live credentials behind.
+        AccountAPI.clearSession()
         withAnimation(.spring()) { store(nil, owner: false) }
         setVerified(false)
         Task {
-            try? await AccountAPI.call("POST", "/account/logout", auth: true)
-            AccountAPI.clearSession()
+            if let oldSession {
+                try? await AccountAPI.call("POST", "/account/logout", auth: false, bearerOverride: oldSession)
+            }
             await onAccountChange?()
         }
     }

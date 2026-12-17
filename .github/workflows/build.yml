@@ -23,14 +23,27 @@ jobs:
   build-all-ipas:
     runs-on: ubuntu-22.04
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      mod_ver: ${{ steps.meta.outputs.mod_ver }}
+      patcher_ver: ${{ steps.meta.outputs.patcher_ver }}
     steps:
       - name: Checkout MeowTok
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Setup Theos, iOS Toolchain, SDKs & ldid
+      - name: Setup Theos, iOS Toolchain, SDKs & ldid (SHA-pinned)
         run: |
           set -euo pipefail
+          verify_sha256() {
+            local file="$1" expected="$2" actual
+            actual="$(sha256sum "$file" | awk '{print $1}')"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::SHA-256 mismatch for $file (expected $expected, got $actual)"
+              rm -f "$file"
+              exit 1
+            fi
+          }
+
           sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
             build-essential git curl wget zip unzip xz-utils file binutils perl fakeroot rsync \
@@ -42,15 +55,32 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          # Pin theos/theos to verified commit SHA
+          THEOS_COMMIT="bdd2cd1d2fb7b749d43e4bd97df2e36fa2343bdd"
+          git init "$THEOS"
+          git -C "$THEOS" remote add origin https://github.com/theos/theos.git
+          git -C "$THEOS" fetch --depth 1 origin "$THEOS_COMMIT"
+          git -C "$THEOS" checkout --detach FETCH_HEAD
+          git -C "$THEOS" submodule update --init --recursive --depth 1
 
+          # Pin L1ghtmann/llvm-project iOSToolchain to verified release tag + SHA-256
           mkdir -p "$THEOS/toolchain"
-          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
-            | tar -xJ -C "$THEOS/toolchain"
+          TOOLCHAIN_ARCHIVE="$RUNNER_TEMP/iOSToolchain.tar.xz"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+            -o "$TOOLCHAIN_ARCHIVE" \
+            https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz
+          verify_sha256 "$TOOLCHAIN_ARCHIVE" "a72a7a577e2fbe2838b6b5e9c72034fa7d114af96f0e1d4b016f18730ce4056e"
+          tar -xJf "$TOOLCHAIN_ARCHIVE" -C "$THEOS/toolchain"
+          rm -f "$TOOLCHAIN_ARCHIVE"
 
+          # Pin theos/sdks to verified commit SHA
+          SDKS_COMMIT="0222fd5413cf4b9af096f37b4621afa2688572f7"
           mkdir -p "$THEOS/sdks"
-          curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz \
-            | tar -xz --strip-components=1 -C "$THEOS/sdks"
+          git init "$THEOS/sdks"
+          git -C "$THEOS/sdks" remote add origin https://github.com/theos/sdks.git
+          git -C "$THEOS/sdks" fetch --depth 1 origin "$SDKS_COMMIT"
+          git -C "$THEOS/sdks" checkout --detach FETCH_HEAD
+          rm -rf "$THEOS/sdks/.git"
           if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
             LATEST_SDK=$(ls -1d "$THEOS/sdks"/iPhoneOS*.sdk | sort -V | tail -1)
             ln -s "$LATEST_SDK" "$THEOS/sdks/iPhoneOS16.5.sdk"
@@ -60,10 +90,14 @@ jobs:
           fi
           ls -la "$THEOS/sdks"
 
-          curl -fsSL -o "$HOME/.local/bin/ldid" \
-            https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64
-          chmod +x "$HOME/.local/bin/ldid"
-          cp "$HOME/.local/bin/ldid" "$THEOS/bin/ldid" || true
+          # Pin ProcursusTeam/ldid to verified release tag + SHA-256
+          LDID_BIN="$HOME/.local/bin/ldid"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+            -o "$LDID_BIN" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64
+          verify_sha256 "$LDID_BIN" "d7d8c8b06ec913b2778e3e2e0306b5383e83fafe994a3f8acf25f4a525e2a9e9"
+          chmod +x "$LDID_BIN"
+          cp "$LDID_BIN" "$THEOS/bin/ldid" || true
 
       - name: Compile MeowTok.dylib
         run: |
@@ -91,6 +125,16 @@ jobs:
       - name: Package meowtok-mod zip (with ElleKit/CydiaSubstrate for MeowPatcher.ipa)
         run: |
           set -euo pipefail
+          verify_sha256() {
+            local file="$1" expected="$2" actual
+            actual="$(sha256sum "$file" | awk '{print $1}')"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::SHA-256 mismatch for $file (expected $expected, got $actual)"
+              rm -f "$file"
+              exit 1
+            fi
+          }
+
           VER=$(grep -i '^Version:' src/control | awk '{print $2}')
           echo "MOD_VER=$VER" >> "$GITHUB_ENV"
 
@@ -115,12 +159,15 @@ jobs:
             ldid -S dist/mod-stage/MeowTok.dylib
           fi
 
-          # Fetch ElleKit (CydiaSubstrate.framework) directly from pyzule-rw archive
+          # Fetch ElleKit (CydiaSubstrate.framework) from SHA-pinned pyzule-rw commit + verified SHA-256
+          PYZ_COMMIT="740d3716dcd98c20c000f12cdb88f1f0b2a533a4"
           PYZ_ZIP="$RUNNER_TEMP/pyzule.zip"
           PYZ_DIR="$RUNNER_TEMP/pyzule"
-          curl -fsSL --proto '=https' --proto-redir '=https' -o "$PYZ_ZIP" https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
-          unzip -q -o "$PYZ_ZIP" 'pyzule-rw-main/cyan/extras/CydiaSubstrate.framework/*' -d "$PYZ_DIR"
-          SUBSTRATE_DIR="$PYZ_DIR/pyzule-rw-main/cyan/extras/CydiaSubstrate.framework"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$PYZ_ZIP" \
+            "https://github.com/asdfzxcvbn/pyzule-rw/archive/${PYZ_COMMIT}.zip"
+          verify_sha256 "$PYZ_ZIP" "ac2c49312b27c5717f2c5294eb875ba9f280875dd2fabb1c855ce7ba192b3ad2"
+          unzip -q -o "$PYZ_ZIP" "pyzule-rw-${PYZ_COMMIT}/cyan/extras/CydiaSubstrate.framework/*" -d "$PYZ_DIR"
+          SUBSTRATE_DIR="$PYZ_DIR/pyzule-rw-${PYZ_COMMIT}/cyan/extras/CydiaSubstrate.framework"
           if [ ! -d "$SUBSTRATE_DIR" ]; then
             echo "ERROR: CydiaSubstrate.framework (ElleKit) not found"
             exit 1
@@ -128,7 +175,7 @@ jobs:
           cp -R "$SUBSTRATE_DIR" dist/mod-stage/Frameworks/CydiaSubstrate.framework
           echo "Bundled ElleKit from: $SUBSTRATE_DIR"
 
-          # Copy Info-additions.plist, app icon, cld_logo.png, Nunito font (SIL OFL 1.1), and alternate icons
+          # Copy Info-additions.plist, app icon, cld_logo.png, SHA-pinned Nunito font (SIL OFL 1.1), and alternate icons
           cp build/info-additions.plist dist/mod-stage/Info-additions.plist
           if [ -f build/appicon.png ]; then
             cp build/appicon.png dist/mod-stage/icon.png
@@ -138,8 +185,10 @@ jobs:
           src.resize((180, 180), Image.LANCZOS).save('dist/mod-stage/Bundle/cld_logo.png')
           PY
           fi
-          curl -fsSL -o dist/mod-stage/Bundle/cld_nunito.ttf \
-            "https://github.com/google/fonts/raw/main/ofl/nunito/Nunito%5Bwght%5D.ttf" || true
+          NUNITO_FILE="dist/mod-stage/Bundle/cld_nunito.ttf"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$NUNITO_FILE" \
+            "https://raw.githubusercontent.com/google/fonts/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/nunito/Nunito%5Bwght%5D.ttf"
+          verify_sha256 "$NUNITO_FILE" "bb55a5ca5c2042335b3991af27c4d0705d0ef41cac6164ac737fd8f2a1e85207"
           if [ -d build/icons ]; then
             cp build/icons/*.png dist/mod-stage/Bundle/
             python3 - dist/mod-stage/Info-merge.plist build/icons dist/mod-stage/Bundle <<'PY'
@@ -175,12 +224,14 @@ jobs:
         env:
           IPA_URL: ${{ inputs.tiktok_ipa_url || secrets.TIKTOK_IPA_URL }}
         run: |
+          set -euo pipefail
           if [ -n "$IPA_URL" ]; then
             if [[ ! "$IPA_URL" =~ ^https:// ]]; then
               echo "::error::tiktok_ipa_url must use https://"
               exit 1
             fi
-            pip3 install -q https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+            # Reuse the SHA-256 verified pyzule-rw archive downloaded in the previous step
+            pip3 install -q "$RUNNER_TEMP/pyzule.zip"
             TIKTOK_IPA="$RUNNER_TEMP/TikTok.ipa"
             curl -fL --proto '=https' --proto-redir '=https' --retry 3 -o "$TIKTOK_IPA" "$IPA_URL"
             bash build/repack.sh "$TIKTOK_IPA"
@@ -191,44 +242,79 @@ jobs:
             echo "No tiktok_ipa_url / TIKTOK_IPA_URL secret provided — skipping ready MeowTok.ipa repack (MeowPatcher.ipa and meowtok-mod.zip are ready)."
           fi
 
-      - name: List built IPA artifacts
-        run: ls -lh dist/
+      - name: List built IPA artifacts & prepare release notes
+        id: meta
+        run: |
+          set -euo pipefail
+          ls -lh dist/
+          echo "mod_ver=${MOD_VER}" >> "$GITHUB_OUTPUT"
+          echo "patcher_ver=${PATCHER_VER}" >> "$GITHUB_OUTPUT"
+          MOD_ZIP="meowtok-mod-${MOD_VER}.zip"
+          MOD_SHA=$(sha256sum "dist/${MOD_ZIP}" | awk '{print $1}')
+          cat > dist/release_notes.txt <<NOTES
+          MeowTok ${MOD_VER} & MeowPatcher ${PATCHER_VER} (by @m3owmeres)
+
+          tiktok: 48.1.0
+          sha256 ${MOD_ZIP}: ${MOD_SHA}
+
+          Что нового:
+          • **Оригинальный «MeowTok Signature UI»** — единый верхний Brand Hub, быстрый доступ 1+3 (Автоогонёк + Призрак / Удалённые / SponsorBlock), студия тем с 4 визуальными карточками (Material, Glass, Nothing, New Year) и сквиркл-акцентами, Hero-карточка «Лента и видео» с живыми статусами и 3-сегментный док «Система»
+          • **Security Hardening Phase 2 & 3** — усилена безопасность памяти (`CLDSafeKV`, `CLDRebind`, `CLDTikTokGlass`, `CLDCBDT`, `ZSignBridge`, `macho.cpp`, `archo.cpp`), устранены Zip Slip / Zip Bomb / CRC-32 / OpenSSL утечки и ASN.1 type confusion, усилена защита Keychain, сети, `LocalServer`, `web_patcher`, SHA-pinning CI/CD и добавлен C++ ASan/UBSan/LSan fuzz-тест ZSign
+          NOTES
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MeowTok-IPAs-${{ env.MOD_VER }}
           path: dist/*
 
-      - name: Prepare clean release notes
-        run: |
-          cat > release_notes.txt <<'NOTES'
-          MeowTok ${{ env.MOD_VER }} & MeowPatcher ${{ env.PATCHER_VER }} (by @m3owmeres)
-
-          tiktok: 48.1.0
-
-          Что нового:
-          • **Полная переработка UI/UX настроек MeowTok** — обновлённый главный экран со статусной строкой и разделом «О приложении», унифицированные компоненты (`CLDSealToggle`, `CLDBentoMasterToggleCard`, `CLDSheetActionButton`, `CLDSegments`) во всех 4 стилях (Material 3, Liquid Glass, Nothing UI, New Year), плавный слайдер с табличными цифрами, улучшенный поиск с пустым состоянием и счётчиком, сохранение позиции скролла, Dynamic Type, VoiceOver и Reduce Motion
-          • **Комплексное усиление безопасности** — перенос всех токенов, cookies и секретов в iOS Keychain (`ThisDeviceOnly`), PBKDF2-HMAC-SHA256 (200 000 итераций) + защита от перебора и App Switcher для пароля и скрытых чатов, блокировка утечки токенов на сторонние хосты и через редиректы, валидация импорта JSON, защита загрузок (`CLDDownloader`, `CLDStickerSaver`) с лимитами, проверкой места и magic-bytes, восстановление SQLite (`CLDSponsorDB`), исправление ошибок памяти в CBDT/аудио/Mach-O, а также защита Meow Patcher и CLI/Web-патчера от SSRF, CSRF, DOM XSS, Zip-Slip и Path Traversal
-          NOTES
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.MOD_VER) }}
-          name: "MeowTok ${{ env.MOD_VER }} & MeowPatcher ${{ env.PATCHER_VER }}"
-          body_path: release_notes.txt
-          files: dist/*
-
   verify-l10n-and-patcher:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - name: Verify iOS Patcher l10n & Desktop Patcher tests
+      - name: Verify iOS Patcher l10n, Desktop Patcher & Security Fuzz Tests
         run: |
           python3 patcher/scripts/check-l10n.py
           python3 meowtok-patcher/test_patcher.py
+          python3 meowtok-patcher/test_security.py
+
+  zsign-asan-ubsan:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Clang, OpenSSL & zlib headers
+        run: |
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq clang libssl-dev zlib1g-dev
+      - name: Run C++ ZSign ASan / UBSan / LeakSanitizer & Fuzz Suite
+        run: bash patcher/tests/run_asan_ubsan.sh
+
+  publish-release:
+    needs: [build-all-ipas, verify-l10n-and-patcher, zsign-asan-ubsan]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: MeowTok-IPAs-${{ needs.build-all-ipas.outputs.mod_ver }}
+          path: dist
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', needs.build-all-ipas.outputs.mod_ver) }}
+          name: "MeowTok ${{ needs.build-all-ipas.outputs.mod_ver }} & MeowPatcher ${{ needs.build-all-ipas.outputs.patcher_ver }}"
+          body_path: dist/release_notes.txt
+          files: |
+            dist/*.ipa
+            dist/*.zip

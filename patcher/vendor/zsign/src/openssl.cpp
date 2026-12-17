@@ -369,156 +369,181 @@ bool ZSignAsset::GenerateCMS(void* pscert, void* pspkey, const string& strCDHash
 	EVP_PKEY* spkey = (EVP_PKEY*)pspkey;
 
 	STACK_OF(X509)* otherCerts = sk_X509_new_null();
+	BIO* in = NULL;
+	BIO* out = NULL;
+	CMS_ContentInfo* cms = NULL;
+	ASN1_OBJECT* obj = NULL;
+	ASN1_OBJECT* obj2 = NULL;
+	X509_ATTRIBUTE* attr = NULL;
+	ASN1_TYPE* type_256 = NULL;
+	bool bOk = false;
+
 	if (!otherCerts) {
-		return CMSError();
+		CMSError();
+		goto cleanup;
 	}
 
-	// Prefer the CA chain shipped inside the input p12, but only when it actually
-	// contains the leaf's issuer; a p12 can carry an incomplete or unrelated chain
-	// (e.g. a root-only export), which must not shadow the embedded intermediates.
-	STACK_OF(X509)* caCerts = (STACK_OF(X509)*)m_caCerts;
-	if (NULL != caCerts && StackContainsIssuerOf(caCerts, scert)) {
-		for (int i = 0; i < sk_X509_num(caCerts); i++) {
-			X509* cert = sk_X509_value(caCerts, i);
-			if (!X509_up_ref(cert)) {
-				return CMSError();
-			}
-			if (!sk_X509_push(otherCerts, cert)) {
-				X509_free(cert);
-				return CMSError();
-			}
-		}
-	} else {
-		// Fall back to the embedded WWDR intermediate matching the leaf's issuer.
-		unsigned long issuerHash = X509_issuer_name_hash(scert);
-		const char* szIssuerCert = WWDRIntermediatePEM(issuerHash);
-		if (NULL == szIssuerCert) {
-			ZLog::ErrorV(">>> Unknown issuer hash 0x%08lx! No embedded WWDR intermediate matches and the p12 carries no usable CA chain.\n", issuerHash);
-			return false;
-		}
-		if (!AppendPEMCert(otherCerts, szIssuerCert)) {
-			return CMSError();
-		}
-	}
-
-	// Terminate the chain with the Apple root that actually issued one of its
-	// members (WWDR G2/G6 chain to Apple Root CA - G3, the others to Apple Root
-	// CA), skipping roots already present, to match Apple codesign output.
-	static const char* arrRootPEMs[] = { s_szAppleRootCACert, s_szAppleRootCACertG3 };
-	for (size_t r = 0; r < sizeof(arrRootPEMs) / sizeof(arrRootPEMs[0]); r++) {
-		BIO* bio = BIO_new_mem_buf(arrRootPEMs[r], (int)strlen(arrRootPEMs[r]));
-		X509* root = (NULL != bio) ? PEM_read_bio_X509(bio, NULL, 0, NULL) : NULL;
-		BIO_free(bio);
-		if (!root) {
-			return CMSError();
-		}
-
-		bool bIssuedChain = false;
-		bool bPresent = false;
-		for (int i = 0; i < sk_X509_num(otherCerts); i++) {
-			X509* cert = sk_X509_value(otherCerts, i);
-			if (0 == X509_cmp(root, cert)) {
-				bPresent = true;
-			} else if (X509_V_OK == X509_check_issued(root, cert)) {
-				bIssuedChain = true;
-			}
-		}
-		if (bIssuedChain && !bPresent) {
-			if (!sk_X509_push(otherCerts, root)) {
-				X509_free(root);
-				return CMSError();
+	{
+		STACK_OF(X509)* caCerts = (STACK_OF(X509)*)m_caCerts;
+		if (NULL != caCerts && StackContainsIssuerOf(caCerts, scert)) {
+			for (int i = 0; i < sk_X509_num(caCerts); i++) {
+				X509* cert = sk_X509_value(caCerts, i);
+				if (!X509_up_ref(cert)) {
+					CMSError();
+					goto cleanup;
+				}
+				if (!sk_X509_push(otherCerts, cert)) {
+					X509_free(cert);
+					CMSError();
+					goto cleanup;
+				}
 			}
 		} else {
-			X509_free(root);
+			unsigned long issuerHash = X509_issuer_name_hash(scert);
+			const char* szIssuerCert = WWDRIntermediatePEM(issuerHash);
+			if (NULL == szIssuerCert) {
+				ZLog::ErrorV(">>> Unknown issuer hash 0x%08lx! No embedded WWDR intermediate matches and the p12 carries no usable CA chain.\n", issuerHash);
+				goto cleanup;
+			}
+			if (!AppendPEMCert(otherCerts, szIssuerCert)) {
+				CMSError();
+				goto cleanup;
+			}
 		}
+
+		static const char* arrRootPEMs[] = { s_szAppleRootCACert, s_szAppleRootCACertG3 };
+		for (size_t r = 0; r < sizeof(arrRootPEMs) / sizeof(arrRootPEMs[0]); r++) {
+			BIO* bio = BIO_new_mem_buf(arrRootPEMs[r], (int)strlen(arrRootPEMs[r]));
+			X509* root = (NULL != bio) ? PEM_read_bio_X509(bio, NULL, 0, NULL) : NULL;
+			BIO_free(bio);
+			if (!root) {
+				CMSError();
+				goto cleanup;
+			}
+
+			bool bIssuedChain = false;
+			bool bPresent = false;
+			for (int i = 0; i < sk_X509_num(otherCerts); i++) {
+				X509* cert = sk_X509_value(otherCerts, i);
+				if (0 == X509_cmp(root, cert)) {
+					bPresent = true;
+				} else if (X509_V_OK == X509_check_issued(root, cert)) {
+					bIssuedChain = true;
+				}
+			}
+			if (bIssuedChain && !bPresent) {
+				if (!sk_X509_push(otherCerts, root)) {
+					X509_free(root);
+					CMSError();
+					goto cleanup;
+				}
+			} else {
+				X509_free(root);
+			}
+		}
+
+		in = BIO_new_mem_buf(strCDHashData.c_str(), (int)strCDHashData.size());
+		if (!in) {
+			CMSError();
+			goto cleanup;
+		}
+
+		int nFlags = CMS_PARTIAL | CMS_DETACHED | CMS_NOSMIMECAP | CMS_BINARY;
+		cms = CMS_sign(NULL, NULL, otherCerts, NULL, nFlags);
+		if (!cms) {
+			CMSError();
+			goto cleanup;
+		}
+
+		CMS_SignerInfo* si = CMS_add1_signer(cms, scert, spkey, EVP_sha256(), nFlags);
+		if (!si) {
+			CMSError();
+			goto cleanup;
+		}
+
+		obj = OBJ_txt2obj("1.2.840.113635.100.9.1", 1);
+		if (!obj) {
+			CMSError();
+			goto cleanup;
+		}
+
+		if (!CMS_signed_add1_attr_by_OBJ(si, obj, 0x4, strCDHashesPlist.c_str(), (int)strCDHashesPlist.size())) {
+			CMSError();
+			goto cleanup;
+		}
+
+		static const char hex_upper[] = "0123456789ABCDEF";
+		string sha256;
+		sha256.reserve(strAltnateCodeDirectorySlot256.size() * 2);
+		for (size_t i = 0; i < strAltnateCodeDirectorySlot256.size(); i++) {
+			uint8_t c = (uint8_t)strAltnateCodeDirectorySlot256[i];
+			sha256 += hex_upper[c >> 4];
+			sha256 += hex_upper[c & 0x0F];
+		}
+
+		obj2 = OBJ_txt2obj("1.2.840.113635.100.9.2", 1);
+		if (!obj2) {
+			CMSError();
+			goto cleanup;
+		}
+
+		attr = X509_ATTRIBUTE_new();
+		if (!attr) {
+			CMSError();
+			goto cleanup;
+		}
+		X509_ATTRIBUTE_set1_object(attr, obj2);
+
+		type_256 = (ASN1_TYPE*)GenerateASN1Type(sha256);
+		if (!type_256) {
+			CMSError();
+			goto cleanup;
+		}
+		X509_ATTRIBUTE_set1_data(attr, V_ASN1_SEQUENCE,
+			ASN1_STRING_get0_data(type_256->value.asn1_string), ASN1_STRING_length(type_256->value.asn1_string));
+		if (!CMS_signed_add1_attr(si, attr)) {
+			CMSError();
+			goto cleanup;
+		}
+
+		if (!CMS_final(cms, in, NULL, nFlags)) {
+			CMSError();
+			goto cleanup;
+		}
+
+		out = BIO_new(BIO_s_mem());
+		if (!out) {
+			CMSError();
+			goto cleanup;
+		}
+
+		if (!i2d_CMS_bio(out, cms)) {
+			CMSError();
+			goto cleanup;
+		}
+
+		BUF_MEM* bptr = NULL;
+		BIO_get_mem_ptr(out, &bptr);
+		if (!bptr) {
+			CMSError();
+			goto cleanup;
+		}
+
+		strCMSOutput.clear();
+		strCMSOutput.append(bptr->data, bptr->length);
+		bOk = !strCMSOutput.empty();
 	}
 
-	BIO* in = BIO_new_mem_buf(strCDHashData.c_str(), (int)strCDHashData.size());
-	if (!in) {
-		return CMSError();
-	}
-
-	int nFlags = CMS_PARTIAL | CMS_DETACHED | CMS_NOSMIMECAP | CMS_BINARY;
-	CMS_ContentInfo* cms = CMS_sign(NULL, NULL, otherCerts, NULL, nFlags);
-	if (!cms) {
-		return CMSError();
-	}
-
-	CMS_SignerInfo* si = CMS_add1_signer(cms, scert, spkey, EVP_sha256(), nFlags);
-	//    CMS_add1_signer(cms, NULL, NULL, EVP_sha1(), nFlags);
-	if (!si) {
-		return CMSError();
-	}
-
-	// add plist
-	ASN1_OBJECT* obj = OBJ_txt2obj("1.2.840.113635.100.9.1", 1);
-	if (!obj) {
-		return CMSError();
-	}
-
-	int addHashPlist = CMS_signed_add1_attr_by_OBJ(si, obj, 0x4, strCDHashesPlist.c_str(), (int)strCDHashesPlist.size());
-
-	if (!addHashPlist) {
-		return CMSError();
-	}
-
-	// add CDHashes
-	static const char hex_upper[] = "0123456789ABCDEF";
-	string sha256;
-	sha256.reserve(strAltnateCodeDirectorySlot256.size() * 2);
-	for (size_t i = 0; i < strAltnateCodeDirectorySlot256.size(); i++) {
-		uint8_t c = (uint8_t)strAltnateCodeDirectorySlot256[i];
-		sha256 += hex_upper[c >> 4];
-		sha256 += hex_upper[c & 0x0F];
-	}
-
-	ASN1_OBJECT* obj2 = OBJ_txt2obj("1.2.840.113635.100.9.2", 1);
-	if (!obj2) {
-		return CMSError();
-	}
-
-	X509_ATTRIBUTE* attr = X509_ATTRIBUTE_new();
-	if (!attr) {
-		return CMSError();
-	}
-	X509_ATTRIBUTE_set1_object(attr, obj2);
-
-	ASN1_TYPE* type_256 = (ASN1_TYPE*)GenerateASN1Type(sha256);
-	if (!type_256) {
-		return CMSError();
-	}
-	X509_ATTRIBUTE_set1_data(attr, V_ASN1_SEQUENCE,
-		ASN1_STRING_get0_data(type_256->value.asn1_string), ASN1_STRING_length(type_256->value.asn1_string));
-	int addHashSHA = CMS_signed_add1_attr(si, attr);
-	if (!addHashSHA) {
-		return CMSError();
-	}
-
-	if (!CMS_final(cms, in, NULL, nFlags)) {
-		return CMSError();
-	}
-
-	BIO* out = BIO_new(BIO_s_mem());
-	if (!out) {
-		return CMSError();
-	}
-
-	//PEM_write_bio_CMS(out, cms);
-	if (!i2d_CMS_bio(out, cms)) {
-		return CMSError();
-	}
-
-	BUF_MEM* bptr = NULL;
-	BIO_get_mem_ptr(out, &bptr);
-	if (!bptr) {
-		return CMSError();
-	}
-
-	strCMSOutput.clear();
-	strCMSOutput.append(bptr->data, bptr->length);
-	ASN1_TYPE_free(type_256);
-	sk_X509_pop_free(otherCerts, X509_free); // CMS_sign holds its own references
-	return (!strCMSOutput.empty());
+cleanup:
+	if (out) BIO_free(out);
+	if (type_256) ASN1_TYPE_free(type_256);
+	if (attr) X509_ATTRIBUTE_free(attr);
+	if (obj2) ASN1_OBJECT_free(obj2);
+	if (obj) ASN1_OBJECT_free(obj);
+	if (cms) CMS_ContentInfo_free(cms); // releases signer refcount on EVP_PKEY* spkey
+	if (in) BIO_free(in);
+	if (otherCerts) sk_X509_pop_free(otherCerts, X509_free);
+	return bOk;
 }
 
 bool ZSignAsset::GetCMSContent(const string& strCMSDataInput, string& strContentOutput)
@@ -527,24 +552,25 @@ bool ZSignAsset::GetCMSContent(const string& strCMSDataInput, string& strContent
 		return false;
 	}
 
-	BIO* in = BIO_new(BIO_s_mem());
-	OPENSSL_assert((size_t)BIO_write(in, strCMSDataInput.data(), (int)strCMSDataInput.size()) == strCMSDataInput.size());
+	BIO* in = BIO_new_mem_buf(strCMSDataInput.data(), (int)strCMSDataInput.size());
+	if (!in) {
+		return CMSError();
+	}
 	CMS_ContentInfo* cms = d2i_CMS_bio(in, NULL);
+	BIO_free(in);
 	if (!cms) {
 		return CMSError();
 	}
 
 	ASN1_OCTET_STRING** pos = CMS_get0_content(cms);
-	if (!pos) {
-		return CMSError();
-	}
-
-	if (!(*pos)) {
+	if (!pos || !(*pos)) {
+		CMS_ContentInfo_free(cms);
 		return CMSError();
 	}
 
 	strContentOutput.clear();
 	strContentOutput.append((const char*)ASN1_STRING_get0_data(*pos), ASN1_STRING_length(*pos));
+	CMS_ContentInfo_free(cms);
 	return (!strContentOutput.empty());
 }
 
@@ -590,11 +616,14 @@ bool ZSignAsset::GetCertSubjectCN(const string& strCertData, string& strSubjectC
 	}
 
 	X509* cert = PEM_read_bio_X509(bcert, NULL, 0, NULL);
+	BIO_free(bcert);
 	if (!cert) {
 		return CMSError();
 	}
 
-	return GetCertSubjectCN(cert, strSubjectCN);
+	bool ok = GetCertSubjectCN(cert, strSubjectCN);
+	X509_free(cert);
+	return ok;
 }
 
 void ZSignAsset::ParseCertSubject(const string& strSubject, jvalue& jvSubject)
@@ -621,12 +650,11 @@ string ZSignAsset::ASN1_TIMEtoString(const void* time)
 	ASN1_TIME_print(out, (const ASN1_TIME*)time);
 	BUF_MEM* bptr = NULL;
 	BIO_get_mem_ptr(out, &bptr);
-	if (!bptr) {
-		CMSError();
-		return "";
-	}
 	string strTime;
-	strTime.append(bptr->data, bptr->length);
+	if (bptr && bptr->data && bptr->length > 0) {
+		strTime.append(bptr->data, bptr->length);
+	}
+	BIO_free(out);
 	return strTime;
 }
 
@@ -644,15 +672,25 @@ bool ZSignAsset::GetCertInfo(void* pcert, jvalue & jvCertInfo)
 	if (asn1_i) {
 		BIGNUM* bignum = ASN1_INTEGER_to_BN(asn1_i, NULL);
 		if (bignum) {
-			jvCertInfo["SerialNumber"] = BN_bn2hex(bignum);
+			char* hex = BN_bn2hex(bignum);
+			if (hex) {
+				jvCertInfo["SerialNumber"] = hex;
+				OPENSSL_free(hex);
+			}
+			BN_free(bignum);
 		}
 	}
 
-	jvCertInfo["SignatureAlgorithm"] = OBJ_nid2ln(X509_get_signature_nid(cert));
+	const char* sigAlg = OBJ_nid2ln(X509_get_signature_nid(cert));
+	jvCertInfo["SignatureAlgorithm"] = sigAlg ? sigAlg : "";
 
 	EVP_PKEY* pubkey = X509_get_pubkey(cert);
-	int type = EVP_PKEY_id(pubkey);
-	jvCertInfo["PublicKey"]["Algorithm"] = OBJ_nid2ln(type);
+	if (pubkey) {
+		int type = EVP_PKEY_id(pubkey);
+		const char* pkAlg = OBJ_nid2ln(type);
+		jvCertInfo["PublicKey"]["Algorithm"] = pkAlg ? pkAlg : "";
+		EVP_PKEY_free(pubkey);
+	}
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
 	jvCertInfo["Validity"]["NotBefore"] = ASN1_TIMEtoString(X509_get_notBefore(cert));
@@ -662,8 +700,12 @@ bool ZSignAsset::GetCertInfo(void* pcert, jvalue & jvCertInfo)
 	jvCertInfo["Validity"]["NotAfter"] = ASN1_TIMEtoString(X509_get0_notAfter(cert));
 #endif
 
-	string strIssuer = X509_NAME_oneline(X509_get_issuer_name(cert), NULL, 0);
-	string strSubject = X509_NAME_oneline(X509_get_subject_name(cert), NULL, 0);
+	char* pIssuer = X509_NAME_oneline(X509_get_issuer_name(cert), NULL, 0);
+	char* pSubject = X509_NAME_oneline(X509_get_subject_name(cert), NULL, 0);
+	string strIssuer = pIssuer ? pIssuer : "";
+	string strSubject = pSubject ? pSubject : "";
+	if (pIssuer) OPENSSL_free(pIssuer);
+	if (pSubject) OPENSSL_free(pSubject);
 
 	ParseCertSubject(strIssuer, jvCertInfo["Issuer"]);
 	ParseCertSubject(strSubject, jvCertInfo["Subject"]);
@@ -673,9 +715,15 @@ bool ZSignAsset::GetCertInfo(void* pcert, jvalue & jvCertInfo)
 
 bool ZSignAsset::GetCMSInfo(uint8_t * pCMSData, uint32_t uCMSLength, jvalue & jvOutput)
 {
-	BIO* in = BIO_new(BIO_s_mem());
-	OPENSSL_assert((size_t)BIO_write(in, pCMSData, uCMSLength) == uCMSLength);
+	if (!pCMSData || uCMSLength == 0) {
+		return false;
+	}
+	BIO* in = BIO_new_mem_buf(pCMSData, (int)uCMSLength);
+	if (!in) {
+		return CMSError();
+	}
 	CMS_ContentInfo* cms = d2i_CMS_bio(in, NULL);
+	BIO_free(in);
 	if (!cms) {
 		return CMSError();
 	}
@@ -685,29 +733,28 @@ bool ZSignAsset::GetCMSInfo(uint8_t * pCMSData, uint32_t uCMSLength, jvalue & jv
 
 	const ASN1_OBJECT* obj = CMS_get0_type(cms);
 	const char* sn = OBJ_nid2ln(OBJ_obj2nid(obj));
-	jvOutput["contentType"] = sn;
+	jvOutput["contentType"] = sn ? sn : "";
 
 	ASN1_OCTET_STRING** pos = CMS_get0_content(cms);
-	if (pos) {
-		if ((*pos)) {
-			jbase64 b64;
-			jvOutput["content"] = b64.encode((const char*)ASN1_STRING_get0_data(*pos), ASN1_STRING_length(*pos));
-		}
+	if (pos && (*pos)) {
+		jbase64 b64;
+		jvOutput["content"] = b64.encode((const char*)ASN1_STRING_get0_data(*pos), ASN1_STRING_length(*pos));
 	}
 
 	STACK_OF(X509)* certs = CMS_get1_certs(cms);
-	for (int i = 0; i < sk_X509_num(certs); i++) {
-		jvalue jvCertInfo;
-		if (GetCertInfo(sk_X509_value(certs, i), jvCertInfo)) {
-			jvOutput["certs"].push_back(jvCertInfo);
+	if (certs) {
+		for (int i = 0; i < sk_X509_num(certs); i++) {
+			jvalue jvCertInfo;
+			if (GetCertInfo(sk_X509_value(certs, i), jvCertInfo)) {
+				jvOutput["certs"].push_back(jvCertInfo);
+			}
 		}
+		sk_X509_pop_free(certs, X509_free);
 	}
 
 	STACK_OF(CMS_SignerInfo)* sis = CMS_get0_SignerInfos(cms);
-	for (int i = 0; i < sk_CMS_SignerInfo_num(sis); i++) {
+	for (int i = 0; sis && i < sk_CMS_SignerInfo_num(sis); i++) {
 		CMS_SignerInfo* si = sk_CMS_SignerInfo_value(sis, i);
-		//int CMS_SignerInfo_get0_signer_id(CMS_SignerInfo *si, ASN1_OCTET_STRING **keyid, X509_NAME **issuer, ASN1_INTEGER **sno);
-
 		int nSignedAttsCount = CMS_signed_get_attr_count(si);
 		for (int j = 0; j < nSignedAttsCount; j++) {
 			X509_ATTRIBUTE* attr = CMS_signed_get_attr(si, j);
@@ -719,83 +766,93 @@ bool ZSignAsset::GetCMSInfo(uint8_t * pCMSData, uint32_t uCMSLength, jvalue & jv
 				continue;
 			}
 
-			const ASN1_OBJECT* obj = X509_ATTRIBUTE_get0_object(attr);
-			if (!obj) {
+			const ASN1_OBJECT* attrObj = X509_ATTRIBUTE_get0_object(attr);
+			if (!attrObj) {
 				continue;
 			}
 
 			char txtobj[128] = { 0 };
-			OBJ_obj2txt(txtobj, 128, obj, 1);
+			OBJ_obj2txt(txtobj, 128, attrObj, 1);
 
 			if (0 == strcmp("1.2.840.113549.1.9.3", txtobj)) { //V_ASN1_OBJECT
 				const ASN1_TYPE* av = X509_ATTRIBUTE_get0_type(attr, 0);
-				if (NULL != av) {
+				if (NULL != av && av->type == V_ASN1_OBJECT && av->value.object) {
 					jvOutput["attrs"]["ContentType"]["obj"] = txtobj;
-					jvOutput["attrs"]["ContentType"]["data"] = OBJ_nid2ln(OBJ_obj2nid(av->value.object));
+					const char* ln = OBJ_nid2ln(OBJ_obj2nid(av->value.object));
+					jvOutput["attrs"]["ContentType"]["data"] = ln ? ln : "";
 				}
 			} else if (0 == strcmp("1.2.840.113549.1.9.4", txtobj)) { //V_ASN1_OCTET_STRING
 				const ASN1_TYPE* av = X509_ATTRIBUTE_get0_type(attr, 0);
-				if (NULL != av) {
+				if (NULL != av && av->type == V_ASN1_OCTET_STRING && av->value.octet_string) {
 					static const char hex_lower[] = "0123456789abcdef";
 					string strSHASum;
-					strSHASum.reserve(ASN1_STRING_length(av->value.octet_string) * 2);
-					for (int m = 0; m < ASN1_STRING_length(av->value.octet_string); m++) {
-						uint8_t c = (uint8_t)ASN1_STRING_get0_data(av->value.octet_string)[m];
-						strSHASum += hex_lower[c >> 4];
-						strSHASum += hex_lower[c & 0x0F];
+					int slen = ASN1_STRING_length(av->value.octet_string);
+					const unsigned char* sdata = ASN1_STRING_get0_data(av->value.octet_string);
+					if (slen > 0 && sdata) {
+						strSHASum.reserve((size_t)slen * 2);
+						for (int m = 0; m < slen; m++) {
+							uint8_t c = (uint8_t)sdata[m];
+							strSHASum += hex_lower[c >> 4];
+							strSHASum += hex_lower[c & 0x0F];
+						}
 					}
 					jvOutput["attrs"]["MessageDigest"]["obj"] = txtobj;
 					jvOutput["attrs"]["MessageDigest"]["data"] = strSHASum;
 				}
 			} else if (0 == strcmp("1.2.840.113549.1.9.5", txtobj)) { //V_ASN1_UTCTIME
 				const ASN1_TYPE* av = X509_ATTRIBUTE_get0_type(attr, 0);
-				if (NULL != av) {
+				if (NULL != av && av->type == V_ASN1_UTCTIME && av->value.utctime) {
 					BIO* mem = BIO_new(BIO_s_mem());
-					ASN1_UTCTIME_print(mem, av->value.utctime);
-					BUF_MEM* bptr = NULL;
-					BIO_get_mem_ptr(mem, &bptr);
-					BIO_set_close(mem, BIO_NOCLOSE);
-					string strTime;
-					strTime.append(bptr->data, bptr->length);
-					BIO_free_all(mem);
-
-					jvOutput["attrs"]["SigningTime"]["obj"] = txtobj;
-					jvOutput["attrs"]["SigningTime"]["data"] = strTime;
+					if (mem) {
+						ASN1_UTCTIME_print(mem, av->value.utctime);
+						BUF_MEM* bptr = NULL;
+						BIO_get_mem_ptr(mem, &bptr);
+						string strTime;
+						if (bptr && bptr->data && bptr->length > 0) {
+							strTime.append(bptr->data, bptr->length);
+						}
+						BIO_free_all(mem);
+						jvOutput["attrs"]["SigningTime"]["obj"] = txtobj;
+						jvOutput["attrs"]["SigningTime"]["data"] = strTime;
+					}
 				}
 			} else if (0 == strcmp("1.2.840.113635.100.9.2", txtobj)) { //V_ASN1_SEQUENCE
 				jvOutput["attrs"]["CDHashes2"]["obj"] = txtobj;
 				for (int m = 0; m < nCount; m++) {
 					const ASN1_TYPE* av = X509_ATTRIBUTE_get0_type(attr, m);
-					if (NULL != av) {
+					if (NULL != av && av->type == V_ASN1_SEQUENCE && av->value.sequence) {
 						ASN1_STRING* s = av->value.sequence;
-
 						BIO* mem = BIO_new(BIO_s_mem());
-
-						ASN1_parse_dump(mem, ASN1_STRING_get0_data(s), ASN1_STRING_length(s), 2, 0);
-						BUF_MEM* bptr = NULL;
-						BIO_get_mem_ptr(mem, &bptr);
-						BIO_set_close(mem, BIO_NOCLOSE);
-						string strData;
-						strData.append(bptr->data, bptr->length);
-						BIO_free_all(mem);
-
-						string strSHASum;
-						size_t pos1 = strData.find("[HEX DUMP]:");
-						if (string::npos != pos1) {
-							size_t pos2 = strData.find("\n", pos1);
-							if (string::npos != pos2) {
-								strSHASum = strData.substr(pos1 + 11, pos2 - pos1 - 11);
+						if (mem) {
+							ASN1_parse_dump(mem, ASN1_STRING_get0_data(s), ASN1_STRING_length(s), 2, 0);
+							BUF_MEM* bptr = NULL;
+							BIO_get_mem_ptr(mem, &bptr);
+							string strData;
+							if (bptr && bptr->data && bptr->length > 0) {
+								strData.append(bptr->data, bptr->length);
 							}
+							BIO_free_all(mem);
+
+							string strSHASum;
+							size_t pos1 = strData.find("[HEX DUMP]:");
+							if (string::npos != pos1) {
+								size_t pos2 = strData.find("\n", pos1);
+								if (string::npos != pos2) {
+									strSHASum = strData.substr(pos1 + 11, pos2 - pos1 - 11);
+								}
+							}
+							transform(strSHASum.begin(), strSHASum.end(), strSHASum.begin(), ::tolower);
+							jvOutput["attrs"]["CDHashes2"]["data"].push_back(strSHASum);
 						}
-						transform(strSHASum.begin(), strSHASum.end(), strSHASum.begin(), ::tolower);
-						jvOutput["attrs"]["CDHashes2"]["data"].push_back(strSHASum);
 					}
 				}
 			} else if (0 == strcmp("1.2.840.113635.100.9.1", txtobj)) { //V_ASN1_OCTET_STRING
 				const ASN1_TYPE* av = X509_ATTRIBUTE_get0_type(attr, 0);
-				if (NULL != av) {
+				if (NULL != av && av->type == V_ASN1_OCTET_STRING && av->value.octet_string) {
 					string strPList;
-					strPList.append((const char*)ASN1_STRING_get0_data(av->value.octet_string), ASN1_STRING_length(av->value.octet_string));
+					const unsigned char* pdata = ASN1_STRING_get0_data(av->value.octet_string);
+					int plen = ASN1_STRING_length(av->value.octet_string);
+					if (pdata && plen > 0) strPList.append((const char*)pdata, (size_t)plen);
 					jvOutput["attrs"]["CDHashes"]["obj"] = txtobj;
 					jvOutput["attrs"]["CDHashes"]["data"] = strPList;
 				}
@@ -804,7 +861,8 @@ bool ZSignAsset::GetCMSInfo(uint8_t * pCMSData, uint32_t uCMSLength, jvalue & jv
 				if (NULL != av) {
 					jvalue jvAttr;
 					jvAttr["obj"] = txtobj;
-					jvAttr["name"] = OBJ_nid2ln(OBJ_obj2nid(obj));
+					const char* ln = OBJ_nid2ln(OBJ_obj2nid(attrObj));
+					jvAttr["name"] = ln ? ln : "";
 					jvAttr["type"] = av->type;
 					jvAttr["count"] = nCount;
 					jvOutput["attrs"]["unknown"].push_back(jvAttr);
@@ -813,6 +871,7 @@ bool ZSignAsset::GetCMSInfo(uint8_t * pCMSData, uint32_t uCMSLength, jvalue & jv
 		}
 	}
 
+	CMS_ContentInfo_free(cms);
 	return true;
 }
 
@@ -974,11 +1033,14 @@ bool ZSignAsset::Init(
 	}
 
 	if (NULL == x509Cert) {
+		EVP_PKEY_free(evpPKey);
 		ZLog::Error(">>> Can't find paired certificate and private key!\n");
 		return false;
 	}
 
 	if (!GetCertSubjectCN(x509Cert, m_strSubjectCN)) {
+		X509_free(x509Cert);
+		EVP_PKEY_free(evpPKey);
 		ZLog::Error(">>> Can't find paired certificate subject common name!\n");
 		return false;
 	}

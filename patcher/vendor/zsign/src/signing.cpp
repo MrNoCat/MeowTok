@@ -259,22 +259,35 @@ bool ZSign::SlotBuildRequirements(const string& strBundleID, const string& strSu
 	return true;
 }
 
-bool ZSign::ExtractEntitlements(uint8_t* pCSBase, string& strOut)
+bool ZSign::ExtractEntitlements(uint8_t* pCSBase, string& strOut, size_t uMaxLength)
 {
 	strOut.clear();
+	if (NULL == pCSBase || (uMaxLength > 0 && uMaxLength < sizeof(CS_SuperBlob))) {
+		return false;
+	}
 	CS_SuperBlob* psb = (CS_SuperBlob*)pCSBase;
-	if (NULL == psb || CSMAGIC_EMBEDDED_SIGNATURE != LE(psb->magic)) {
+	if (CSMAGIC_EMBEDDED_SIGNATURE != LE(psb->magic)) {
+		return false;
+	}
+	uint32_t uTotalLen = LE(psb->length);
+	uint32_t uCount = LE(psb->count);
+	size_t uBound = uMaxLength > 0 ? std::min<size_t>(uMaxLength, uTotalLen) : (size_t)uTotalLen;
+	if (uBound < sizeof(CS_SuperBlob) || (size_t)uCount > (uBound - sizeof(CS_SuperBlob)) / sizeof(CS_BlobIndex)) {
 		return false;
 	}
 	CS_BlobIndex* pbi = (CS_BlobIndex*)(pCSBase + sizeof(CS_SuperBlob));
-	for (uint32_t i = 0; i < LE(psb->count); i++, pbi++) {
+	for (uint32_t i = 0; i < uCount; i++, pbi++) {
 		if (CSSLOT_ENTITLEMENTS != LE(pbi->type)) {
 			continue;
 		}
-		uint8_t* pSlotBase = pCSBase + LE(pbi->offset);
+		uint32_t uOff = LE(pbi->offset);
+		if ((size_t)uOff > uBound || uBound - (size_t)uOff < 8) {
+			return false;
+		}
+		uint8_t* pSlotBase = pCSBase + uOff;
 		// Slot layout: magic (4) + length (4) + the XML plist. length covers the whole slot.
 		uint32_t uSlotLength = LE(*(((uint32_t*)pSlotBase) + 1));
-		if (uSlotLength < 8) {
+		if (uSlotLength < 8 || (size_t)uSlotLength > uBound - (size_t)uOff) {
 			return false;
 		}
 		strOut.append((const char*)pSlotBase + 8, uSlotLength - 8);
@@ -770,11 +783,18 @@ bool ZSign::SlotBuildCMSSignature(ZSignAsset* pSignAsset,
 	return true;
 }
 
-uint32_t ZSign::GetCodeSignatureLength(uint8_t* pCSBase)
+uint32_t ZSign::GetCodeSignatureLength(uint8_t* pCSBase, size_t uMaxLength)
 {
+	if (NULL == pCSBase || (uMaxLength > 0 && uMaxLength < sizeof(CS_SuperBlob))) {
+		return 0;
+	}
 	CS_SuperBlob* psb = (CS_SuperBlob*)pCSBase;
-	if (NULL != psb && CSMAGIC_EMBEDDED_SIGNATURE == LE(psb->magic)) {
-		return LE(psb->length);
+	if (CSMAGIC_EMBEDDED_SIGNATURE == LE(psb->magic)) {
+		uint32_t uLen = LE(psb->length);
+		if (uMaxLength > 0 && (size_t)uLen > uMaxLength) {
+			return 0;
+		}
+		return uLen;
 	}
 	return 0;
 }

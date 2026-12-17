@@ -58,16 +58,21 @@ static void CLDKCNote(const char *fn, OSStatus first, OSStatus second) {
     CLDLog(@"keychain: %s %d → stripped group → %d", fn, (int)first, (int)second);
 }
 
-// A copy of the query without kSecAttrAccessGroup, or NULL when it had none (nothing to retry).
+// A copy of the query without ByteDance's kSecAttrAccessGroup (MJ797D8U6F.*), or NULL when not applicable.
 static CFDictionaryRef CLDStripGroup(CFDictionaryRef query) {
     if (!query || !CFDictionaryContainsKey(query, kSecAttrAccessGroup)) return NULL;
+    CFTypeRef grp = CFDictionaryGetValue(query, kSecAttrAccessGroup);
+    if (!grp || CFGetTypeID(grp) != CFStringGetTypeID()) return NULL;
+    // Never strip hardware/Secure Enclave token groups or the app's own valid team group.
+    if (CFEqual(grp, kSecAttrAccessGroupToken)) return NULL;
+    if (![(__bridge NSString *)grp hasPrefix:@"MJ797D8U6F."]) return NULL;
     CFMutableDictionaryRef m = CFDictionaryCreateMutableCopy(NULL, 0, query);
     CFDictionaryRemoveValue(m, kSecAttrAccessGroup);
     return m;
 }
 
 static BOOL CLDGroupFail(OSStatus s) {
-    return s == errSecMissingEntitlement || s == errSecParam || s == errSecNoAccessForItem;
+    return s == errSecMissingEntitlement;
 }
 
 // 0.88 (owner: «через Sideloadly / iloader всё равно не входит, слишком много попыток — сделай чтобы
@@ -154,20 +159,28 @@ void CLDKeychainFixInit(void) {
     NSDictionary *probe = @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                              (__bridge id)kSecAttrService: @"meowtok.identity.probe",
                              (__bridge id)kSecAttrAccount: @"probe",
+                             (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                              (__bridge id)kSecValueData: [@"1" dataUsingEncoding:NSUTF8StringEncoding],
                              (__bridge id)kSecReturnAttributes: @YES };
     CFTypeRef attrs = NULL;
     OSStatus ps = gAdd((__bridge CFDictionaryRef)probe, &attrs);
     if (ps == errSecDuplicateItem) {
+        if (attrs) { CFRelease(attrs); attrs = NULL; }
         NSDictionary *q = @{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                              (__bridge id)kSecAttrService: @"meowtok.identity.probe",
+                             (__bridge id)kSecAttrAccount: @"probe",
+                             (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne,
                              (__bridge id)kSecReturnAttributes: @YES };
         ps = gCopy((__bridge CFDictionaryRef)q, &attrs);
     }
-    NSString *group = attrs ? ((__bridge NSDictionary *)attrs)[(__bridge id)kSecAttrAccessGroup] : nil;
+    NSString *group = nil;
+    if (attrs && CFGetTypeID(attrs) == CFDictionaryGetTypeID()) {
+        id g = ((__bridge NSDictionary *)attrs)[(__bridge id)kSecAttrAccessGroup];
+        if ([g isKindOfClass:NSString.class]) group = g;
+    }
     if (attrs) CFRelease(attrs);
-    // Avoid misclassifying TrollStore as re-signed on locked background launches (errSecInteractionNotAllowed = -25308).
-    BOOL stripAlways = (ps == errSecInteractionNotAllowed && !group.length) ? NO : ![group hasPrefix:@"MJ797D8U6F."];
+    // Fail closed on any non-success probe error (locked device / transient Keychain error) so TrollStore isn't misclassified.
+    BOOL stripAlways = (ps == errSecSuccess && group.length > 0) ? ![group hasPrefix:@"MJ797D8U6F."] : NO;
     atomic_store_explicit(&gStripAlways, stripAlways, memory_order_release);
 
     const char *app = [NSBundle.mainBundle.bundlePath fileSystemRepresentation];

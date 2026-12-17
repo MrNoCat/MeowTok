@@ -26,9 +26,11 @@ MeowPatcher_FILES = $(shell find Sources -name '*.swift') \
 
 MeowPatcher_SWIFT_BRIDGING_HEADER = Bridge/MeowPatcher-Bridging-Header.h
 MeowPatcher_SWIFTFLAGS = -IBridge
-# Third-party C/C++ is built as-is; its warnings are not ours to fix.
+# Third-party C/C++ is built as-is; enable security format warnings on first-party Bridge sources.
 MeowPatcher_CFLAGS = -IBridge -I$(ZSIGN) -I$(ZSIGN)/common -I$(MINIZIP) -I$(OPENSSL_DIR)/include \
 	-DNOCRYPT -DNOUNCRYPT -Wno-everything
+Bridge/ZSignBridge.cpp_CFLAGS = -Wformat -Werror=format-security -Wuninitialized
+Bridge/ObjCTry.m_CFLAGS = -Wformat -Werror=format-security -Wuninitialized
 # No -std here: Theos forwards CCFLAGS to swiftc via -Xcc and the ObjC bridging-header PCH rejects it.
 MeowPatcher_CCFLAGS = 
 MeowPatcher_LDFLAGS = $(OPENSSL_DIR)/lib/libcrypto.a -lz -lc++

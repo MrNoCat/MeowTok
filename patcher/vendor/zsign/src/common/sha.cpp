@@ -58,18 +58,42 @@ bool ZSHA::SHAFile(const char* szFile, string& strSHA1, string& strSHA256)
 {
 	strSHA1.clear();
 	strSHA256.clear();
-	size_t sSize = 0;
-	uint8_t* pBase = (uint8_t*)ZFile::MapFile(szFile, 0, 0, &sSize, true);
-	if (NULL == pBase) { // an empty file can't be mapped, but an unreadable one must not hash as empty
-		string strData;
-		return ZFile::ReadFile(szFile, strData) && ZSHA::SHA(strData, strSHA1, strSHA256);
+	if (NULL == szFile) {
+		return false;
 	}
-	ZSHA::SHA1(pBase, sSize, strSHA1);
-	ZSHA::SHA256(pBase, sSize, strSHA256);
-	if (NULL != pBase && sSize > 0) {
-		ZFile::UnmapFile(pBase, sSize);
+	FILE* fp = NULL;
+	_fopen64(fp, szFile, "rb");
+	if (NULL == fp) {
+		return false;
 	}
-	return (!strSHA1.empty() && !strSHA256.empty());
+	SHA_CTX ctx1;
+	SHA256_CTX ctx256;
+	SHA1_Init(&ctx1);
+	SHA256_Init(&ctx256);
+	uint8_t buf[65536];
+	bool ok = true;
+	while (true) {
+		size_t n = fread(buf, 1, sizeof(buf), fp);
+		if (n > 0) {
+			SHA1_Update(&ctx1, buf, n);
+			SHA256_Update(&ctx256, buf, n);
+		}
+		if (n < sizeof(buf)) {
+			if (ferror(fp)) ok = false;
+			break;
+		}
+	}
+	fclose(fp);
+	if (!ok) {
+		return false;
+	}
+	uint8_t hash1[20];
+	uint8_t hash256[32];
+	SHA1_Final(hash1, &ctx1);
+	SHA256_Final(hash256, &ctx256);
+	strSHA1.append((const char*)hash1, 20);
+	strSHA256.append((const char*)hash256, 32);
+	return true;
 }
 
 bool ZSHA::SHABase64(const string& strData, string& strSHA1Base64, string& strSHA256Base64)
