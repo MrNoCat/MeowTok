@@ -9,10 +9,12 @@
 #include "third-party/minizip/zip.h"
 
 #include <openssl/cms.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pkcs12.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <openssl/rsa.h>
 
 #include <cassert>
@@ -384,25 +386,54 @@ static void test_openssl_and_certcheck(const string& tmpDir) {
 		}
 	}
 
-	// 2. Ephemeral self-signed cert + P12 generated in-memory via OpenSSL -> GenerateCMS leak test!
+	// 2. Ephemeral v3 CA + Leaf cert & P12 generated in-memory via OpenSSL -> GenerateCMS leak test!
 	{
-		EVP_PKEY* pkey = EVP_RSA_gen(2048);
-		require(pkey != NULL, "EVP_RSA_gen");
-		X509* x509 = X509_new();
-		require(x509 != NULL, "X509_new");
-		ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
-		X509_gmtime_adj(X509_get_notBefore(x509), 0);
-		X509_gmtime_adj(X509_get_notAfter(x509), 3600);
-		X509_set_pubkey(x509, pkey);
-		X509_NAME* name = X509_get_subject_name(x509);
-		X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"MeowTok Ephemeral Test", -1, -1, 0);
-		X509_set_issuer_name(x509, name);
-		require(X509_sign(x509, pkey, EVP_sha256()) > 0, "X509_sign");
+		auto addExt = [](X509* cert, X509* issuer, int nid, const char* val) {
+			X509V3_CTX ctx;
+			X509V3_set_ctx_nodb(&ctx);
+			X509V3_set_ctx(&ctx, issuer, cert, NULL, NULL, 0);
+			X509_EXTENSION* ex = X509V3_EXT_conf_nid(NULL, &ctx, nid, val);
+			require(ex != NULL, "X509V3_EXT_conf_nid");
+			require(X509_add_ext(cert, ex, -1) == 1, "X509_add_ext");
+			X509_EXTENSION_free(ex);
+		};
 
-		// Include self-signed cert in CA chain so ZSignAsset::GenerateCMS finds its issuer in m_caCerts
+		EVP_PKEY* caKey = EVP_RSA_gen(2048);
+		require(caKey != NULL, "EVP_RSA_gen caKey");
+		X509* caCert = X509_new();
+		require(caCert != NULL, "X509_new caCert");
+		X509_set_version(caCert, 2);
+		ASN1_INTEGER_set(X509_get_serialNumber(caCert), 1);
+		X509_gmtime_adj(X509_get_notBefore(caCert), -60);
+		X509_gmtime_adj(X509_get_notAfter(caCert), 3600);
+		X509_set_pubkey(caCert, caKey);
+		X509_NAME* caName = X509_get_subject_name(caCert);
+		X509_NAME_add_entry_by_txt(caName, "CN", MBSTRING_ASC, (const unsigned char*)"MeowTok Ephemeral CA", -1, -1, 0);
+		X509_set_issuer_name(caCert, caName);
+		addExt(caCert, caCert, NID_basic_constraints, "critical,CA:TRUE");
+		addExt(caCert, caCert, NID_key_usage, "critical,keyCertSign,cRLSign");
+		require(X509_sign(caCert, caKey, EVP_sha256()) > 0, "X509_sign caCert");
+
+		EVP_PKEY* leafKey = EVP_RSA_gen(2048);
+		require(leafKey != NULL, "EVP_RSA_gen leafKey");
+		X509* leafCert = X509_new();
+		require(leafCert != NULL, "X509_new leafCert");
+		X509_set_version(leafCert, 2);
+		ASN1_INTEGER_set(X509_get_serialNumber(leafCert), 2);
+		X509_gmtime_adj(X509_get_notBefore(leafCert), -60);
+		X509_gmtime_adj(X509_get_notAfter(leafCert), 3600);
+		X509_set_pubkey(leafCert, leafKey);
+		X509_NAME* leafName = X509_get_subject_name(leafCert);
+		X509_NAME_add_entry_by_txt(leafName, "CN", MBSTRING_ASC, (const unsigned char*)"MeowTok Ephemeral Leaf", -1, -1, 0);
+		X509_set_issuer_name(leafCert, caName);
+		addExt(leafCert, caCert, NID_basic_constraints, "critical,CA:FALSE");
+		addExt(leafCert, caCert, NID_key_usage, "critical,digitalSignature");
+		require(X509_sign(leafCert, caKey, EVP_sha256()) > 0, "X509_sign leafCert");
+
+		// Include CA cert in PKCS12 chain so ZSignAsset::GenerateCMS finds leaf's issuer in m_caCerts
 		STACK_OF(X509)* caStack = sk_X509_new_null();
-		require(caStack != NULL && sk_X509_push(caStack, x509) > 0, "build ephemeral CA stack");
-		PKCS12* p12 = PKCS12_create("ephemeral-test-only", "test", pkey, x509, caStack, 0, 0, 0, 0, 0);
+		require(caStack != NULL && sk_X509_push(caStack, caCert) > 0, "build ephemeral CA stack");
+		PKCS12* p12 = PKCS12_create("ephemeral-test-only", "test", leafKey, leafCert, caStack, 0, 0, 0, 0, 0);
 		sk_X509_free(caStack);
 		require(p12 != NULL, "PKCS12_create");
 		string p12Path = tmpDir + "/ephemeral.p12";
@@ -419,7 +450,7 @@ static void test_openssl_and_certcheck(const string& tmpDir) {
 		                   "</dict></plist>";
 		BIO* inBio = BIO_new_mem_buf(provPlist.data(), (int)provPlist.size());
 		require(inBio != NULL, "BIO_new_mem_buf provPlist");
-		CMS_ContentInfo* provCms = CMS_sign(x509, pkey, NULL, inBio, CMS_BINARY);
+		CMS_ContentInfo* provCms = CMS_sign(leafCert, leafKey, NULL, inBio, CMS_BINARY);
 		BIO_free(inBio);
 		require(provCms != NULL, "CMS_sign ephemeral mobileprovision");
 		string provPath = tmpDir + "/ephemeral.mobileprovision";
@@ -429,8 +460,10 @@ static void test_openssl_and_certcheck(const string& tmpDir) {
 		CMS_ContentInfo_free(provCms);
 
 		PKCS12_free(p12);
-		X509_free(x509);
-		EVP_PKEY_free(pkey);
+		X509_free(leafCert);
+		EVP_PKEY_free(leafKey);
+		X509_free(caCert);
+		EVP_PKEY_free(caKey);
 
 		ZSignAsset asset;
 		require(asset.Init("", p12Path, provPath, "", "ephemeral-test-only", false, false, true), "ZSignAsset::Init ephemeral P12");
@@ -438,7 +471,10 @@ static void test_openssl_and_certcheck(const string& tmpDir) {
 		string dummyCD(32, 'A');
 		string dummyPlist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>";
 		string h1(20, '\x11'), h256(32, '\x22');
-		require(asset.GenerateCMS(dummyCD, dummyPlist, h1, h256, cmsOut) && !cmsOut.empty(), "ZSignAsset::GenerateCMS");
+		if (!asset.GenerateCMS(dummyCD, dummyPlist, h1, h256, cmsOut) || cmsOut.empty()) {
+			ERR_print_errors_fp(stderr);
+			require(false, "ZSignAsset::GenerateCMS");
+		}
 		jvalue cmsInfo;
 		require(ZSignAsset::GetCMSInfo((uint8_t*)cmsOut.data(), (uint32_t)cmsOut.size(), cmsInfo), "ZSignAsset::GetCMSInfo valid CMS");
 	}
