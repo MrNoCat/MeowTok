@@ -266,11 +266,20 @@ static X509* LoadFromP12(const string& data, const string& password, STACK_OF(X5
 {
 	BIO* bio = BIO_new_mem_buf(data.data(), (int)data.size());
 	if (!bio) return NULL;
-	static std::once_flag s_provOnce;
-	std::call_once(s_provOnce, []() {
-		OSSL_PROVIDER_load(NULL, "default");
-		OSSL_PROVIDER_load(NULL, "legacy");
-	});
+	struct CertCheckOSSLProviders {
+		OSSL_PROVIDER* def;
+		OSSL_PROVIDER* leg;
+		CertCheckOSSLProviders() {
+			def = OSSL_PROVIDER_load(NULL, "default");
+			leg = OSSL_PROVIDER_load(NULL, "legacy");
+		}
+		~CertCheckOSSLProviders() {
+			if (leg) OSSL_PROVIDER_unload(leg);
+			if (def) OSSL_PROVIDER_unload(def);
+		}
+	};
+	static CertCheckOSSLProviders s_ccOsslProviders;
+	(void)s_ccOsslProviders;
 	ERR_clear_error();
 	PKCS12* p12 = d2i_PKCS12_bio(bio, NULL);
 	BIO_free(bio);

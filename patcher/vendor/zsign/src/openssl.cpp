@@ -959,12 +959,20 @@ bool ZSignAsset::Init(
 			evpPKey = d2i_PrivateKey_bio(bioPKey, NULL);
 			if (NULL == evpPKey) {
 				BIO_reset(bioPKey);
-				static bool s_legacyLoaded = false;
-				if (!s_legacyLoaded) {
-					OSSL_PROVIDER_load(NULL, "default");
-					OSSL_PROVIDER_load(NULL, "legacy");
-					s_legacyLoaded = true;
-				}
+				struct ZSignOSSLProviders {
+					OSSL_PROVIDER* def;
+					OSSL_PROVIDER* leg;
+					ZSignOSSLProviders() {
+						def = OSSL_PROVIDER_load(NULL, "default");
+						leg = OSSL_PROVIDER_load(NULL, "legacy");
+					}
+					~ZSignOSSLProviders() {
+						if (leg) OSSL_PROVIDER_unload(leg);
+						if (def) OSSL_PROVIDER_unload(def);
+					}
+				};
+				static ZSignOSSLProviders s_osslProviders;
+				(void)s_osslProviders;
 				ERR_clear_error();
 				PKCS12* p12 = d2i_PKCS12_bio(bioPKey, NULL);
 				if (NULL != p12) {

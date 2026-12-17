@@ -299,7 +299,12 @@ jobs:
           set -o pipefail
           SAN_LOG="$RUNNER_TEMP/zsign-asan.log"
           if ! bash patcher/tests/run_asan_ubsan.sh 2>&1 | tee "$SAN_LOG"; then
-            grep -E "error:|fatal error:|\[FAIL\]|ERROR:|runtime error:|SUMMARY:" "$SAN_LOG" | head -n 15 | sed 's/^/::error::/'
+            HITS=$(grep -E "(\.(cpp|c|h):[0-9]+:[0-9]+: (fatal )?error:|\[FAIL\]|AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|runtime error:|SUMMARY:|Direct leak|Indirect leak)" "$SAN_LOG" | head -n 15 || true)
+            if [ -n "$HITS" ]; then
+              printf '%s\n' "$HITS" | sed 's/^/::error::/'
+            else
+              tail -n 15 "$SAN_LOG" | sed 's/^/::error::/'
+            fi
             exit 1
           fi
 
