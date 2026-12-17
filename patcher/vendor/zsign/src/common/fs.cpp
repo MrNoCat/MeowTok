@@ -472,7 +472,7 @@ const char* ZFile::GetTempFolder()
 	return s_strTempFolder.c_str();
 }
 
-static bool EnumFolderDepth(const char* szFolder, bool bRecursive, ZFile::enum_folder_callback filter, ZFile::enum_folder_callback callback, int depth)
+static bool EnumFolderDepth(const char* szFolder, bool bRecursive, enum_folder_callback filter, enum_folder_callback callback, int depth)
 {
 	if (depth > 64) {
 		return false;
