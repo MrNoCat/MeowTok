@@ -103,7 +103,11 @@ typedef NS_ENUM(NSInteger, CLDBentoCardLayout) {
 - (instancetype)initWithTitleOn:(NSString *)titleOn
                        titleOff:(NSString *)titleOff
                        subtitle:(nullable NSString *)subtitle
-                         symbol:(NSString *)symbol
+                             on:(BOOL)on;
+- (instancetype)initWithTitleOn:(NSString *)titleOn
+                       titleOff:(NSString *)titleOff
+                       subtitle:(nullable NSString *)subtitle
+                         symbol:(nullable NSString *)symbol
                              on:(BOOL)on;
 - (void)setOn:(BOOL)on animated:(BOOL)animated;
 @end

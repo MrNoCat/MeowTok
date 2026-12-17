@@ -1871,6 +1871,13 @@ static UIImage *CLDBentoCachedKonata(void) {
 - (instancetype)initWithTitleOn:(NSString *)titleOn
                        titleOff:(NSString *)titleOff
                        subtitle:(NSString *)subtitle
+                             on:(BOOL)on {
+    return [self initWithTitleOn:titleOn titleOff:titleOff subtitle:subtitle symbol:nil on:on];
+}
+
+- (instancetype)initWithTitleOn:(NSString *)titleOn
+                       titleOff:(NSString *)titleOff
+                       subtitle:(NSString *)subtitle
                          symbol:(NSString *)symbol
                              on:(BOOL)on {
     if ((self = [super initWithFrame:CGRectZero])) {
