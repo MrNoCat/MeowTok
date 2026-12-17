@@ -295,7 +295,13 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq clang libssl-dev zlib1g-dev
       - name: Run C++ ZSign ASan / UBSan / LeakSanitizer & Fuzz Suite
-        run: bash patcher/tests/run_asan_ubsan.sh
+        run: |
+          set -o pipefail
+          SAN_LOG="$RUNNER_TEMP/zsign-asan.log"
+          if ! bash patcher/tests/run_asan_ubsan.sh 2>&1 | tee "$SAN_LOG"; then
+            grep -E "error:|fatal error:|\[FAIL\]|ERROR:|runtime error:|SUMMARY:" "$SAN_LOG" | head -n 15 | sed 's/^/::error::/'
+            exit 1
+          fi
 
   publish-release:
     needs: [build-all-ipas, verify-l10n-and-patcher, zsign-asan-ubsan]

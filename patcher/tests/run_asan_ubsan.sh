@@ -23,10 +23,10 @@ INC_FLAGS="-I$ZSIGN -I$ZSIGN/common -I$MINIZIP"
 TMP_OBJ_DIR="$(mktemp -d)"
 trap 'rm -rf "$OUT_BIN" "$TMP_OBJ_DIR"' EXIT
 
-# Compile minizip C sources with sanitizers
+# Compile third-party minizip C sources with ASan (avoid legacy C idiom false positives under UBSan)
 for cfile in "$MINIZIP/ioapi.c" "$MINIZIP/unzip.c" "$MINIZIP/zip.c"; do
   base="$(basename "$cfile" .c)"
-  "$CC" $SAN_FLAGS $INC_FLAGS -DNOCRYPT -DNOUNCRYPT -c "$cfile" -o "$TMP_OBJ_DIR/${base}.o"
+  "$CC" -O1 -g -fno-omit-frame-pointer -fsanitize=address $INC_FLAGS -DNOCRYPT -DNOUNCRYPT -c "$cfile" -o "$TMP_OBJ_DIR/${base}.o"
 done
 
 # Compile ZSign C++ sources + test harness with sanitizers

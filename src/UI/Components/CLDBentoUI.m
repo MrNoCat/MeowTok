@@ -200,9 +200,9 @@ static UIView *CLDSignatureIconBadge(NSString *symbol, CGFloat size, CGFloat ico
         UIColor *gold = [CLDTheme colorFromHex:pal.accent];
         trackBg = on ? gold : [t.bg colorWithAlphaComponent:0.55];
         trackBorder = on ? gold : [gold colorWithAlphaComponent:0.25];
-        thumbBg = on ? [CLDTheme colorFromHex:pal.bg] : [t.textMuted colorWithAlphaComponent:0.40];
+        thumbBg = on ? [CLDTheme colorFromHex:pal.bg0] : [t.textMuted colorWithAlphaComponent:0.40];
         glyphTint = on ? gold : t.textPrimary;
-        lblColor = on ? [CLDTheme colorFromHex:pal.bg] : t.textMuted;
+        lblColor = on ? [CLDTheme colorFromHex:pal.bg0] : t.textMuted;
     } else {
         trackBg = on ? t.accentBright : [(t.bg ?: t.surface) colorWithAlphaComponent:0.65];
         trackBorder = on ? t.accentBright : [t.accentBright colorWithAlphaComponent:0.18];
@@ -453,7 +453,7 @@ static UIView *CLDSignatureIconBadge(NSString *symbol, CGFloat size, CGFloat ico
         glowC = [accent colorWithAlphaComponent:on ? 0.26 : 0.06];
         icBg = on ? accent : [accent colorWithAlphaComponent:0.14];
         icBorder = [accent colorWithAlphaComponent:on ? 0.90 : 0.28];
-        icTint = on ? (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg] : (t.accentPillFg ?: t.bg)) : accent;
+        icTint = on ? (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg0] : (t.accentPillFg ?: t.bg)) : accent;
         pillBg = on ? [accent colorWithAlphaComponent:0.18] : [(t.bg ?: t.surface) colorWithAlphaComponent:0.55];
         dotC = on ? [CLDTheme colorFromHex:0x34D399] : [t.textMuted colorWithAlphaComponent:0.45];
         statusFg = on ? t.textPrimary : t.textMuted;
@@ -751,7 +751,7 @@ static UIView *CLDSignatureIconBadge(NSString *symbol, CGFloat size, CGFloat ico
         glowC = [accent colorWithAlphaComponent:on ? 0.26 : 0.05];
         icBg = on ? accent : [accent colorWithAlphaComponent:0.14];
         icBorder = [accent colorWithAlphaComponent:on ? 0.85 : 0.26];
-        icTint = on ? (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg] : (t.accentPillFg ?: t.bg)) : accent;
+        icTint = on ? (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg0] : (t.accentPillFg ?: t.bg)) : accent;
         dotC = on ? [CLDTheme colorFromHex:0x34D399] : [t.textMuted colorWithAlphaComponent:0.35];
     }
 
@@ -1287,7 +1287,7 @@ static UIView *CLDSignatureIconBadge(NSString *symbol, CGFloat size, CGFloat ico
             glowC = [tintAccent colorWithAlphaComponent:0.32];
             icBg = tintAccent;
             icBorder = [tintAccent colorWithAlphaComponent:0.90];
-            icTint = ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg] : (t.accentPillFg ?: t.bg);
+            icTint = ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().bg0] : (t.accentPillFg ?: t.bg);
         } else {
             CGFloat mixTop = (tone == CLDBentoToneDark) ? 0.06 : 0.14;
             c1 = CLDBentoMix(t.surface2 ?: t.surface, tintAccent, mixTop);

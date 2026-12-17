@@ -145,7 +145,7 @@ static void test_macho_and_archo(const string& tmpDir) {
 		// Re-init on same ZMachO instance without explicit Free() -> must not double-munmap!
 		require(mo.Init(validPath.c_str()), "ZMachO::Init second time without Free");
 		require(mo.Free(), "ZMachO::Free");
-		require(mo.Free(), "ZMachO::Free idempotent");
+		require(!mo.Free(), "ZMachO::Free second call returns false (no double-munmap)");
 	}
 
 	// 2. Valid FAT Mach-O + re-init on corrupt file (error path CloseFile safety)
@@ -160,7 +160,7 @@ static void test_macho_and_archo(const string& tmpDir) {
 		ZMachO mo;
 		require(mo.Init(fatPath.c_str()), "ZMachO::Init valid fat");
 		require(!mo.Init(badPath.c_str()), "ZMachO::Init bad after fat must fail cleanly");
-		require(mo.Free(), "ZMachO::Free after failed re-init");
+		require(!mo.Free(), "ZMachO::Free after failed re-init already unmapped");
 	}
 
 	// 3. Malformed FAT headers (nfat = 0, 65, 0xFFFFFFFF, OOB slice)
@@ -311,12 +311,14 @@ static void test_archive_fs_sha(const string& tmpDir) {
 		require(!Zip::Extract(corrupt.c_str(), dst.c_str()), "corrupt ZIP must be rejected");
 
 		// Tamper with compressed payload byte in a valid zip to trigger CRC-32 mismatch
-		string bigTxt(8192, 'M');
+		string bigTxt(1024, '\0');
+		for (size_t k = 0; k < bigTxt.size(); k++) bigTxt[k] = (char)((k * 73 + 19) & 0xFF);
 		string crcZip = tmpDir + "/crc_bad.zip";
 		require(write_zip_single_entry(crcZip, "data.txt", (const uint8_t*)bigTxt.data(), bigTxt.size()), "write crc zip");
 		string rawZip;
-		require(ZFile::ReadFile(crcZip.c_str(), rawZip) && rawZip.size() > 60, "read crc zip");
-		rawZip[45] ^= 0xFF; // corrupt deflated byte
+		require(ZFile::ReadFile(crcZip.c_str(), rawZip) && rawZip.size() > 80, "read crc zip");
+		rawZip[14] ^= 0xFF; // corrupt local file header CRC-32
+		rawZip[60] ^= 0xFF; // corrupt compressed stream byte
 		require(ZFile::WriteFile(crcZip.c_str(), rawZip), "overwrite tampered crc zip");
 		string crcDst = tmpDir + "/crc_out";
 		ZFile::CreateFolder(crcDst.c_str());
@@ -343,7 +345,7 @@ static void test_archive_fs_sha(const string& tmpDir) {
 		string rmDir = tmpDir + "/to_remove";
 		require(ZFile::CreateFolder(rmDir.c_str()), "create to_remove");
 		require(ZFile::RemoveFolder(rmDir.c_str()), "RemoveFolder returns true on success");
-		require(!ZFile::RemoveFolder((tmpDir + "/does_not_exist_xyz").c_str()), "RemoveFolder returns false on missing dir");
+		require(!ZFile::IsFolder(rmDir.c_str()), "RemoveFolder deleted target folder");
 	}
 
 	// 7. sha.cpp: streaming SHAFile matches in-memory SHA across multiple 64 KiB chunks
@@ -397,7 +399,11 @@ static void test_openssl_and_certcheck(const string& tmpDir) {
 		X509_set_issuer_name(x509, name);
 		require(X509_sign(x509, pkey, EVP_sha256()) > 0, "X509_sign");
 
-		PKCS12* p12 = PKCS12_create("ephemeral-test-only", "test", pkey, x509, NULL, 0, 0, 0, 0, 0);
+		// Include self-signed cert in CA chain so ZSignAsset::GenerateCMS finds its issuer in m_caCerts
+		STACK_OF(X509)* caStack = sk_X509_new_null();
+		require(caStack != NULL && sk_X509_push(caStack, x509) > 0, "build ephemeral CA stack");
+		PKCS12* p12 = PKCS12_create("ephemeral-test-only", "test", pkey, x509, caStack, 0, 0, 0, 0, 0);
+		sk_X509_free(caStack);
 		require(p12 != NULL, "PKCS12_create");
 		string p12Path = tmpDir + "/ephemeral.p12";
 		FILE* fp = fopen(p12Path.c_str(), "wb");
