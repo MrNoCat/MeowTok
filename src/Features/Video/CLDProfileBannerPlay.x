@@ -12,6 +12,7 @@
 #import <malloc/malloc.h>
 #import <AVFoundation/AVFoundation.h>
 #import "CLDLogger.h"
+#import "CLDSettings.h"
 #import "CLDDownloader.h"
 
 static id CLDIvarObject(id obj, const char *name) {
