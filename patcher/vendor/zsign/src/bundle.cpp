@@ -45,6 +45,13 @@ bool ZBundle::FindAppFolder(const string& strFolder, string& strAppFolder)
 	return (!strAppFolder.empty());
 }
 
+static bool IsSafeBundleExecName(const string& s)
+{
+	if (s.empty() || s == "." || s == "..") return false;
+	if (s.find('/') != string::npos || s.find('\\') != string::npos || s.find('\0') != string::npos) return false;
+	return true;
+}
+
 bool ZBundle::GetSignFolderInfo(const string& strFolder, jvalue& jvNode, bool bGetName)
 {
 	string strInfoPlistData;
@@ -56,7 +63,7 @@ bool ZBundle::GetSignFolderInfo(const string& strFolder, jvalue& jvNode, bool bG
 	string strBundleId = jvInfo["CFBundleIdentifier"];
 	string strBundleExe = jvInfo["CFBundleExecutable"];
 	string strBundleVersion = jvInfo["CFBundleVersion"];
-	if (strBundleId.empty() || strBundleExe.empty()) {
+	if (strBundleId.empty() || !IsSafeBundleExecName(strBundleExe)) {
 		return false;
 	}
 
@@ -343,7 +350,7 @@ bool ZBundle::SignNode(jvalue& jvNode)
 	string strBundleExe = jvNode["bundle_executable"];
 	b64.decode(jvNode["sha1"].as_cstr(), strInfoSHA1);
 	b64.decode(jvNode["sha256"].as_cstr(), strInfoSHA256);
-	if (strBundleId.empty() || strBundleExe.empty() || strInfoSHA1.empty() ||
+	if (strBundleId.empty() || !IsSafeBundleExecName(strBundleExe) || strInfoSHA1.empty() ||
 		strInfoSHA256.empty()) {
 		ZLog::ErrorV(">>> Can't get BundleID or BundleExecute or Info.plist SHASum in Info.plist! %s\n", strFolder.c_str());
 		return false;
@@ -479,6 +486,9 @@ bool ZBundle::SignNode(jvalue& jvNode)
 
 bool ZBundle::ModifyPluginsBundleId(const string& strOldBundleId, const string& strNewBundleId)
 {
+	if (strOldBundleId.empty()) {
+		return false;
+	}
 	vector<string> arrFolders;
 	ZFile::EnumFolder(m_strAppFolder.c_str(), true, NULL, [&](bool bFolder, const string& strPath) {
 		if (bFolder) {

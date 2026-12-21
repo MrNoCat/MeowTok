@@ -13,10 +13,10 @@ static UIColor *CLDBentoBlend(UIColor *a, UIColor *b, CGFloat t) {
     CGFloat r2 = 0, g2 = 0, b2 = 0, a2 = 1;
     [a getRed:&r1 green:&g1 blue:&b1 alpha:&a1];
     [b getRed:&r2 green:&g2 blue:&b2 alpha:&a2];
-    return [UIColor colorWithRed:r1 + (r2 - r1) * t
-                           green:g1 + (g2 - g1) * t
-                            blue:b1 + (b2 - b1) * t
-                           alpha:a1 + (a2 - a1) * t];
+    return [[UIColor alloc] initWithRed:r1 + (r2 - r1) * t
+                                  green:g1 + (g2 - g1) * t
+                                   blue:b1 + (b2 - b1) * t
+                                  alpha:a1 + (a2 - a1) * t];
 }
 
 static UIColor *CLDBentoShiftHue(UIColor *c, CGFloat hueDelta, CGFloat satMul, CGFloat briMul) {
@@ -25,7 +25,7 @@ static UIColor *CLDBentoShiftHue(UIColor *c, CGFloat hueDelta, CGFloat satMul, C
         h = fmod(h + hueDelta + 1.0, 1.0);
         s = MIN(1.0, MAX(0.0, s * satMul));
         b = MIN(1.0, MAX(0.0, b * briMul));
-        return [UIColor colorWithHue:h saturation:s brightness:b alpha:a];
+        return [[UIColor alloc] initWithHue:h saturation:s brightness:b alpha:a];
     }
     return c;
 }
@@ -33,14 +33,18 @@ static UIColor *CLDBentoShiftHue(UIColor *c, CGFloat hueDelta, CGFloat satMul, C
 static void CLDBentoApplyGlassIfNeeded(UIView *host, CGFloat radius, UIColor * _Nullable tint) {
     CLDTheme *t = CLDTheme.shared;
     if (t.design != CLDDesignGlass) return;
-    UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:tint clear:NO interactive:YES]];
-    ev.frame = host.bounds;
-    ev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    ev.layer.cornerRadius = radius;
-    ev.layer.cornerCurve = kCACornerCurveContinuous;
-    ev.clipsToBounds = YES;
-    ev.userInteractionEnabled = NO;
-    [host insertSubview:ev atIndex:0];
+    // Lightweight frosted glass veil (avoids spawning 13+ live CABackdropLayer passes inside UIScrollView).
+    UIView *veil = [[UIView alloc] initWithFrame:host.bounds];
+    veil.layer.name = @"cld.bentoGlassVeil";
+    veil.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    veil.backgroundColor = tint ? [tint colorWithAlphaComponent:0.14] : [[UIColor alloc] initWithWhite:1.0 alpha:0.06];
+    veil.layer.cornerRadius = radius;
+    veil.layer.cornerCurve = kCACornerCurveContinuous;
+    veil.layer.borderWidth = 0.75;
+    veil.layer.borderColor = [[UIColor alloc] initWithWhite:1.0 alpha:0.18].CGColor;
+    veil.clipsToBounds = YES;
+    veil.userInteractionEnabled = NO;
+    [host insertSubview:veil atIndex:0];
 }
 
 static UIImage *CLDBentoCachedKonata(void) {
@@ -291,9 +295,9 @@ static UIImage *CLDBentoCachedKonata(void) {
                 btn.layer.borderColor = (accentHi ? t.textPrimary : t.hairline).CGColor;
             } else if (glass) {
                 btn.backgroundColor = accentHi
-                    ? [t.accentBright colorWithAlphaComponent:0.82]
+                    ? [t.accentBright colorWithAlphaComponent:0.86]
                     : [UIColor colorWithWhite:1 alpha:0.11];
-                [btn setTitleColor:(accentHi ? UIColor.whiteColor : t.textPrimary) forState:UIControlStateNormal];
+                [btn setTitleColor:(accentHi ? t.controlOnFg : t.textPrimary) forState:UIControlStateNormal];
                 btn.layer.borderWidth = 1.0;
                 btn.layer.borderColor = [UIColor colorWithWhite:1 alpha:(accentHi ? 0.36 : 0.18)].CGColor;
             } else if (ny) {
@@ -481,6 +485,7 @@ static UIImage *CLDBentoCachedKonata(void) {
             [_toggle.topAnchor constraintEqualToAnchor:self.topAnchor constant:12],
             [_toggle.widthAnchor constraintEqualToConstant:54],
             [_toggle.heightAnchor constraintEqualToConstant:34],
+            [_titleLbl.topAnchor constraintGreaterThanOrEqualToAnchor:_toggle.bottomAnchor constant:6],
             [_titleLbl.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
             [_titleLbl.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
             [_subLbl.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
@@ -511,6 +516,17 @@ static UIImage *CLDBentoCachedKonata(void) {
         self.accessibilityLabel = title;
         self.accessibilityHint = subtitle;
         self.accessibilityTraits = UIAccessibilityTraitButton;
+        __weak typeof(self) ws = self;
+        UIAccessibilityCustomAction *toggleAct = [[UIAccessibilityCustomAction alloc]
+            initWithName:CLDL(@"Переключить")
+           actionHandler:^BOOL(__unused UIAccessibilityCustomAction *a) {
+            CLDBentoQuickToggleTile *s = ws;
+            if (!s) return NO;
+            [s setOn:!s.isOn animated:YES];
+            if (s.onToggle) s.onToggle(s.isOn);
+            return YES;
+        }];
+        self.accessibilityCustomActions = @[toggleAct];
         [self applyVisualState];
     }
     return self;
@@ -628,7 +644,13 @@ static UIImage *CLDBentoCachedKonata(void) {
 - (void)switchValueChanged {
     _on = _toggle.isOn;
     [[UISelectionFeedbackGenerator new] selectionChanged];
-    [self setOn:_on animated:YES];
+    if (!UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.26 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{
+            [self applyVisualState];
+        } completion:nil];
+    } else {
+        [self applyVisualState];
+    }
     if (self.onToggle) self.onToggle(_on);
 }
 
@@ -899,13 +921,14 @@ static UIImage *CLDBentoCachedKonata(void) {
 
         UIStackView *swatchRow = [UIStackView new];
         swatchRow.axis = UILayoutConstraintAxisHorizontal;
-        swatchRow.distribution = UIStackViewDistributionEqualSpacing;
+        swatchRow.distribution = UIStackViewDistributionEqualCentering;
         swatchRow.alignment = UIStackViewAlignmentCenter;
+        swatchRow.spacing = 4;
         swatchRow.translatesAutoresizingMaskIntoConstraints = NO;
         [tray addSubview:swatchRow];
 
         NSArray<NSDictionary *> *presets = @[
-            @{@"a": @(CLDAccentCloud),  @"c1": @0x6F93FF, @"c2": @0xC8DCFF, @"n": CLDL(@"Небесный")},
+            @{@"a": @(CLDAccentCloud),  @"c1": @0xA78BFA, @"c2": @0xD8B4FE, @"n": CLDL(@"Лаванда")},
             @{@"a": @(CLDAccentPurple), @"c1": @0xD8A7FF, @"c2": @0xFFBFD9, @"n": CLDL(@"Фиолетовый")},
             @{@"a": @(CLDAccentBlue),   @"c1": @0x67C8FF, @"c2": @0xBCEBFF, @"n": CLDL(@"Синий")},
             @{@"a": @(CLDAccentGreen),  @"c1": @0x6EDEA6, @"c2": @0xC4F4D0, @"n": CLDL(@"Зелёный")},
@@ -921,9 +944,13 @@ static UIImage *CLDBentoCachedKonata(void) {
                         chosen:(acc == accent)];
             dot.accessibilityLabel = p[@"n"];
             [dot addTarget:self action:@selector(swatchTapped:) forControlEvents:UIControlEventTouchUpInside];
+            NSLayoutConstraint *prefW = [dot.widthAnchor constraintEqualToConstant:35];
+            prefW.priority = UILayoutPriorityDefaultHigh;
             [NSLayoutConstraint activateConstraints:@[
-                [dot.widthAnchor constraintEqualToConstant:35],
-                [dot.heightAnchor constraintEqualToConstant:35],
+                prefW,
+                [dot.widthAnchor constraintLessThanOrEqualToConstant:35],
+                [dot.widthAnchor constraintGreaterThanOrEqualToConstant:26],
+                [dot.heightAnchor constraintEqualToAnchor:dot.widthAnchor],
             ]];
             [swatchRow addArrangedSubview:dot];
             [_swatches addObject:dot];
@@ -1004,8 +1031,8 @@ static UIImage *CLDBentoCachedKonata(void) {
     b.layer.cornerCurve = kCACornerCurveContinuous;
     b.clipsToBounds = YES;
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
-    b.titleLabel.minimumScaleFactor = 0.78;
-    b.contentEdgeInsets = UIEdgeInsetsMake(0, 8, 0, 8);
+    b.titleLabel.minimumScaleFactor = 0.68;
+    b.contentEdgeInsets = UIEdgeInsetsMake(0, 6, 0, 6);
     b.accessibilityLabel = title;
     objc_setAssociatedObject(b, @selector(tag), title, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (mono) {
@@ -1049,7 +1076,7 @@ static UIImage *CLDBentoCachedKonata(void) {
                 b.layer.borderWidth = 0;
             } else if (glass) {
                 b.backgroundColor = [t.accentBright colorWithAlphaComponent:0.88];
-                [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+                [b setTitleColor:t.controlOnFg forState:UIControlStateNormal];
                 b.layer.borderWidth = 1.0;
                 b.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
             } else {
@@ -2026,7 +2053,11 @@ static UIImage *CLDBentoCachedKonata(void) {
 - (void)switchChanged {
     _on = _toggle.isOn;
     [[UISelectionFeedbackGenerator new] selectionChanged];
-    [self setOn:_on animated:YES];
+    if (!UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.24 animations:^{ [self applyVisualState]; }];
+    } else {
+        [self applyVisualState];
+    }
     if (self.onToggle) self.onToggle(_on);
 }
 
@@ -2055,9 +2086,14 @@ static UIImage *CLDBentoCachedKonata(void) {
         CLDTheme *t = CLDTheme.shared;
         BOOL nothing = (t.design == CLDDesignNothing);
         BOOL glass = (t.design == CLDDesignGlass);
+        BOOL ny = (t.design == CLDDesignNewYear);
+        CLDBentoApplyGlassIfNeeded(self, 26, nil);
         self.backgroundColor = glass ? [UIColor colorWithWhite:1 alpha:0.08] : t.surface;
-        self.layer.borderWidth = 0.9;
-        self.layer.borderColor = (nothing ? t.hairline : [t.textPrimary colorWithAlphaComponent:0.08]).CGColor;
+        self.layer.borderWidth = ny ? 1.05 : 0.9;
+        self.layer.borderColor = (nothing ? t.hairline
+            : (ny ? [[CLDTheme colorFromHex:CLDNewYearCurrentPalette().accent] colorWithAlphaComponent:0.35]
+            : (glass ? [UIColor colorWithWhite:1 alpha:0.18]
+            : [t.textPrimary colorWithAlphaComponent:0.08]))).CGColor;
 
         UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"
             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightSemibold]]];

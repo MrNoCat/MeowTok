@@ -495,7 +495,10 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     // For the current user, local settings always win over cached server me.json so edits apply instantly.
     if (isMe) {
         id loc = [_db objectForKey:kOwnFrame];
-        if ([loc isKindOfClass:NSDictionary.class]) raw = loc;
+        if ([loc isKindOfClass:NSDictionary.class]) {
+            if ([loc[@"_deleted"] boolValue]) return nil;
+            raw = loc;
+        }
     }
     if (!raw) {
         NSDictionary *me = CLDSocialMe(uid);
@@ -516,7 +519,8 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
     NSString *s = [f[@"style"] isKindOfClass:NSString.class] ? [(NSString *)f[@"style"] lowercaseString] : @"rays";
     NSString *c1 = [f[@"c1"] isKindOfClass:NSString.class] ? [(NSString *)f[@"c1"] uppercaseString] : @"";
     NSString *c2 = [f[@"c2"] isKindOfClass:NSString.class] ? [(NSString *)f[@"c2"] uppercaseString] : @"";
-    return [NSString stringWithFormat:@"%@|%@|%@|%@", t, s, c1, c2];
+    BOOL sp = [f[@"spin"] boolValue];
+    return [NSString stringWithFormat:@"%@|%@|%@|%@|%d", t, s, c1, c2, sp ? 1 : 0];
 }
 
 - (NSArray<NSDictionary *> *)availableFramesForUID:(NSString *)uid {
@@ -529,7 +533,6 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
     if (own) {
         [out addObject:own];
         [seenIDs addObject:@"_own"];
-        sigToIdx[CLDFrameVisualSig(own)] = @0;
     }
     for (NSString *fid in [self grantedFrameIDsForUID:uid]) {
         if (!fid.length || [seenIDs containsObject:fid]) continue;
@@ -538,9 +541,7 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
         NSString *sig = CLDFrameVisualSig(def);
         NSNumber *dupIdx = sigToIdx[sig];
         if (dupIdx != nil) {
-            // Identical frame already in list (e.g. ownFrame with same title & colors as granted frame):
-            // keep whichever one is currently active (or prefer the granted copy when ownFrame isn't active).
-            if ([activeID isEqualToString:fid] || ![activeID isEqualToString:@"_own"]) {
+            if ([activeID isEqualToString:fid]) {
                 out[dupIdx.unsignedIntegerValue] = def;
                 [seenIDs addObject:fid];
             }
@@ -564,7 +565,8 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
         [CLDSettings.shared setObject:def forKey:kOwnFrame];
         [CLDSettings.shared setObject:@"_own" forKey:kFramePick];
     } else {
-        [CLDSettings.shared setObject:nil forKey:kOwnFrame];
+        // Explicit tombstone prevents stale social.meCache ownFrame from resurrecting a deleted frame.
+        [CLDSettings.shared setObject:@{@"_deleted": @YES} forKey:kOwnFrame];
         if ([[_db objectForKey:kFramePick] isEqualToString:@"_own"]) {
             [CLDSettings.shared setObject:nil forKey:kFramePick];
         }
@@ -596,7 +598,14 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
     return own ? @"_own" : nil;
 }
 - (BOOL)anyFrames {
-    if ([_db objectForKey:kOwnFrame]) return YES;
+    id locOwn = [_db objectForKey:kOwnFrame];
+    if ([locOwn isKindOfClass:NSDictionary.class] && ![locOwn[@"_deleted"] boolValue] && [(NSDictionary *)locOwn count]) return YES;
+    id meAll = [CLDSettings.shared objectForKey:@"social.meCache"];
+    if ([meAll isKindOfClass:NSDictionary.class]) {
+        for (id e in [(NSDictionary *)meAll allValues]) {
+            if ([e isKindOfClass:NSDictionary.class] && [e[@"ownFrame"] isKindOfClass:NSDictionary.class] && [(NSDictionary *)e[@"ownFrame"] count]) return YES;
+        }
+    }
     for (NSDictionary *m in @[self.sharedMap ?: @{}, self.localMap ?: @{}])
         for (id e in m.allValues) {
             if (![e isKindOfClass:NSDictionary.class]) continue;
@@ -922,6 +931,8 @@ static NSData *CLDBadgePNG(UIImage *img) {
     return [o isKindOfClass:NSString.class] && [(NSString *)o length] ? o : CLDBadgesFeedURL;
 }
 
+static NSString *sBadgesETag;
+
 - (void)setServerURL:(NSString *)url {
     NSString *t = [url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSURL *nextURL = t.length ? [NSURL URLWithString:t] : nil;
@@ -932,6 +943,7 @@ static NSData *CLDBadgePNG(UIImage *img) {
         // Never silently forward an existing admin Bearer token to a different server host.
         [self setPublishToken:nil];
     }
+    @synchronized (self) { sBadgesETag = nil; }
     [CLDSettings.shared setObject:(t.length ? t : nil) forKey:kServerURL];
     [self refreshShared];
 }
@@ -940,7 +952,6 @@ static NSData *CLDBadgePNG(UIImage *img) {
     NSString *su = [self serverURL];
     NSURL *url = su.length ? [NSURL URLWithString:su] : nil;
     if (!CLDIsSafeHTTPSURL(url)) return;
-    static NSString *sBadgesETag;
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy
                                                    timeoutInterval:15];
     @synchronized (self) {
@@ -1319,6 +1330,11 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
                     break;
                 }
             }
+        }
+    } else if ([me[@"gp"] isKindOfClass:NSString.class] && [(NSString *)me[@"gp"] length]) {
+        NSString *remotePick = me[@"gp"];
+        for (CLDBadgeDef *d in all) {
+            if (!d.external && [d.bid isEqualToString:remotePick]) { grad = d; break; }
         }
     }
     // A plain colour anyone may set for themselves (0.45); a badge gradient wins unless its owner

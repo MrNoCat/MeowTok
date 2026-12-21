@@ -57,6 +57,10 @@
 
     // The button for coming back to the page: bottom centre, above the page, one tap hands the address over again.
     function showButton(href) {
+        if (!document.body && !document.documentElement) {
+            document.addEventListener("DOMContentLoaded", function () { showButton(href); }, { once: true });
+            return;
+        }
         if (document.getElementById("meowtok-open")) return;
         var b = document.createElement("button");
         b.id = "meowtok-open";
@@ -88,10 +92,17 @@
         }
         open(href);
         // Back in Safari later (the app opened, or MeowTok is not installed): the button stays for another try.
-        document.addEventListener("visibilitychange", function onVis() {
-            if (document.visibilityState === "visible") { document.removeEventListener("visibilitychange", onVis); showButton(href); }
-        });
-        setTimeout(function () { if (document.visibilityState === "visible") showButton(href); }, 2500);
+        function onVis() {
+            if (document.visibilityState === "visible") {
+                document.removeEventListener("visibilitychange", onVis);
+                showButton(href);
+            }
+        }
+        document.addEventListener("visibilitychange", onVis);
+        setTimeout(function () {
+            document.removeEventListener("visibilitychange", onVis);
+            if (document.visibilityState === "visible") showButton(href);
+        }, 2500);
     }
 
     check();

@@ -26,6 +26,7 @@ static NSArray<NSString *> *gPhrases;
 static NSMutableDictionary<NSString *, NSNumber *> *gSeen;   // phrase → times already acted on in this request
 static void (^gHit)(NSString *phrase);
 static BOOL gOn;
+static BOOL gWantOn;
 
 static NSString *CLDSpFold(NSString *s) {
     s = [s.lowercaseString stringByReplacingOccurrencesOfString:@"ё" withString:@"е"];
@@ -96,10 +97,10 @@ static void CLDSpFeed(void) {
     static float buf[16384];
     uint32_t rate = 0;
     size_t n = CLDSponsorAudioRead(&gCursor, buf, sizeof buf / sizeof buf[0], &rate);
-    if (rate < 8000 || rate > 192000) return;
+    if (!n || rate < 8000 || rate > 192000) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (rate != gRate || (!gReq && now - gReqAt > 1.0) || (gReq && now - gReqAt > 50)) { gRate = rate; CLDSpStartRequest(); gReqAt = now; }
-    if (!n || !gReq) return;
+    if (!gReq) return;
     AVAudioFormat *fmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:rate channels:1 interleaved:NO];
     if (!fmt) return;
     AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)n];
@@ -131,6 +132,7 @@ BOOL CLDSponsorSpeechPossible(NSArray<NSString *> *phrases) {
 
 // Starts / stops the listener (main queue). `phrases` as the user wrote them.
 void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NSString *phrase)) {
+    gWantOn = on;
     NSMutableArray *folded = [NSMutableArray array];
     for (NSString *p in phrases) { NSString *f = CLDSpFold(p); if (f.length >= 3) [folded addObject:f]; }
     gPhrases = folded;
@@ -146,6 +148,7 @@ void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NS
             if (st == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
                 [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus s) {
                     dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!gWantOn) return;
                         if (s == SFSpeechRecognizerAuthorizationStatusAuthorized) CLDSponsorSpeechRun(YES, phrases, onHit);
                         else CLDLog(@"sponsor phrase: speech recognition not allowed");
                     });
@@ -163,10 +166,14 @@ void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NS
         dispatch_source_set_event_handler(gFeed, ^{ CLDSpFeed(); });
         dispatch_resume(gFeed);
         CLDLog(@"sponsor phrase: listening for %lu phrase(s) on the phone", (unsigned long)folded.count);
-    } else if (!on && gFeed) {
-        dispatch_source_cancel(gFeed);
-        gFeed = nil;
+    } else if (!on) {
+        if (gFeed) {
+            dispatch_source_cancel(gFeed);
+            gFeed = nil;
+        }
         CLDSpStopRequest();
+        gRec = nil;
+        gHit = nil;
     }
 }
 

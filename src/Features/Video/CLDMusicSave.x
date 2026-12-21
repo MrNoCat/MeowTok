@@ -113,7 +113,11 @@ static NSString *CLDSanitizeFileStem(NSString *raw) {
         clean = [clean stringByReplacingOccurrencesOfString:@"  " withString:@" "];
     }
     while ([clean hasPrefix:@"."]) clean = [clean substringFromIndex:1];
-    if (clean.length > 90) clean = [[clean substringToIndex:90] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (clean.length > 90) {
+        NSRange r = [clean rangeOfComposedCharacterSequenceAtIndex:90];
+        NSUInteger cut = (r.location != NSNotFound) ? r.location : 90;
+        clean = [[clean substringToIndex:cut] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    }
     return clean.length ? clean : @"TikTok Track";
 }
 
@@ -388,13 +392,34 @@ static NSURL *CLDMusicTempDir(void) {
     return dir;
 }
 
-static void CLDFinalizeDownloadedAudio(NSData *rawData, NSURL *sourceURL, NSString *mimeType,
-                                       NSString *title, NSString *artist, NSString *fileStem,
-                                       void (^completion)(NSURL *fileURL, NSString *errMsg)) {
-    NSString *ext = CLDDetectAudioExt(rawData, sourceURL, mimeType);
+static BOOL CLDMusicIsAllowedLocalFile(NSURL *u) {
+    if (!u.isFileURL) return NO;
+    NSString *rp = u.URLByResolvingSymlinksInPath.path;
+    if (!rp.length) return NO;
+    NSString *tmp = [NSURL fileURLWithPath:NSTemporaryDirectory()].URLByResolvingSymlinksInPath.path;
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *rc = caches ? [NSURL fileURLWithPath:caches].URLByResolvingSymlinksInPath.path : nil;
+    if (tmp.length && ![tmp hasSuffix:@"/"]) tmp = [tmp stringByAppendingString:@"/"];
+    if (rc.length && ![rc hasSuffix:@"/"]) rc = [rc stringByAppendingString:@"/"];
+    return (tmp.length && [rp hasPrefix:tmp]) || (rc.length && [rp hasPrefix:rc]);
+}
+
+static void CLDFinalizeDownloadedFile(NSURL *rawFile, NSURL *sourceURL, NSString *mimeType,
+                                      NSString *title, NSString *artist, NSString *fileStem,
+                                      void (^completion)(NSURL *fileURL, NSString *errMsg)) {
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingFromURL:rawFile error:nil];
+    NSData *head = fh ? [fh readDataOfLength:32] : nil;
+    [fh closeFile];
+    NSString *ext = CLDDetectAudioExt(head, sourceURL, mimeType);
     NSURL *dir = CLDMusicTempDir();
 
     if ([ext isEqualToString:@"mp3"]) {
+        NSData *rawData = [NSData dataWithContentsOfURL:rawFile options:NSDataReadingMappedIfSafe error:nil];
+        [NSFileManager.defaultManager removeItemAtURL:rawFile error:nil];
+        if (!rawData.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, CLDL(@"Не удалось сохранить аудио")); });
+            return;
+        }
         NSData *tagged = CLDPrependID3v23IfNeeded(rawData, title, artist);
         NSURL *dest = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.mp3", fileStem]];
         [NSFileManager.defaultManager removeItemAtURL:dest error:nil];
@@ -407,17 +432,17 @@ static void CLDFinalizeDownloadedAudio(NSData *rawData, NSURL *sourceURL, NSStri
         return;
     }
 
-    // For m4a/mp4: write temp file and inspect if it contains a video track or needs iTunes metadata
-    NSURL *rawFile = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@_raw.%@", fileStem, ext]];
-    [NSFileManager.defaultManager removeItemAtURL:rawFile error:nil];
-    NSError *wErr = nil;
-    if (![rawData writeToURL:rawFile options:NSDataWritingAtomic error:&wErr]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, wErr.localizedDescription ?: CLDL(@"Не удалось сохранить аудио")); });
+    NSURL *workRaw = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@_raw_%@.%@", fileStem, NSUUID.UUID.UUIDString, ext]];
+    [NSFileManager.defaultManager removeItemAtURL:workRaw error:nil];
+    NSError *mErr = nil;
+    if (![NSFileManager.defaultManager moveItemAtURL:rawFile toURL:workRaw error:&mErr]) {
+        [NSFileManager.defaultManager removeItemAtURL:rawFile error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, mErr.localizedDescription ?: CLDL(@"Не удалось сохранить аудио")); });
         return;
     }
 
     if ([ext isEqualToString:@"m4a"]) {
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:rawFile options:nil];
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:workRaw options:nil];
         NSArray<AVAssetTrack *> *audioTracks = [asset tracksWithMediaType:AVMediaTypeAudio];
         if (audioTracks.count > 0) {
             AVAssetExportSession *exp = [AVAssetExportSession exportSessionWithAsset:asset presetName:AVAssetExportPresetAppleM4A];
@@ -443,14 +468,14 @@ static void CLDFinalizeDownloadedAudio(NSData *rawData, NSURL *sourceURL, NSStri
                 }
                 exp.metadata = meta;
                 [exp exportAsynchronouslyWithCompletionHandler:^{
-                    [NSFileManager.defaultManager removeItemAtURL:rawFile error:nil];
                     if (exp.status == AVAssetExportSessionStatusCompleted) {
+                        [NSFileManager.defaultManager removeItemAtURL:workRaw error:nil];
                         dispatch_async(dispatch_get_main_queue(), ^{ completion(dest, nil); });
                     } else {
-                        // Fallback: write raw file directly as .m4a
+                        // Fallback: move workRaw directly without holding raw bytes in RAM
                         NSURL *fb = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.m4a", fileStem]];
                         [NSFileManager.defaultManager removeItemAtURL:fb error:nil];
-                        [rawData writeToURL:fb options:NSDataWritingAtomic error:nil];
+                        [NSFileManager.defaultManager moveItemAtURL:workRaw toURL:fb error:nil];
                         dispatch_async(dispatch_get_main_queue(), ^{ completion(fb, nil); });
                     }
                 }];
@@ -461,9 +486,11 @@ static void CLDFinalizeDownloadedAudio(NSData *rawData, NSURL *sourceURL, NSStri
 
     NSURL *dest = [dir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@", fileStem, ext]];
     [NSFileManager.defaultManager removeItemAtURL:dest error:nil];
-    [NSFileManager.defaultManager moveItemAtURL:rawFile toURL:dest error:nil];
+    [NSFileManager.defaultManager moveItemAtURL:workRaw toURL:dest error:nil];
     dispatch_async(dispatch_get_main_queue(), ^{ completion(dest, nil); });
 }
+
+static const unsigned long long kCLDMusicMaxBytes = 50ULL * 1024ULL * 1024ULL;
 
 static void CLDDownloadAudioFromURLList(NSArray<NSURL *> *urls, NSUInteger idx,
                                         NSString *title, NSString *artist, NSString *fileStem,
@@ -477,27 +504,52 @@ static void CLDDownloadAudioFromURLList(NSArray<NSURL *> *urls, NSUInteger idx,
     }
     NSURL *u = urls[idx];
     if (u.isFileURL) {
-        NSData *d = [NSData dataWithContentsOfURL:u];
-        if (d.length > 1024) {
-            CLDFinalizeDownloadedAudio(d, u, nil, title, artist, fileStem, completion);
-            return;
-        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            if (CLDMusicIsAllowedLocalFile(u)) {
+                unsigned long long sz = [[NSFileManager.defaultManager attributesOfItemAtPath:u.path error:nil] fileSize];
+                if (sz > 1024 && sz <= kCLDMusicMaxBytes) {
+                    NSURL *staged = [CLDMusicTempDir() URLByAppendingPathComponent:[NSString stringWithFormat:@"local_%@.bin", NSUUID.UUID.UUIDString]];
+                    [NSFileManager.defaultManager removeItemAtURL:staged error:nil];
+                    if ([NSFileManager.defaultManager copyItemAtURL:u toURL:staged error:nil]) {
+                        CLDFinalizeDownloadedFile(staged, u, nil, title, artist, fileStem, completion);
+                        return;
+                    }
+                }
+            }
+            CLDDownloadAudioFromURLList(urls, idx + 1, title, artist, fileStem, hud, completion);
+        });
+        return;
+    }
+
+    NSURL *safeURL = u;
+    if ([safeURL.scheme.lowercaseString isEqualToString:@"http"]) {
+        NSURLComponents *cc = [NSURLComponents componentsWithURL:safeURL resolvingAgainstBaseURL:NO];
+        cc.scheme = @"https";
+        if (cc.URL) safeURL = cc.URL;
+    }
+    if (!CLDIsSafeHTTPSURL(safeURL)) {
         CLDDownloadAudioFromURLList(urls, idx + 1, title, artist, fileStem, hud, completion);
         return;
     }
 
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:safeURL];
     req.timeoutInterval = 25.0;
     [req setValue:@"TikTok 48.1.0 rv:481032 (iPhone; iOS 18.0; en_US) Cronet" forHTTPHeaderField:@"User-Agent"];
-    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+    [[NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        if (!err && code >= 200 && code < 300 && data.length > 2048) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [hud setProgress:0.55]; });
-            CLDFinalizeDownloadedAudio(data, u, resp.MIMEType, title, artist, fileStem, completion);
-        } else {
-            CLDLog(@"music download failed (%ld, %lu bytes) for %@: %@", (long)code, (unsigned long)data.length, u.host, err.localizedDescription);
-            CLDDownloadAudioFromURLList(urls, idx + 1, title, artist, fileStem, hud, completion);
+        unsigned long long sz = loc ? [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize] : 0;
+        if (!err && loc && code >= 200 && code < 300 && sz > 2048 && sz <= kCLDMusicMaxBytes &&
+            (resp.expectedContentLength < 0 || (unsigned long long)resp.expectedContentLength <= kCLDMusicMaxBytes)) {
+            NSURL *staged = [CLDMusicTempDir() URLByAppendingPathComponent:[NSString stringWithFormat:@"dl_%@.bin", NSUUID.UUID.UUIDString]];
+            [NSFileManager.defaultManager removeItemAtURL:staged error:nil];
+            if ([NSFileManager.defaultManager moveItemAtURL:loc toURL:staged error:nil]) {
+                dispatch_async(dispatch_get_main_queue(), ^{ [hud setProgress:0.55]; });
+                CLDFinalizeDownloadedFile(staged, safeURL, resp.MIMEType, title, artist, fileStem, completion);
+                return;
+            }
         }
+        CLDLog(@"music download failed (%ld, %llu bytes) for %@: %@", (long)code, sz, safeURL.host, err.localizedDescription);
+        CLDDownloadAudioFromURLList(urls, idx + 1, title, artist, fileStem, hud, completion);
     }] resume];
 }
 
@@ -1207,6 +1259,9 @@ static CLDSpotifyTokenHarvester *gSpotifyHarvester = nil;
 
 - (void)userContentController:(__unused WKUserContentController *)ucc didReceiveScriptMessage:(WKScriptMessage *)message {
     if (self.finished || ![message.body isKindOfClass:NSDictionary.class]) return;
+    if (!message.frameInfo.isMainFrame) return;
+    WKSecurityOrigin *org = message.frameInfo.securityOrigin;
+    if (![org.protocol.lowercaseString isEqualToString:@"https"] || !CLDHostMatchesDomain(org.host, @"open.spotify.com")) return;
     NSDictionary *d = (NSDictionary *)message.body;
     NSString *tok = [d[@"token"] isKindOfClass:NSString.class] ? d[@"token"] : nil;
     BOOL anon = [d[@"anon"] boolValue];
@@ -1232,7 +1287,7 @@ static CLDSpotifyTokenHarvester *gSpotifyHarvester = nil;
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     NSString *scheme = action.request.URL.scheme.lowercaseString;
-    if ([scheme isEqualToString:@"spotify"] || [scheme isEqualToString:@"itms-apps"] || [scheme isEqualToString:@"itms-appss"]) {
+    if (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"about"]) {
         decisionHandler(WKNavigationActionPolicyCancel);
         return;
     }
@@ -2144,16 +2199,20 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     [_spinner stopAnimating];
+    NSURL *u = webView.URL;
+    BOOL isHttps = [u.scheme.lowercaseString isEqualToString:@"https"];
+    NSString *host = u.host.lowercaseString ?: @"";
     if (_warmingMusicCookies) {
-        NSString *host = webView.URL.host.lowercaseString ?: @"";
-        if ([host containsString:@"music.yandex"]) {
+        if (isHttps && CLDHostMatchesDomain(host, @"music.yandex.ru")) {
             [self captureCookiesAndFinishWithToken:_capturedToken];
             return;
         }
     }
-    NSString *tok = [self extractAccessTokenFromURL:webView.URL];
-    if (tok.length) {
-        [self beginWarmMusicCookiesForToken:tok];
+    if (isHttps && (CLDHostMatchesDomain(host, @"yandex.ru") || CLDHostMatchesDomain(host, @"yandex.net"))) {
+        NSString *tok = [self extractAccessTokenFromURL:u];
+        if (tok.length) {
+            [self beginWarmMusicCookiesForToken:tok];
+        }
     }
 }
 
@@ -2217,7 +2276,7 @@ static void CLDYandexFetchPlaylists(void (^completion)(NSString *uid, NSArray<NS
         }
         [NSUserDefaults.standardUserDefaults setObject:uid forKey:kPrefYMUID];
 
-        NSURL *plURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.music.yandex.net/users/%@/playlists/list", uid]];
+        NSURL *plURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.music.yandex.net/users/%@/playlists/list", CLDEncodeQueryValue(uid)]];
         if (!plURL) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, nil, YES); });
             return;
@@ -2253,7 +2312,7 @@ static void CLDYandexFetchPlaylists(void (^completion)(NSString *uid, NSArray<NS
 static void CLDYandexCreatePlaylist(NSString *uid, NSString *title, void (^completion)(NSNumber *kind, NSString *createdTitle)) {
     NSString *token = CLDMusicLoadSecret(kPrefYMToken) ?: @"";
     if (!uid.length || !token.length) { completion(nil, nil); return; }
-    NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.music.yandex.net/users/%@/playlists/create", uid]];
+    NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.music.yandex.net/users/%@/playlists/create", CLDEncodeQueryValue(uid)]];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
     req.HTTPMethod = @"POST";
     req.timeoutInterval = 10.0;
@@ -2496,7 +2555,6 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
             NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
             NSString *respStr = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"";
             if (code == 401 || code == 403) {
-                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                 dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, YES, CLDL(@"Нужно войти в Яндекс заново")); });
                 return;
             }
@@ -2505,8 +2563,9 @@ static void CLDYandexUploadMultipart(NSString *postTarget, NSURL *fileURL, NSStr
             NSString *errVal = CLDExtractErrorFromJSON(obj);
             BOOL ok = (!e && code >= 200 && code < 300 && !errVal.length &&
                        (!resVal.length || [resVal isEqualToString:@"CREATED"] || [resVal isEqualToString:@"UPLOADED"] || [respStr containsString:@"CREATED"]));
-            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
-            if (!ok) {
+            if (ok) {
+                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+            } else {
                 CLDLog(@"yandex ugc post failed (HTTP %ld): %@", (long)code, e.localizedDescription ?: @"");
             }
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -2623,6 +2682,8 @@ static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSStr
                             if (ok) {
                                 CLDDownloadHUD *h2 = [CLDDownloadHUD showInKeyWindow];
                                 CLDYandexUploadAudioToPlaylist(fileURL, kind, playlistTitle, h2, NO);
+                            } else {
+                                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                             }
                         });
                         return;
@@ -2640,20 +2701,31 @@ static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSStr
                                           symbols:@[@"square.and.arrow.down", @"music.note.list", @"person.crop.circle"]
                                       destructive:-1
                                            onPick:^(NSInteger idx) {
-                            if (idx == 0) [CLDMusicDocPicker.shared exportFile:fileURL from:CLDMusicTopVC() completion:nil];
-                            else if (idx == 1) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            if (idx == 0) {
+                                [CLDMusicDocPicker.shared exportFile:fileURL from:CLDMusicTopVC() completion:^(__unused BOOL saved) {
+                                    [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+                                }];
+                            } else if (idx == 1) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                                 CLDYandexPickPlaylist(^(BOOL ok) {
                                     if (ok) {
                                         NSNumber *nk = [NSUserDefaults.standardUserDefaults objectForKey:kPrefYMPlaylistKind];
                                         NSString *nt = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMPlaylistTitle] ?: @"MeowTok";
                                         CLDYandexUploadAudioToPlaylist(fileURL, nk, nt, [CLDDownloadHUD showInKeyWindow], NO);
+                                    } else {
+                                        [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                                     }
                                 });
                             });
                             else if (idx == 2) CLDYandexPresentLogin(^(BOOL ok) {
                                 if (ok) CLDYandexUploadAudioToPlaylist(fileURL, kind, playlistTitle, [CLDDownloadHUD showInKeyWindow], NO);
+                                else [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                             });
+                            else {
+                                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+                            }
                         }];
+                    } else {
+                        [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                     }
                     return;
                 }
@@ -2734,9 +2806,11 @@ static void CLDDownloadToFilesOnly(id musicModel, id aweme, NSString *fallbackQu
         [hud dismiss];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [CLDMusicDocPicker.shared exportFile:fileURL from:CLDMusicRootVC() completion:^(BOOL saved) {
+                NSString *fname = fileURL.lastPathComponent;
+                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                 if (saved) {
                     CLDDownloadHUD *h2 = [CLDDownloadHUD showInKeyWindow];
-                    [h2 finishWithTitle:CLDL(@"Аудио сохранено") subtitle:fileURL.lastPathComponent];
+                    [h2 finishWithTitle:CLDL(@"Аудио сохранено") subtitle:fname];
                 }
             }];
         });
@@ -2774,11 +2848,16 @@ static void CLDDownloadAndDispatchYandex(id musicModel, id aweme, NSString *fall
             [hud finishWithTitle:CLDL(@"Трек скачан") subtitle:CLDL(@"Выбери плейлист Яндекс Музыки")];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 CLDYandexPickPlaylist(^(BOOL ready) {
-                    if (!ready) return;
+                    if (!ready) {
+                        [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+                        return;
+                    }
                     NSNumber *nk = [NSUserDefaults.standardUserDefaults objectForKey:kPrefYMPlaylistKind];
                     NSString *nt = [NSUserDefaults.standardUserDefaults stringForKey:kPrefYMPlaylistTitle] ?: @"MeowTok";
                     if (nk) {
                         CLDYandexUploadAudioToPlaylist(fileURL, nk, nt, [CLDDownloadHUD showInKeyWindow], YES);
+                    } else {
+                        [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                     }
                 });
             });

@@ -145,9 +145,16 @@ struct ProfileSheet: View {
                         }
                         .card(padding: 14)
                     }
-                    if let tg = user.tg, let url = URL(string: "https://t.me/\(tg)") {
-                        Link(destination: url) { Label("Telegram", systemImage: "paperplane.fill") }
-                            .buttonStyle(PrimaryButtonStyle())
+                    if let rawTg = user.tg {
+                        let handle = rawTg.hasPrefix("@") ? String(rawTg.dropFirst()) : rawTg
+                        let valid = handle.count >= 3 && handle.count <= 64 && handle.unicodeScalars.allSatisfy {
+                            let v = $0.value
+                            return (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 95
+                        }
+                        if valid, let url = URL(string: "https://t.me/\(handle)") {
+                            Link(destination: url) { Label("Telegram", systemImage: "paperplane.fill") }
+                                .buttonStyle(PrimaryButtonStyle())
+                        }
                     }
                 }
                 .padding(.horizontal, 16)

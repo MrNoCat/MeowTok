@@ -88,15 +88,30 @@ static void CLDGrantCheck(void) {
 + (void)tick:(__unused NSTimer *)t { @try { CLDGrantCheck(); } @catch (__unused NSException *e) {} }
 @end
 
+static NSTimer *gGrantTimer;
+static void CLDGrantSyncTimer(BOOL active) {
+    if (active && !gGrantTimer) {
+        gGrantTimer = [NSTimer timerWithTimeInterval:30 target:CLDGrantClock.class selector:@selector(tick:) userInfo:nil repeats:YES];
+        gGrantTimer.tolerance = 5;
+        [NSRunLoop.mainRunLoop addTimer:gGrantTimer forMode:NSRunLoopCommonModes];
+    } else if (!active && gGrantTimer) {
+        [gGrantTimer invalidate];
+        gGrantTimer = nil;
+    }
+}
+
 __attribute__((constructor)) static void CLDGrantNoticeInit(void) {
     gLaunchTime = CACurrentMediaTime();
     dispatch_async(dispatch_get_main_queue(), ^{
         if (CLDModDisabled()) return;
-        NSTimer *t = [NSTimer timerWithTimeInterval:30 target:CLDGrantClock.class selector:@selector(tick:) userInfo:nil repeats:YES];
-        t.tolerance = 5;
-        [NSRunLoop.mainRunLoop addTimer:t forMode:NSRunLoopCommonModes];
+        CLDGrantSyncTimer(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            CLDGrantSyncTimer(NO);
+        }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) {
+            CLDGrantSyncTimer(YES);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [CLDGrantClock tick:nil]; });
         }];
     });

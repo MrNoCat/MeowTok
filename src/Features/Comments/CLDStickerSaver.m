@@ -181,16 +181,27 @@ static void CLDFramesToMP4(NSArray<UIImage *> *frames, NSArray<NSNumber *> *dela
             if (!in.readyForMoreMediaData || w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
             CVPixelBufferRef pb = CLDPixelBuffer(useFrames[i], size);
             if (pb) { [ad appendPixelBuffer:pb withPresentationTime:CMTimeMakeWithSeconds(t, 600)]; CVPixelBufferRelease(pb); }
-            t += i < useDelays.count ? [useDelays[i] doubleValue] : 0.1;
+            double step = (i < useDelays.count) ? [useDelays[i] doubleValue] : 0.1;
+            t += MAX(step, 1.0 / 60.0);
         }
     }
-    [in markAsFinished];
-    [w endSessionAtSourceTime:CMTimeMakeWithSeconds(t, 600)];
-    [w finishWritingWithCompletionHandler:^{
-        BOOL ok = (w.status == AVAssetWriterStatusCompleted);
-        if (!ok) [NSFileManager.defaultManager removeItemAtURL:out error:nil];
-        if (done) done(ok ? out : nil);
-    }];
+    if (w.status != AVAssetWriterStatusWriting) {
+        [NSFileManager.defaultManager removeItemAtURL:out error:nil];
+        if (done) done(nil);
+        return;
+    }
+    @try {
+        [in markAsFinished];
+        [w endSessionAtSourceTime:CMTimeMakeWithSeconds(t, 600)];
+        [w finishWritingWithCompletionHandler:^{
+            BOOL ok = (w.status == AVAssetWriterStatusCompleted);
+            if (!ok) [NSFileManager.defaultManager removeItemAtURL:out error:nil];
+            if (done) done(ok ? out : nil);
+        }];
+    } @catch (__unused NSException *e) {
+        [NSFileManager.defaultManager removeItemAtURL:out error:nil];
+        if (done) done(nil);
+    }
 }
 
 // Video → GIF (≤ 15 fps, ≤ 480 px, ≤ 10 s).
@@ -246,7 +257,7 @@ static NSURL *CLDFramesToGIF(NSArray<UIImage *> *frames, NSArray<NSNumber *> *de
 
 static void CLDToPhotos(NSURL *file, BOOL video, void (^done)(BOOL)) {
     [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus st) {
-        if (st != PHAuthorizationStatusAuthorized && st != PHAuthorizationStatusLimited) {
+        if (st == PHAuthorizationStatusDenied) {
             [NSFileManager.defaultManager removeItemAtURL:file error:nil];
             if (done) done(NO);
             return;
@@ -266,10 +277,19 @@ static BOOL CLDIsAllowedLocalCacheFile(NSURL *url) {
     if (!url.isFileURL) return NO;
     NSString *p = url.URLByResolvingSymlinksInPath.path;
     if (!p.length) return NO;
-    NSString *tmp = [NSURL fileURLWithPath:NSTemporaryDirectory()].URLByResolvingSymlinksInPath.path;
-    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *cachesReal = caches ? [NSURL fileURLWithPath:caches].URLByResolvingSymlinksInPath.path : nil;
-    return (tmp.length && [p hasPrefix:tmp]) || (cachesReal.length && [p hasPrefix:cachesReal]);
+    NSArray<NSString *> *roots = @[
+        NSTemporaryDirectory() ?: @"",
+        NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: @"",
+        NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject ?: @"",
+    ];
+    for (NSString *r in roots) {
+        if (!r.length) continue;
+        NSString *real = [NSURL fileURLWithPath:r].URLByResolvingSymlinksInPath.path;
+        if (!real.length) continue;
+        if (![real hasSuffix:@"/"]) real = [real stringByAppendingString:@"/"];
+        if ([p hasPrefix:real]) return YES;
+    }
+    return NO;
 }
 
 // asVideo: MP4 to Photos; else a GIF (Photos keeps it animated).

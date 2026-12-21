@@ -298,12 +298,19 @@ static NSArray<NSArray *> *CLDFrameColorPresets(void) {
     }
     NSString *fid = nil;
     if (self.editFID) {
-        [CLDRegistry.shared updateCustomFrame:self.editFID title:_title style:_style c1:_c1 c2:_c2 spin:_spin];
-        fid = self.editFID;
+        BOOL ok = [CLDRegistry.shared updateCustomFrame:self.editFID title:_title style:_style c1:_c1 c2:_c2 spin:_spin];
+        fid = ok ? self.editFID : nil;
     } else {
         fid = [CLDRegistry.shared createCustomFrameTitled:_title style:_style c1:_c1 c2:_c2 spin:_spin];
     }
     [[UINotificationFeedbackGenerator new] notificationOccurred:fid ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+    if (!fid) {
+        _saving = NO;
+        self.navigationItem.rightBarButtonItem.enabled = YES;
+        [CLDSheet showActionsFrom:self title:CLDL(@"Не получилось") subtitle:CLDL(@"Проверь права или токен сервера.")
+                          actions:@[CLDL(@"Ок")] symbols:@[@"xmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+        return;
+    }
     if (self.onSaved) self.onSaved(fid);
     [self.navigationController popViewControllerAnimated:YES];
 }
@@ -662,7 +669,10 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
             NSDictionary *info = [CLDRegistry.shared frameInfoForUID:self.uid];
             if (granted.count || info) {
                 NSDictionary *visInfo = info ?: (granted.count ? [CLDRegistry.shared frameDefForID:granted.firstObject] : nil);
-                NSString *mainTitle = visInfo[@"title"] ?: visInfo[@"frame"] ?: CLDL(@"Рамка");
+                NSString *rawTitle = visInfo[@"title"];
+                NSString *rawFID = visInfo[@"frame"];
+                NSString *mainTitle = (rawTitle.length && ![rawTitle isEqualToString:@"_own"]) ? rawTitle
+                    : (rawFID.length && ![rawFID isEqualToString:@"_own"] ? rawFID : CLDL(@"Своя рамка"));
                 c.textLabel.text = granted.count > 1
                     ? [NSString stringWithFormat:@"%@ (+%lu)", mainTitle, (unsigned long)(granted.count - 1)]
                     : mainTitle;
@@ -857,6 +867,12 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 - (void)toggleRec { [self toggleRecBad:NO]; }
 - (void)toggleRecBad:(BOOL)bad {
     if (_busy) return;
+    if (!CLDRegistry.shared.hasPublishToken) {
+        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+        [CLDSheet showActionsFrom:self title:CLDL(@"Нет токена сервера") subtitle:CLDL(@"Задай токен записи сервера в разделе «Сервер».")
+                          actions:@[CLDL(@"Ок")] symbols:@[@"xmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+        return;
+    }
     __weak typeof(self) ws = self;
     void (^done)(BOOL, NSString *) = ^(BOOL ok, NSString *msg) {
         CLDAdminUserViewController *s = ws;
@@ -1343,8 +1359,15 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     NSString *by = [r granterSummaryForUID:u];
     NSDate *at = [r lastGrantForUID:u];
     if (by) [parts addObject:at ? [NSString stringWithFormat:@"%@ · %@", by, CLDAgo(at)] : by];
-    NSDictionary *fi = _snapFrames[u];
-    if (fi) [parts addObject:[NSString stringWithFormat:@"✦ %@", fi[@"title"] ?: fi[@"frame"]]];
+        NSDictionary *fi = _snapFrames[u];
+        if (fi) {
+            NSString *ft = fi[@"title"];
+            if (!ft.length || [ft isEqualToString:@"_own"]) {
+                NSString *ff = fi[@"frame"];
+                ft = (ff.length && ![ff isEqualToString:@"_own"]) ? ff : CLDL(@"Своя рамка");
+            }
+            [parts addObject:[NSString stringWithFormat:@"✦ %@", ft]];
+        }
     NSDictionary *rec = _snapRecs[u];
     if (rec) [parts addObject:CLDSocialRecIsBad(rec) ? CLDL(@"не рекомендовано") : CLDL(@"рекомендуемый")];
     if (!parts.count) [parts addObject:u];
@@ -1433,7 +1456,11 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     __weak typeof(self) ws = self;
     [CLDSheet showTextFieldFrom:self title:CLDL(@"UID аккаунта TikTok") placeholder:CLDL(@"например 6912345678901234567") text:nil onDone:^(NSString *text) {
         NSString *uid = [CLDRegistry normalizeUID:text];
-        if (uid) [ws openUID:uid name:[CLDRegistry.shared nameForUID:uid]];
+        if (uid.length >= 5) {
+            [ws openUID:uid name:[CLDRegistry.shared nameForUID:uid]];
+        } else {
+            [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+        }
     }];
 }
 

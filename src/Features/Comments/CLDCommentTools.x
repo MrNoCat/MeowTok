@@ -25,6 +25,7 @@
 #import <Photos/Photos.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDTheme.h"
@@ -236,6 +237,7 @@ static const void *kTranslateBtnKey = &kTranslateBtnKey;
 
 #pragma mark - Rows: translate new ones, remember authors for copy, picture long-press
 
+static os_unfair_lock gRecentAuthorsLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSString *> *gRecentAuthors;   // display names of comment rows seen lately
 
 static void CLDNoteAuthor(id comment) {
@@ -246,9 +248,18 @@ static void CLDNoteAuthor(id comment) {
         if ([n isKindOfClass:NSString.class] && [(NSString *)n length]) [names addObject:n];
     }
     if (!names.count) return;
+    os_unfair_lock_lock(&gRecentAuthorsLock);
     if (!gRecentAuthors) gRecentAuthors = [NSMutableArray array];
     for (NSString *n in names) { [gRecentAuthors removeObject:n]; [gRecentAuthors addObject:n]; }
     while (gRecentAuthors.count > 200) [gRecentAuthors removeObjectAtIndex:0];
+    os_unfair_lock_unlock(&gRecentAuthorsLock);
+}
+
+static NSArray<NSString *> *CLDRecentAuthorsSnapshot(void) {
+    os_unfair_lock_lock(&gRecentAuthorsLock);
+    NSArray<NSString *> *snap = gRecentAuthors ? [gRecentAuthors copy] : @[];
+    os_unfair_lock_unlock(&gRecentAuthorsLock);
+    return snap;
 }
 
 @interface CLDPhotoSaver : NSObject <UIGestureRecognizerDelegate>
@@ -345,17 +356,24 @@ static void CLDAutoExpandRowIfNeeded(UIView *row, id comment) {
     UIButton *btn = CLDFindExpandButton(row, 6);
     if (!btn) return;
 
-    if (!gAutoExpandedCIDs) gAutoExpandedCIDs = [NSMutableSet set];
-    if (gAutoExpandedCIDs.count > 500) [gAutoExpandedCIDs removeAllObjects];
-    if (cid.length) [gAutoExpandedCIDs addObject:cid];
-    if (comment) objc_setAssociatedObject(comment, kAutoExpandedObjKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
     __weak UIButton *wbtn = btn;
+    __weak UIView *wrow = row;
+    __weak id wComment = comment;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIButton *sb = wbtn;
-        if (sb && sb.window && !sb.hidden && sb.alpha >= 0.05) {
-            @try { [sb sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (__unused NSException *e) {}
+        UIView *sr = wrow;
+        id sc = wComment;
+        if (!sb || !sr || !sb.window || sb.hidden || sb.alpha < 0.05 || ![sb isDescendantOfView:sr]) return;
+        // Verify cell wasn't recycled to a different comment before tapping
+        if (cid.length && sc) {
+            NSString *curCID = [CLDKV(sc, @"commentID") description] ?: [CLDKV(sc, @"cid") description];
+            if (curCID.length && ![curCID isEqualToString:cid]) return;
         }
+        if (!gAutoExpandedCIDs) gAutoExpandedCIDs = [NSMutableSet set];
+        if (gAutoExpandedCIDs.count > 500) [gAutoExpandedCIDs removeAllObjects];
+        if (cid.length) [gAutoExpandedCIDs addObject:cid];
+        if (sc) objc_setAssociatedObject(sc, kAutoExpandedObjKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        @try { [sb sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (__unused NSException *e) {}
     });
 }
 
@@ -366,6 +384,7 @@ static void CLDAutoExpandRowIfNeeded(UIView *row, id comment) {
     %orig;
     @try {
         id cm = CLDKV(self, @"commentModel");
+        CLDNoteAuthor(cm);
         if (gTranslateAll) CLDQueueComment(cm);
         CLDAutoExpandRowIfNeeded(((UITableViewCell *)self).contentView, cm);
     } @catch (__unused NSException *e) {}
@@ -623,7 +642,8 @@ static NSString *CLDStripAuthorPrefix(NSString *s) {
         }
     }
     NSUInteger cut = NSNotFound;
-    for (NSString *n in gRecentAuthors)   // longest author name the text starts with
+    NSArray<NSString *> *authors = CLDRecentAuthorsSnapshot();
+    for (NSString *n in authors)   // longest author name the text starts with
         if ([body hasPrefix:n] && (cut == NSNotFound || n.length > cut)) cut = n.length;
     BOOL known = cut != NSNotFound;
     if (!known && at) {
@@ -639,6 +659,8 @@ static NSString *CLDStripAuthorPrefix(NSString *s) {
         if (c == ':' || c == 0xFF1A) colon = YES;
     }
     if (j >= body.length) return s;                // nothing but the name: keep it
+    // Only strip unknown @prefix when it has an explicit colon (never strip a real @mention at start of comment!)
+    if (!known && !colon) return s;
     if (!at && !(known && colon)) return s;       // "Name text…" may just be a sentence
     return [body substringFromIndex:j];
 }
@@ -652,7 +674,8 @@ static id CLDStripAny(id v) {
     return [a attributedSubstringFromRange:NSMakeRange(a.length - t.length, t.length)];
 }
 
-static BOOL gInCommentCopy = NO;   // main thread: inside TikTok's comment copy
+static BOOL gInCommentCopy = NO;     // main thread: inside TikTok's comment copy
+static BOOL gCopyAlreadyStripped = NO;
 
 // Outside the copy operation (another copy path): "@Name: text" where Name is the author of a
 // comment row seen lately.
@@ -660,7 +683,7 @@ static BOOL CLDLooksLikeCommentCopy(NSString *s) {
     if (![s isKindOfClass:NSString.class] || s.length < 4 || [s characterAtIndex:0] != '@') return NO;
     NSRange c = [s rangeOfString:@": "];
     if (c.location == NSNotFound || c.location < 2 || c.location > 64) return NO;
-    return [gRecentAuthors containsObject:[s substringWithRange:NSMakeRange(1, c.location - 1)]];
+    return [CLDRecentAuthorsSnapshot() containsObject:[s substringWithRange:NSMakeRange(1, c.location - 1)]];
 }
 
 static void CLDCopyNote(NSString *how, id in, id out) {
@@ -674,7 +697,7 @@ static void CLDCopyNote(NSString *how, id in, id out) {
 - (void)setString:(NSString *)string {
     NSString *use = string;
     @try {
-        if (gInCommentCopy || (NSThread.isMainThread && CLDLooksLikeCommentCopy(string))) {
+        if (!gCopyAlreadyStripped && (gInCommentCopy || (NSThread.isMainThread && CLDLooksLikeCommentCopy(string)))) {
             use = CLDStripAuthorPrefix(string);
             CLDCopyNote(gInCommentCopy ? @"pasteboard (op)" : @"pasteboard", string, use);
         }
@@ -683,7 +706,7 @@ static void CLDCopyNote(NSString *how, id in, id out) {
 }
 - (void)setItems:(NSArray *)items {
     NSArray *use = items;
-    if (gInCommentCopy && [items isKindOfClass:NSArray.class]) {
+    if (!gCopyAlreadyStripped && gInCommentCopy && [items isKindOfClass:NSArray.class]) {
         NSMutableArray *out = [NSMutableArray array];
         for (id item in items) {
             if (![item isKindOfClass:NSDictionary.class]) { [out addObject:item]; continue; }
@@ -715,11 +738,13 @@ static void CLDInstallCopyHooks(void) {
     };
     if (ok(m2, 4)) {
         gCopy2 = method_setImplementation(m2, imp_implementationWithBlock(^(id cls, id content, id ident) {
+            id stripped = CLDStripAny(content);
             gInCommentCopy = NSThread.isMainThread;
+            gCopyAlreadyStripped = (stripped != content);
             @try {
-                CLDCopyNote(@"op", content, CLDStripAny(content));
-                ((void (*)(id, SEL, id, id))gCopy2)(cls, NSSelectorFromString(@"copyContent:identifier:"), CLDStripAny(content), ident);
-            } @finally { gInCommentCopy = NO; }
+                CLDCopyNote(@"op", content, stripped);
+                ((void (*)(id, SEL, id, id))gCopy2)(cls, NSSelectorFromString(@"copyContent:identifier:"), stripped, ident);
+            } @finally { gInCommentCopy = NO; gCopyAlreadyStripped = NO; }
         }));
     }
     if (ok(m3, 5)) {
@@ -728,9 +753,10 @@ static void CLDInstallCopyHooks(void) {
             id tk = c == content ? token : CLDStripAny(token);
             CLDCopyNote(@"op+token", content, c);
             gInCommentCopy = NSThread.isMainThread;
+            gCopyAlreadyStripped = (c != content);
             @try {
                 ((void (*)(id, SEL, id, id, id))gCopy3)(cls, NSSelectorFromString(@"copyContent:tokenText:identifier:"), c, tk, ident);
-            } @finally { gInCommentCopy = NO; }
+            } @finally { gInCommentCopy = NO; gCopyAlreadyStripped = NO; }
         }));
     }
     CLDLog(@"copy-no-at: hooks %d/%d", gCopy2 != NULL, gCopy3 != NULL);

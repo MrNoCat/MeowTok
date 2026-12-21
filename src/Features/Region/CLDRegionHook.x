@@ -39,6 +39,7 @@
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDRegionHook.h"
+#import "CLDSafeKV.h"
 
 // code, mcc_mnc (first 3 = MCC, rest = MNC), carrier name, IANA time zone.
 // Ported from the reference's 58-country table. No "ru" entry (the source has none).
@@ -894,7 +895,7 @@ NSString *CLDRegionRealAwemeRegion(id aweme) {
         Class awemeCls = NSClassFromString(@"AWEAwemeModel");
         if (gOrigAwemeRegion && awemeCls && [aweme isKindOfClass:awemeCls])
             return ((NSString *(*)(id, SEL))gOrigAwemeRegion)(aweme, NSSelectorFromString(@"region"));
-        return [aweme respondsToSelector:@selector(valueForKey:)] ? [aweme valueForKey:@"region"] : nil;
+        return CLDSafeKV(aweme, @"region");
     } @catch (__unused NSException *e) { return nil; }
 }
 static void CLDInstallModelRegionHooks(void) {
@@ -1281,9 +1282,11 @@ static void CLDPatchRequestObject(id req) {
     }
 }
 
+static os_unfair_lock gTTNetFilterLock = OS_UNFAIR_LOCK_INIT;
 static BOOL gTTNetFilterInstalled = NO;
 static void CLDInstallTTNetRequestFilter(void) {
-    if (gTTNetFilterInstalled) return;
+    os_unfair_lock_lock(&gTTNetFilterLock);
+    if (gTTNetFilterInstalled) { os_unfair_lock_unlock(&gTTNetFilterLock); return; }
     SEL sAdd = NSSelectorFromString(@"addRequestFilterBlock:");
     id nm = nil;
     for (NSString *cn in @[@"TTNetworkManager", @"TTNetworkManagerChromium"]) {
@@ -1298,8 +1301,9 @@ static void CLDInstallTTNetRequestFilter(void) {
         }
         if (nm) break;
     }
-    if (!nm) return;
+    if (!nm) { os_unfair_lock_unlock(&gTTNetFilterLock); return; }
     gTTNetFilterInstalled = YES;
+    os_unfair_lock_unlock(&gTTNetFilterLock);
     void (^filter)(id) = ^(id req) {
         @try { CLDPatchRequestObject(req); } @catch (__unused NSException *e) {}
     };

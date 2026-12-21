@@ -8,8 +8,6 @@ Run: python meowtok-patcher/web_patcher.py
 
 import argparse
 import atexit
-from email.parser import BytesParser
-from email.policy import default as email_default_policy
 import http.server
 import json
 import os
@@ -235,26 +233,32 @@ form.addEventListener('submit', async (e) => {
 });
 
 async function poll(id) {
-  const r = await fetch('/api/status/' + encodeURIComponent(id));
-  const j = await r.json();
-  logBox.textContent = (j.logs || []).join('\\n');
-  logBox.scrollTop = logBox.scrollHeight;
-  barFill.style.width = (j.progress || 0) + '%';
-  if (j.state === 'running') {
-    setTimeout(() => poll(id), 450);
-  } else if (j.state === 'done') {
-    statusTitle.textContent = 'Готово!';
-    barFill.style.width = '100%';
-    resultBox.textContent = '';
-    const a = document.createElement('a');
-    a.className = 'dl';
-    a.href = '/api/download/' + encodeURIComponent(id);
-    a.textContent = '⬇ Скачать ' + (j.filename || 'MeowTok.ipa');
-    resultBox.appendChild(a);
-    btn.disabled = false;
-  } else {
-    statusTitle.textContent = 'Ошибка сборки';
-    showError(j.error || 'Неизвестная ошибка');
+  try {
+    const r = await fetch('/api/status/' + encodeURIComponent(id));
+    const j = await r.json();
+    logBox.textContent = (j.logs || []).join('\\n');
+    logBox.scrollTop = logBox.scrollHeight;
+    barFill.style.width = (j.progress || 0) + '%';
+    if (j.state === 'running') {
+      setTimeout(() => poll(id), 450);
+    } else if (j.state === 'done') {
+      statusTitle.textContent = 'Готово!';
+      barFill.style.width = '100%';
+      resultBox.textContent = '';
+      const a = document.createElement('a');
+      a.className = 'dl';
+      a.href = '/api/download/' + encodeURIComponent(id);
+      a.textContent = '⬇ Скачать ' + (j.filename || 'MeowTok.ipa');
+      resultBox.appendChild(a);
+      btn.disabled = false;
+    } else {
+      statusTitle.textContent = 'Ошибка сборки';
+      showError(j.error || 'Неизвестная ошибка');
+      btn.disabled = false;
+    }
+  } catch (err) {
+    statusTitle.textContent = 'Ошибка соединения';
+    showError(err && err.message ? err.message : 'Потеряна связь с локальным патчером');
     btn.disabled = false;
   }
 }
@@ -349,40 +353,153 @@ def _run_job(job_id: str, params: dict) -> None:
         JOB_SEMAPHORE.release()
 
 
-def _stream_multipart_to_dir(rfile, ctype: str, clen: int, job_dir: Path):
-    """Stream multipart/form-data body to a bounded spooled temp file before parsing parts."""
+def _extract_boundary(ctype: str) -> bytes:
     if "\r" in ctype or "\n" in ctype or not ctype.lower().startswith("multipart/form-data"):
         raise ValueError("Invalid Content-Type header")
-    with tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, dir=str(job_dir)) as tmp:
-        tmp.write(f"Content-Type: {ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8"))
-        remaining = clen
-        while remaining > 0:
+    m = re.search(r'boundary=(?:"([^"]+)"|([^;\s]+))', ctype, flags=re.IGNORECASE)
+    if not m:
+        raise ValueError("Missing multipart boundary")
+    b = (m.group(1) or m.group(2) or "").strip()
+    if not b or len(b) > 128:
+        raise ValueError("Invalid multipart boundary")
+    return b.encode("ascii", errors="strict")
+
+
+def _parse_part_headers(header_blob: bytes):
+    name = None
+    fname = None
+    for line in header_blob.decode("utf-8", errors="replace").split("\r\n"):
+        if line.lower().startswith("content-disposition:"):
+            mn = re.search(r'\bname="([^"]*)"', line)
+            if mn:
+                name = mn.group(1)
+            mf = re.search(r'\bfilename="([^"]*)"', line)
+            if mf:
+                fname = mf.group(1)
+    return name, fname
+
+
+def _stream_multipart_to_dir(rfile, ctype: str, clen: int, job_dir: Path):
+    """Stream multipart/form-data parts directly to disk in O(1) memory (never buffers 1 GiB IPA in RAM)."""
+    boundary = _extract_boundary(ctype)
+    first_delim = b"--" + boundary
+    delim = b"\r\n--" + boundary
+    keep_tail = len(delim) + 4
+
+    remaining = clen
+    buf = bytearray()
+
+    def fill(min_bytes: int) -> bool:
+        nonlocal remaining
+        while len(buf) < min_bytes and remaining > 0:
             chunk = rfile.read(min(1024 * 1024, remaining))
             if not chunk:
                 raise ValueError("Unexpected EOF while reading upload")
-            tmp.write(chunk)
+            buf.extend(chunk)
             remaining -= len(chunk)
-        tmp.seek(0)
-        msg = BytesParser(policy=email_default_policy).parse(tmp)
-        fields = {}
-        ipa_path = None
-        mod_path = None
-        for part in msg.iter_parts():
-            name = part.get_param("name", header="content-disposition")
-            fname = part.get_filename()
-            payload = part.get_payload(decode=True) or b""
-            if name == "ipa_file" and fname and payload:
-                ipa_path = str(job_dir / "input.ipa")
-                with open(ipa_path, "wb") as out:
-                    out.write(payload)
-            elif name == "mod_file" and fname and payload:
-                safe_mod = _safe_filename(fname, "mod.zip")
-                mod_path = str(job_dir / safe_mod)
-                with open(mod_path, "wb") as out:
-                    out.write(payload)
-            elif name:
-                fields[name] = payload.decode("utf-8", errors="replace").strip()
-        return fields, ipa_path, mod_path
+        return len(buf) >= min_bytes
+
+    fill(len(first_delim) + 2)
+    idx = buf.find(first_delim)
+    if idx < 0:
+        raise ValueError("Malformed multipart body: opening boundary not found")
+    del buf[: idx + len(first_delim)]
+
+    fields: Dict[str, str] = {}
+    ipa_path = None
+    mod_path = None
+    part_count = 0
+
+    while True:
+        fill(2)
+        if buf[:2] == b"--":
+            break
+        if buf[:2] != b"\r\n":
+            raise ValueError("Malformed multipart boundary delimiter")
+        del buf[:2]
+
+        part_count += 1
+        if part_count > 64:
+            raise ValueError("Too many multipart fields")
+
+        # Read part headers (capped at 64 KiB)
+        hdr_end = -1
+        while True:
+            hdr_end = buf.find(b"\r\n\r\n")
+            if hdr_end >= 0:
+                break
+            if len(buf) > 65536:
+                raise ValueError("Multipart part headers too large")
+            if remaining <= 0:
+                raise ValueError("Unexpected EOF in multipart headers")
+            fill(len(buf) + min(4096, remaining))
+
+        hdr_blob = bytes(buf[:hdr_end])
+        del buf[: hdr_end + 4]
+        name, fname = _parse_part_headers(hdr_blob)
+
+        out_file = None
+        out_path = None
+        field_buf = bytearray() if not fname else None
+        written = 0
+        if name == "ipa_file" and fname:
+            out_path = str(job_dir / "input.ipa")
+            out_file = open(out_path, "wb")
+        elif name == "mod_file" and fname:
+            safe_mod = _safe_filename(fname, "mod.zip")
+            out_path = str(job_dir / f"mod_{safe_mod}")
+            out_file = open(out_path, "wb")
+
+        try:
+            while True:
+                pos = buf.find(delim)
+                if pos >= 0:
+                    chunk_out = bytes(buf[:pos])
+                    if out_file is not None:
+                        out_file.write(chunk_out)
+                        written += len(chunk_out)
+                    elif field_buf is not None and len(field_buf) + len(chunk_out) <= 65536:
+                        field_buf.extend(chunk_out)
+                    del buf[: pos + len(delim)]
+                    break
+                if len(buf) > keep_tail:
+                    flush_n = len(buf) - keep_tail
+                    chunk_out = bytes(buf[:flush_n])
+                    if out_file is not None:
+                        out_file.write(chunk_out)
+                        written += len(chunk_out)
+                    elif field_buf is not None and len(field_buf) + len(chunk_out) <= 65536:
+                        field_buf.extend(chunk_out)
+                    del buf[:flush_n]
+                if remaining <= 0:
+                    raise ValueError("Unexpected EOF before closing multipart boundary")
+                fill(len(buf) + min(1024 * 1024, remaining))
+        finally:
+            if out_file is not None:
+                out_file.close()
+
+        if out_path is not None:
+            if written > 0:
+                if name == "ipa_file":
+                    ipa_path = out_path
+                elif name == "mod_file":
+                    mod_path = out_path
+            else:
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+        elif name and field_buf is not None:
+            fields[name] = field_buf.decode("utf-8", errors="replace").strip()
+
+    # Drain any tiny trailing epilogue bytes cleanly
+    while remaining > 0:
+        chunk = rfile.read(min(65536, remaining))
+        if not chunk:
+            break
+        remaining -= len(chunk)
+
+    return fields, ipa_path, mod_path
 
 
 class PatcherHandler(http.server.BaseHTTPRequestHandler):
@@ -398,11 +515,12 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
 
     def _allowed_hosts(self) -> set:
         bind_host, bind_port = self.server.server_address[:2]
-        if bind_host in ("127.0.0.1", "localhost", "::1"):
+        if bind_host in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "::"):
             return {
                 f"127.0.0.1:{bind_port}",
                 f"localhost:{bind_port}",
                 f"[::1]:{bind_port}",
+                f"{bind_host}:{bind_port}",
             }
         return {f"{bind_host}:{bind_port}", bind_host}
 
@@ -424,7 +542,8 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
         if not self._check_host_header():
             self.send_error(403, "Invalid Host header")
             return
-        if self.path == "/" or self.path.startswith("/?"):
+        req_path = self.path.split("?", 1)[0]
+        if req_path == "/":
             raw = HTML_PAGE.replace("__CSRF_TOKEN__", CSRF_TOKEN).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -440,8 +559,8 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
 
-        if self.path.startswith("/api/status/"):
-            job_id = self.path.split("/")[-1]
+        if req_path.startswith("/api/status/"):
+            job_id = req_path.split("/")[-1]
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
                 snap = None if not job else {
@@ -457,8 +576,8 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, snap)
             return
 
-        if self.path.startswith("/api/download/"):
-            job_id = self.path.split("/")[-1]
+        if req_path.startswith("/api/download/"):
+            job_id = req_path.split("/")[-1]
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
                 if not job or job.get("state") != "done" or not job.get("output"):
@@ -468,18 +587,15 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
                 fname = _safe_filename(job.get("filename", ""), "MeowTok.ipa")
                 job["downloading"] = job.get("downloading", 0) + 1
             try:
-                if not os.path.isfile(path):
-                    self.send_error(404, "IPA not ready")
-                    return
-                size = os.path.getsize(path)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
-                self.send_header("Content-Length", str(size))
-                self.end_headers()
                 with open(path, "rb") as f:
+                    size = os.fstat(f.fileno()).st_size
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
                     shutil.copyfileobj(f, self.wfile, length=1024 * 1024)
             except FileNotFoundError:
                 self.send_error(404, "IPA not ready")
@@ -546,8 +662,8 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
                     "created_at": time.time(),
                     "downloading": 0,
                 }
-            registered = True
             threading.Thread(target=_run_job, args=(job_id, params), daemon=True).start()
+            registered = True
             self._send_json(200, {"job_id": job_id})
         except ValueError as e:
             self._send_json(400, {"error": str(e)})

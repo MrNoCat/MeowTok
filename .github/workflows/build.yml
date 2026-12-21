@@ -22,6 +22,7 @@ permissions:
 jobs:
   build-all-ipas:
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     permissions:
       contents: read
     outputs:
@@ -113,6 +114,7 @@ jobs:
 
       - name: Build MeowPatcher.ipa (iOS Patcher app)
         run: |
+          set -euo pipefail
           if ! bash patcher/scripts/build-patcher.sh; then
             grep -E "error:|fatal error:|Undefined symbols|ld: " patcher/build.log | head -n 15 | sed 's/^/::error::/'
             exit 1
@@ -218,7 +220,7 @@ jobs:
           }
           EOF
           (cd dist/mod-stage && zip -q -r "../meowtok-mod-${VER}.zip" .)
-          unzip -l "dist/meowtok-mod-${VER}.zip" | head -35
+          unzip -l "dist/meowtok-mod-${VER}.zip" | sed -n '1,35p'
 
       - name: Build MeowTok.ipa (patched TikTok mod .ipa)
         env:
@@ -233,7 +235,7 @@ jobs:
             # Reuse the SHA-256 verified pyzule-rw archive downloaded in the previous step
             pip3 install -q "$RUNNER_TEMP/pyzule.zip"
             TIKTOK_IPA="$RUNNER_TEMP/TikTok.ipa"
-            curl -fL --proto '=https' --proto-redir '=https' --retry 3 -o "$TIKTOK_IPA" "$IPA_URL"
+            curl -fL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 30 --max-time 600 --max-filesize 1610612736 -o "$TIKTOK_IPA" "$IPA_URL"
             bash build/repack.sh "$TIKTOK_IPA"
             cp build/out/MeowTok_*.ipa dist/
             bash build/repack.sh "$TIKTOK_IPA" --trollstore
@@ -251,18 +253,18 @@ jobs:
           echo "patcher_ver=${PATCHER_VER}" >> "$GITHUB_OUTPUT"
           MOD_ZIP="meowtok-mod-${MOD_VER}.zip"
           MOD_SHA=$(sha256sum "dist/${MOD_ZIP}" | awk '{print $1}')
-          cat > dist/release_notes.txt <<NOTES
-          MeowTok ${MOD_VER} & MeowPatcher ${PATCHER_VER} (by @m3owmeres)
-
-          tiktok: 48.1.0
-          sha256 ${MOD_ZIP}: ${MOD_SHA}
-
+          {
+            printf 'MeowTok %s & MeowPatcher %s (by @m3owmeres)\n\n' "$MOD_VER" "$PATCHER_VER"
+            printf 'tiktok: 48.1.0\n'
+            printf 'sha256 %s: %s\n\n' "$MOD_ZIP" "$MOD_SHA"
+            cat <<'NOTES'
           Что нового:
           • **Новый крупный Expressive Bento UI настроек MeowTok** — никаких мелких элементов: 3 крупные верхние пилюли (`Канал`, `Патчер`, `GitHub`), просторная сетка быстрых переключателей 2×2 (`Призрак`, `Автоогонёк`, `Удалённые сообщения`, `Конаты` со спрайтами на волне и яркой пастельной заливкой при включении)
           • **Обновлённый виджет «Оформление»** — крупная фигурная кнопка шрифта `Aa`, капсула с 5 градиентными акцентами, большие пилюли тем (`Material 3`, `Liquid Glass`, `NOTHING`) и отдельная кнопка `❄️ Новогодняя тема`
           • **Асимметричная Bento-сетка «Разделы» и «Другое»** — высокий «Профиль», пастельная «Лента и видео», индиго «Чаты», широкий баннер «Приколы» с Конатами на волне, «Приватность», «Бейджи», «Экспорт и импорт» и «Диагностика» с гигантскими фоновыми знаками
           • **Крупные подразделы «Лента и видео» и «Огонёк»** — обновлённое превью ленты, 48 pt сегменты, зеркальные Bento-тумблеры («Без рекламы» с перечёркнутым Ads и «Анти-HDR»), статус-пилюли и сплит-карточки `Кому?` / `Время`, увеличенная типографика всех строк (`16.5 pt`) и иконок (`42×42 pt`)
           NOTES
+          } | sed 's/^          //' > dist/release_notes.txt
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -272,6 +274,7 @@ jobs:
 
   verify-l10n-and-patcher:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -287,6 +290,7 @@ jobs:
 
   zsign-asan-ubsan:
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:

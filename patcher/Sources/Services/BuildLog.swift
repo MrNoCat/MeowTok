@@ -76,6 +76,15 @@ enum BuildLog {
         }
     }
 
+    static func stopMainThreadWatch() {
+        watchQueue.async {
+            watchTimer?.cancel()
+            watchTimer = nil
+            stall = nil
+            watchUntil = Date.distantPast
+        }
+    }
+
     static func add(_ line: String) {
         let now = Date()
         queue.async {

@@ -60,6 +60,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         CLDTheme *t = CLDTheme.shared;
         BOOL lightCard = t.nothingLight;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.accessibilityViewIsModal = YES;
         CGFloat r = 1, g = 0, b = 0, a = 1;
         if (initial) {
             CGFloat w = 0;
@@ -76,12 +77,21 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
         [self addSubview:_dim];
         _card = [UIView new];
         _card.layer.name = @"cld.cpCard";
-        _card.backgroundColor = t.surface ?: (lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1]);
+        BOOL glassCard = (t.design == CLDDesignGlass);
+        _card.backgroundColor = glassCard ? [[UIColor alloc] initWithWhite:0.08 alpha:0.78]
+            : (t.surface ?: (lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1]));
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
         _card.layer.borderWidth = 1.0;
-        _card.layer.borderColor = (t.design == CLDDesignNothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.24]).CGColor;
+        _card.layer.borderColor = (t.design == CLDDesignNothing ? t.hairline : (glassCard ? [[UIColor alloc] initWithWhite:1 alpha:0.22] : [t.accentBright colorWithAlphaComponent:0.24])).CGColor;
         _card.clipsToBounds = YES;
+        if (glassCard) {
+            UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:NO interactive:NO]];
+            ev.frame = _card.bounds;
+            ev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            ev.userInteractionEnabled = NO;
+            [_card insertSubview:ev atIndex:0];
+        }
         [self addSubview:_card];
         _title = [UILabel new];
         _title.text = title.length ? title : CLDL(@"Цвет");
@@ -147,21 +157,19 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
             [_card addSubview:d];
             [_dots addObject:d];
         }
-        UIColor *acc = t.accentBright;
+        UIColor *btnBg = t.controlOn;
         _ok = [UIButton buttonWithType:UIButtonTypeSystem];
         [_ok setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
         _ok.titleLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
-        _ok.backgroundColor = acc;
-        CGFloat ar = 0, ag = 0, ab = 0, aa = 1;
-        [acc getRed:&ar green:&ag blue:&ab alpha:&aa];
-        [_ok setTitleColor:(ar * 299 + ag * 587 + ab * 114) / 1000 > 0.59 ? [[UIColor alloc] initWithRed:0.11 green:0.17 blue:0.14 alpha:1] : UIColor.whiteColor forState:UIControlStateNormal];
+        _ok.backgroundColor = btnBg;
+        [_ok setTitleColor:t.controlOnFg forState:UIControlStateNormal];
         _ok.layer.cornerRadius = 20;
         [_ok addTarget:self action:@selector(done) forControlEvents:UIControlEventTouchUpInside];
         [_card addSubview:_ok];
         _cancel = [UIButton buttonWithType:UIButtonTypeSystem];
         [_cancel setTitle:CLDL(@"Отмена") forState:UIControlStateNormal];
         _cancel.titleLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
-        [_cancel setTitleColor:acc forState:UIControlStateNormal];
+        [_cancel setTitleColor:btnBg forState:UIControlStateNormal];
         [_cancel addTarget:self action:@selector(cancel) forControlEvents:UIControlEventTouchUpInside];
         [_card addSubview:_cancel];
         [self paint];
@@ -178,6 +186,7 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     m.layer.shadowOpacity = 0.45;
     m.layer.shadowRadius = 2;
     m.layer.shadowOffset = CGSizeZero;
+    m.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, size, size)].CGPath;
     return m;
 }
 - (UIColor *)color {
@@ -257,8 +266,16 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     [[UISelectionFeedbackGenerator new] selectionChanged];
     [UIView animateWithDuration:0.25 animations:^{ [self paint]; }];
 }
+- (BOOL)accessibilityPerformEscape {
+    [self cancel];
+    return YES;
+}
 - (void)present {
     [self layoutIfNeeded];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        _dim.alpha = 1; _card.alpha = 1; _card.transform = CGAffineTransformIdentity;
+        return;
+    }
     _dim.alpha = 0; _card.alpha = 0;
     _card.transform = CGAffineTransformMakeScale(0.92, 0.92);
     [UIView animateWithDuration:0.18 animations:^{ self->_dim.alpha = 1; self->_card.alpha = 1; }];
@@ -269,6 +286,11 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     if (_closing) return;
     _closing = YES;
     self.userInteractionEnabled = NO;
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [self removeFromSuperview];
+        if (after) after();
+        return;
+    }
     [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
         self->_dim.alpha = 0; self->_card.alpha = 0;
         self->_card.transform = CGAffineTransformMakeScale(0.95, 0.95);

@@ -61,7 +61,7 @@ CLDNewYearPalette CLDNewYearCurrentPalette(void) {
                 .bg0         = 0x060E1C,
                 .surface     = 0x0D1B33,
                 .surface2    = 0x142747,
-                .secondary   = 0x6EE7B7,
+                .secondary   = 0x0D9488,
                 .frost       = 0xE8F6FF,
                 .textPrimary = 0xF0F8FF,
                 .textMuted   = 0x94B4D4,
@@ -1163,7 +1163,7 @@ CAEmitterLayer *CLDNewYearMakeSnowLayer(CGRect bounds, NSInteger density) {
     em.masksToBounds = YES;
 
     float mul = (density == 0) ? 0.48f : (density == 2 ? 1.75f : 1.0f);
-    if (CLDPerfMode() || NSProcessInfo.processInfo.lowPowerModeEnabled) mul *= 0.45f;
+    if (CLDPerfMode() || NSProcessInfo.processInfo.lowPowerModeEnabled || UIAccessibilityIsReduceMotionEnabled()) mul *= 0.45f;
 
     UIImage *softFlake = CLDNewYearSnowflakeImage(14, NO);
     UIImage *crystalFlake = CLDNewYearSnowflakeImage(24, YES);
@@ -1596,19 +1596,25 @@ UIView *CLDNewYearMakeLivePreviewView(void) {
 }
 
 - (void)pauseSnow:(BOOL)paused {
-    if (_snow) _snow.birthRate = paused ? 0.0f : 1.0f;
+    if (_snow) {
+        _snow.birthRate = paused ? 0.0f : 1.0f;
+        _snow.speed = paused ? 0.0f : 1.0f;
+    }
 }
 
 - (void)syncDecorations {
     CGRect b = self.view.bounds;
     if (b.size.width < 40 || b.size.height < 40) return;
 
-    BOOL snowOn = CLDNewYearSnowEnabled();
-    BOOL garOn = CLDNewYearGarlandEnabled();
+    BOOL snowOn = CLDNewYearSnowEnabled() && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL landscape = b.size.width > b.size.height;
+    BOOL garOn = CLDNewYearGarlandEnabled() && !landscape;
     NSInteger dens = CLDNewYearSnowDensity();
     NSInteger pal = CLDNewYearPaletteIndex();
     CGFloat topInset = self.view.safeAreaInsets.top;
-    CGFloat wantGarY = topInset >= 44.0 ? (topInset - 14.0) : MAX(0, topInset - 4.0);
+    // Below status bar on flat-top phones (SE/8: safeTop=20) so it never covers the clock;
+    // tucked gently around the notch/island on modern phones (safeTop>=44).
+    CGFloat wantGarY = topInset >= 44.0 ? (topInset - 14.0) : MAX(topInset + 2.0, 22.0);
     BOOL garMoved = _garland && fabs(_garland.frame.origin.y - wantGarY) > 1.0;
 
     if (!garOn) {
@@ -1645,6 +1651,7 @@ void CLDNewYearRefreshGlobalOverlay(void) {
             if (gOverlayWin) {
                 gOverlayWin.hidden = YES;
                 gOverlayWin.rootViewController = nil;
+                gOverlayWin.windowScene = nil;
                 gOverlayWin = nil;
                 gOverlayVC = nil;
             }
@@ -1659,7 +1666,11 @@ void CLDNewYearRefreshGlobalOverlay(void) {
         }
         if (!scene) return;
         if (!gOverlayWin || gOverlayWin.windowScene != scene) {
-            gOverlayWin.hidden = YES;
+            if (gOverlayWin) {
+                gOverlayWin.hidden = YES;
+                gOverlayWin.rootViewController = nil;
+                gOverlayWin.windowScene = nil;
+            }
             gOverlayWin = [[CLDNewYearPassthroughWindow alloc] initWithWindowScene:scene];
             gOverlayWin.windowLevel = UIWindowLevelStatusBar - 1;
             gOverlayWin.backgroundColor = UIColor.clearColor;

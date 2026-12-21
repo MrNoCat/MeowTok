@@ -141,6 +141,7 @@ static UIImage *CLDDecodeImageData(NSData *d) {
 @property (nonatomic, strong) CLDDownloadHUD *hud;
 @property (nonatomic, assign) long long expectedBytes;   // fallback when server omits length
 @property (nonatomic, assign) BOOL busy;
+@property (nonatomic, assign) BOOL abortedForLimit;
 @property (nonatomic, copy)   NSString *audioFileName;   // non-nil = this download is the sound
 @property (nonatomic, strong) NSMutableArray<NSString *> *videoFallbacks;   // 2.1.1: next URLs if a file has no sound
 @end
@@ -229,12 +230,17 @@ static NSMutableSet *gSavers;
 // a bigger one still downloads. The height comes from TikTok's gear name («normal_1080_0», «adapt_540_1»).
 static NSInteger CLDGearHeight(NSString *gear) {
     if (![gear isKindOfClass:NSString.class]) return 0;
-    NSInteger best = 0;
+    static const NSInteger kStdHeights[] = { 240, 360, 480, 540, 576, 720, 1080, 1440, 2160 };
+    NSInteger stdBest = 0, firstPlausible = 0;
     for (NSString *part in [gear componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet]) {
+        if (!part.length) continue;
         NSInteger v = part.integerValue;
-        if (v >= 240 && v <= 4320) best = MAX(best, v);
+        for (size_t i = 0; i < sizeof(kStdHeights) / sizeof(kStdHeights[0]); i++) {
+            if (v == kStdHeights[i]) stdBest = MAX(stdBest, v);
+        }
+        if (!firstPlausible && v >= 240 && v <= 2160) firstPlausible = v;
     }
-    return best;
+    return stdBest ?: firstPlausible;
 }
 + (NSArray<NSString *> *)videoURLCandidatesForAweme:(AWEAwemeModel *)aweme {
     NSMutableOrderedSet<NSString *> *out = [NSMutableOrderedSet orderedSet];
@@ -276,7 +282,11 @@ static NSInteger CLDGearHeight(NSString *gear) {
             }
             if (cap && ha != hb && fitA && fitB) return ha > hb ? NSOrderedAscending : NSOrderedDescending;   // the largest that fits
             double ra = [a[@"r"] doubleValue], rb = [b[@"r"] doubleValue];
-            if (rate == 2) return [@(ra) compare:@(rb)];
+            if (rate == 2) {
+                double ea = ra > 0 ? ra : 1e18;
+                double eb = rb > 0 ? rb : 1e18;
+                return [@(ea) compare:@(eb)];
+            }
             if (rate == 1) return [@(fabs(ra - median)) compare:@(fabs(rb - median))];
             return [@(rb) compare:@(ra)];
         }];
@@ -400,6 +410,7 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     if (!CLDHasFreeDiskSpace(needSpace)) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Недостаточно места на диске")]; return; }
 
     self.busy = YES;
+    self.abortedForLimit = NO;
     self.expectedBytes = expected;
     self.hud = [CLDDownloadHUD showInKeyWindow];
     [self.hud setTitle:title subtitle:subtitle];
@@ -429,7 +440,7 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     return NO;
 }
 
-- (void)finishBusy { self.busy = NO; self.hud = nil; self.videoFallbacks = nil; }
+- (void)finishBusy { self.busy = NO; self.abortedForLimit = NO; self.audioFileName = nil; self.hud = nil; self.videoFallbacks = nil; }
 
 #pragma mark - Photo posts
 
@@ -572,6 +583,7 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     int64_t limit = self.audioFileName ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
     if (total > limit || (expected > 0 && expected > limit)) {
         CLDLog(@"download aborted: size exceeded cap (%lld / %lld)", total, limit);
+        self.abortedForLimit = YES;
         [task cancel];
         return;
     }
@@ -590,34 +602,42 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
         [self finishBusy];
         return;
     }
-    // Move into tmp under a real extension (location is deleted when this returns).
-    NSString *name = self.audioFileName ?: [NSString stringWithFormat:@"meowtok_%@.mp4", NSUUID.UUID.UUIDString];
-    NSURL *dst = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name.lastPathComponent]];
+    // Move into tmp under a unique subdir for audio (prevents overwrite while share sheet is open).
+    BOOL isAudio = (self.audioFileName != nil);
+    NSURL *dst = nil;
+    if (isAudio) {
+        NSString *sub = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"meowtok_audio_%@", NSUUID.UUID.UUIDString]];
+        [NSFileManager.defaultManager createDirectoryAtPath:sub withIntermediateDirectories:YES attributes:nil error:nil];
+        dst = [NSURL fileURLWithPath:[sub stringByAppendingPathComponent:self.audioFileName.lastPathComponent]];
+    } else {
+        NSString *name = [NSString stringWithFormat:@"meowtok_%@.mp4", NSUUID.UUID.UUIDString];
+        dst = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name]];
+    }
     [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
     NSError *moveErr = nil;
     [NSFileManager.defaultManager moveItemAtURL:location toURL:dst error:&moveErr];
     if (moveErr) {
-        if (!self.audioFileName && [self tryNextVideoFallback]) return;
+        if (isAudio) [NSFileManager.defaultManager removeItemAtURL:dst.URLByDeletingLastPathComponent error:nil];
+        if (!isAudio && [self tryNextVideoFallback]) return;
         [self.hud failWithTitle:CLDL(@"Ошибка файла")];
         [self finishBusy];
         return;
     }
     unsigned long long fsize = [[NSFileManager.defaultManager attributesOfItemAtPath:dst.path error:nil] fileSize];
-    int64_t limit = self.audioFileName ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
+    int64_t limit = isAudio ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
     if (fsize < 4096 || (int64_t)fsize > limit) {
-        [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-        if (!self.audioFileName && [self tryNextVideoFallback]) return;
+        [NSFileManager.defaultManager removeItemAtURL:(isAudio ? dst.URLByDeletingLastPathComponent : dst) error:nil];
+        if (!isAudio && [self tryNextVideoFallback]) return;
         [self.hud failWithTitle:CLDL(@"Пустой файл с сервера")];
         [self finishBusy];
         return;
     }
-    BOOL isAudio = (self.audioFileName != nil);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         if (isAudio) {
             BOOL validAudio = CLDHasValidAudioHeader(dst);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!validAudio) {
-                    [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                    [NSFileManager.defaultManager removeItemAtURL:dst.URLByDeletingLastPathComponent error:nil];
                     [self.hud failWithTitle:CLDL(@"Некорректный аудиофайл")];
                     [self finishBusy];
                     return;
@@ -629,11 +649,12 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
         // Inspect media tracks off the main thread to avoid UI hangs on large MP4s.
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
         BOOL hasVideo = [asset tracksWithMediaType:AVMediaTypeVideo].count > 0;
+        BOOL hasAudio = [asset tracksWithMediaType:AVMediaTypeAudio].count > 0;
         BOOL photosOK = UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(dst.path);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if ((!hasVideo || !photosOK) && self.videoFallbacks.count > 0) {
-                CLDLog(@"download: stream video=%d photosOK=%d — trying fallback (%lu left)",
-                       hasVideo, photosOK, (unsigned long)self.videoFallbacks.count);
+            if ((!hasVideo || !hasAudio || !photosOK) && self.videoFallbacks.count > 0) {
+                CLDLog(@"download: stream video=%d audio=%d photosOK=%d — trying fallback (%lu left)",
+                       hasVideo, hasAudio, photosOK, (unsigned long)self.videoFallbacks.count);
                 if ([self tryNextVideoFallback]) {
                     [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
                     return;
@@ -669,6 +690,10 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if (error) {
         CLDLog(@"download failed: %@", error.localizedDescription);
+        if (self.abortedForLimit) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Файл слишком большой")]; [self finishBusy]; });
+            return;
+        }
         if (!self.audioFileName && [self tryNextVideoFallback]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка загрузки")]; [self finishBusy]; });
     }
@@ -681,15 +706,17 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.hud finishWithTitle:CLDL(@"Готово") subtitle:CLDL(@"выберите, куда сохранить")];
         [self finishBusy];
+        NSURL *cleanupDir = fileURL.URLByDeletingLastPathComponent;
+        BOOL ownedDir = [cleanupDir.lastPathComponent hasPrefix:@"meowtok_audio_"];
         UIViewController *top = [CLDDownloader topViewController];
         if (!top) {
-            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+            [NSFileManager.defaultManager removeItemAtURL:(ownedDir ? cleanupDir : fileURL) error:nil];
             CLDLog(@"audio: no presenter");
             return;
         }
         UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[ fileURL ] applicationActivities:nil];
         avc.completionWithItemsHandler = ^(__unused UIActivityType type, __unused BOOL done, __unused NSArray *items, __unused NSError *err) {
-            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
+            [NSFileManager.defaultManager removeItemAtURL:(ownedDir ? cleanupDir : fileURL) error:nil];
         };
         avc.popoverPresentationController.sourceView = top.view;
         avc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMaxY(top.view.bounds), 1, 1);

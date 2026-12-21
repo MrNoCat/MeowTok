@@ -24,9 +24,9 @@ static CLDAccentTokens TokensFromColor(UIColor *c) {
     // turned the top-row greys of the picker purple.
     BOOL grey = s < 0.08;
     if (grey) s = 0;
-    // 2.1.16 (owner: «добавь нормальный чёрный цвет акцента, а то серый всегда»): every colour was lifted to at least 60 %
-    // brightness, so a black pick came out grey. A black pick is black now (buttons black with white words, pages black).
-    if (grey && b < 0.15) return (CLDAccentTokens){ 0x000000, 0x2A2A2A, 0xFFFFFF, 0x000000, 0x0E0E0E, 0x161616 };
+    // 2.1.16: black pick keeps deep black pages/surfaces while using a legible light silver-white accentBright
+    // so switches, icons, and active buttons never disappear black-on-black.
+    if (grey && b < 0.15) return (CLDAccentTokens){ 0xEBEBEB, 0x2A2A2A, 0xFFFFFF, 0x000000, 0x0E0E0E, 0x161616 };
     return (CLDAccentTokens){ CLDHexHSB(h, grey ? 0 : MAX(s, 0.25), MAX(b, 0.6)), CLDHexHSB(h, s * 0.32, 0.95), CLDHexHSB(h, MIN(1, s + 0.2), 0.24),
                               CLDHexHSB(h, s * 0.45, 0.07), CLDHexHSB(h, s * 0.38, 0.13), CLDHexHSB(h, s * 0.34, 0.17) };
 }
@@ -39,7 +39,10 @@ static CLDAccentTokens CustomTokens(void) {
     NSString *s = [v isKindOfClass:NSString.class] ? (NSString *)v : @"";
     if (hasLast && [lastRaw isEqualToString:s]) return lastTok;
     unsigned hex = 0xA78BFA;
-    if (s.length) [[NSScanner scannerWithString:s] scanHexInt:&hex];
+    NSString *clean = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([clean hasPrefix:@"#"]) clean = [clean substringFromIndex:1];
+    if ([clean hasPrefix:@"0x"] || [clean hasPrefix:@"0X"]) clean = [clean substringFromIndex:2];
+    if (clean.length) [[NSScanner scannerWithString:clean] scanHexInt:&hex];
     lastRaw = [s copy];
     lastTok = TokensFromColor([CLDTheme colorFromHex:hex]);
     hasLast = YES;
@@ -167,13 +170,12 @@ static BOOL CLDAppearanceLight(void) {
 }
 - (UIColor *)controlOnFg {
     if (CLDDesignNow() == CLDDesignNothing) return self.bg;
-    if (CLDDesignNow() == CLDDesignGlass) return UIColor.whiteColor;
     CGFloat r = 0, g = 0, b = 0, a = 1;
     if ([self.accentBright getRed:&r green:&g blue:&b alpha:&a]) {
         CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
         if (lum < 0.52) return UIColor.whiteColor;
     }
-    return self.bg;
+    return CLDDesignNow() == CLDDesignGlass ? [CLDTheme colorFromHex:0x0A0A0C] : self.bg;
 }
 
 + (BOOL)hasNativeGlass { return NSClassFromString(@"UIGlassEffect") != nil; }
@@ -330,11 +332,13 @@ static BOOL CLDAppearanceLight(void) {
 - (CGFloat)cardRadius  {
     if (CLDDesignNow() == CLDDesignNothing) return 18;
     if (CLDDesignNow() == CLDDesignGlass) return 30;
-    id v = self.themed ? CLDThemeDict()[@"card"] : nil; return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 26; }
+    id v = self.themed ? CLDThemeDict()[@"card"] : nil;
+    return [v respondsToSelector:@selector(doubleValue)] ? MIN(40.0, MAX(0.0, [v doubleValue])) : 26; }
 - (CGFloat)groupRadius {
     if (CLDDesignNow() == CLDDesignNothing) return 12;
     if (CLDDesignNow() == CLDDesignGlass) return 22;
-    id v = self.themed ? CLDThemeDict()[@"group"] : nil; return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 18; }
+    id v = self.themed ? CLDThemeDict()[@"group"] : nil;
+    return [v respondsToSelector:@selector(doubleValue)] ? MIN(40.0, MAX(0.0, [v doubleValue])) : 18; }
 - (CGFloat)rowHeight   { return 58; }
 - (CGFloat)chipSize    { return 40; }
 

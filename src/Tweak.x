@@ -98,7 +98,7 @@ BOOL CLDModDisabled(void);
             @"pip.keep"           : @YES,
             @"emoji.font"         : @"",
             @"feature.feedTopTabs" : @NO,
-            @"comments.repost"    : @NO,
+            @"comments.repost"    : @YES,
             @"links.clipboard"    : @YES,
             @"offline.count"      : @0,
             @"comments.expandAll" : @NO,
@@ -146,8 +146,7 @@ BOOL CLDModDisabled(void);
         // comment repost. Read by their hooks as before.
         for (NSString *k in @[@"feature.profileBanner", @"pip.keep"])
             if (![CLDSettings.shared boolForKey:k]) [CLDSettings.shared setBool:YES forKey:k];
-        // 0.98: «Репост комментариев» is a switch again (on by default) — the experiment answer can be turned off.
-        if (![CLDSettings.shared objectForKey:@"comments.repost"]) [CLDSettings.shared setBool:YES forKey:@"comments.repost"];
+        // 0.98: «Репост комментариев» is on by default via registerDefaults above (user choice is preserved).
         // 0.72: «Скрывать «мысли»» comes on for everyone who already wears a frame (once; it can be switched off).
         if (![CLDSettings.shared objectForKey:@"avatar.hideThoughts"] && [CLDSettings.shared integerForKey:@"avatar.frame"] > 0)
             [CLDSettings.shared setBool:YES forKey:@"avatar.hideThoughts"];

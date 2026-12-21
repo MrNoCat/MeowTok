@@ -493,6 +493,7 @@ static void CLDPhotoHUDEnd(BOOL ok) {
         __block double p = 0.05;
         __block int ticks = 0;
         gPhotoTick = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(__unused NSTimer *t) {
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
             if (++ticks > 250) { CLDPhotoHUDEnd(NO); return; }
             p += (0.9 - p) * 0.08;
             [gPhotoHUD setProgress:p];
@@ -689,7 +690,7 @@ static void CLDSaveStickerImage(UIView *panel) {
         }];
     };
     [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus st) {
-        if (st == PHAuthorizationStatusAuthorized || st == PHAuthorizationStatusLimited) save();
+        if (st != PHAuthorizationStatusDenied) save();
         else dispatch_async(dispatch_get_main_queue(), ^{ [hud failWithTitle:CLDL(@"Нет доступа к галерее")]; });
     }];
 }

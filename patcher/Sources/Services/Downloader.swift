@@ -25,6 +25,8 @@ final class SafeHTTP: NSObject, URLSessionDataDelegate {
     private var buffer = Data()
     private var response: URLResponse?
     private var overflowed = false
+    private var cancelled = false
+    private var task: URLSessionDataTask?
     private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
     private let lock = NSLock()
 
@@ -46,19 +48,25 @@ final class SafeHTTP: NSObject, URLSessionDataDelegate {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { c in
                 worker.lock.lock()
-                if Task.isCancelled {
+                if Task.isCancelled || worker.cancelled {
                     worker.lock.unlock()
-                    session.finishTasksAndInvalidate()
+                    session.invalidateAndCancel()
                     c.resume(throwing: CancellationError())
                     return
                 }
                 worker.continuation = c
                 let t = session.dataTask(with: request)
+                worker.task = t
                 worker.lock.unlock()
                 t.resume()
                 session.finishTasksAndInvalidate()
             }
         } onCancel: {
+            worker.lock.lock()
+            worker.cancelled = true
+            let t = worker.task
+            worker.lock.unlock()
+            t?.cancel()
             session.invalidateAndCancel()
         }
     }
@@ -101,6 +109,7 @@ final class SafeHTTP: NSObject, URLSessionDataDelegate {
         lock.lock()
         let c = continuation
         continuation = nil
+        self.task = nil
         lock.unlock()
         guard let c else { return }
         if overflowed {

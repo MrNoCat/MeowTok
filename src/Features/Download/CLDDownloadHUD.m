@@ -118,7 +118,11 @@
 
 + (instancetype)showInKeyWindow {
     CLDDownloadHUD *hud = [CLDDownloadHUD new];
-    [hud build];
+    if (NSThread.isMainThread) {
+        [hud build];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ [hud build]; });
+    }
     return hud;
 }
 

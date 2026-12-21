@@ -164,6 +164,26 @@ static void CLDSheenStartTimerIfNeeded(void) {
             [gSheenTimer invalidate];
             gSheenTimer = nil;
         }];
+        [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            BOOL allowed = CLDFXAllowed() && CLDFXKey(@"nick.shimmer");
+            if (!allowed) {
+                [gSheenTimer invalidate];
+                gSheenTimer = nil;
+                for (UIView *l in gSheenLabels.allObjects) {
+                    CALayer *b = objc_getAssociatedObject(l, kSheenBoxKey);
+                    b.hidden = YES;
+                }
+            } else if (gSheenLabels.allObjects.count > 0) {
+                for (UIView *l in gSheenLabels.allObjects) {
+                    CALayer *b = objc_getAssociatedObject(l, kSheenBoxKey);
+                    b.hidden = NO;
+                }
+                CLDSheenStartTimerIfNeeded();
+            }
+        }];
     });
     if (!gSheenTimer && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
         gSheenTimer = [NSTimer timerWithTimeInterval:4.2 repeats:YES block:^(__unused NSTimer *t) { CLDSheenTick(); }];

@@ -26,6 +26,8 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <stdatomic.h>
+#import <os/lock.h>
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDAvatarHook.h"
@@ -34,27 +36,43 @@
 #import "CLDTheme.h"
 #import "CLDLoc.h"
 
-// «Прочитать всё» (CLDReadAll) is an explicit request to read on the server: the ghost mode
-// stands aside for a few seconds while it runs.
-static CFAbsoluteTime gGhostPausedUntil = 0;
-void CLDGhostPause(double seconds) { gGhostPausedUntil = CFAbsoluteTimeGetCurrent() + seconds; }
+// «Прочитать всё» (CLDReadAll) is an explicit request to read on the server: ONLY read-receipts
+// stand aside while it runs (online/typing/story/profile stay ghosted).
+static _Atomic double gGhostReadPausedUntil = 0.0;
+void CLDGhostPause(double seconds) {
+    atomic_store_explicit(&gGhostReadPausedUntil, CFAbsoluteTimeGetCurrent() + seconds, memory_order_release);
+}
 
 static BOOL CLDGhostOn(void) {
-    if (CFAbsoluteTimeGetCurrent() < gGhostPausedUntil) return NO;
     return [CLDSettings.shared boolForKey:@"feature.ghost"];
 }
 // 0.83 (owner: «сделай режим призрака более расширенным — выбирать, на что он действует»): every
 // kind has its own switch, ghost.<kind>; never set = on (the ghost as it always was).
 static BOOL CLDGhostFor(NSString *kind) {
     if (!CLDGhostOn()) return NO;
+    if ([kind isEqualToString:@"read"] &&
+        CFAbsoluteTimeGetCurrent() < atomic_load_explicit(&gGhostReadPausedUntil, memory_order_acquire)) {
+        return NO;
+    }
     id v = [CLDSettings.shared objectForKey:[@"ghost." stringByAppendingString:kind]];
     return !v || [v boolValue];
 }
 
 // The IM SDK's read operator, as last seen at work (weak) — CLDReadAll asks it to mark every
 // conversation read (-clientMarkAllConversationsAsReadWithSendToServer:).
+static os_unfair_lock gReadOpLock = OS_UNFAIR_LOCK_INIT;
 static __weak id gReadOperator;
-id CLDGhostReadOperator(void) { return gReadOperator; }
+static void CLDGhostSetReadOperator(id op) {
+    os_unfair_lock_lock(&gReadOpLock);
+    gReadOperator = op;
+    os_unfair_lock_unlock(&gReadOpLock);
+}
+id CLDGhostReadOperator(void) {
+    os_unfair_lock_lock(&gReadOpLock);
+    id op = gReadOperator;
+    os_unfair_lock_unlock(&gReadOpLock);
+    return op;
+}
 static BOOL CLDKeepDeleted(void) { return [CLDSettings.shared boolForKey:@"feature.keepDeleted"]; }
 
 static void CLDGhostNote(NSString *what) {
@@ -72,32 +90,32 @@ static void CLDGhostNote(NSString *what) {
 
 %hook TIMMessageMarkAsReadOperator
 - (void)clientMarkConversationAsRead:(id)c sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read"); server = NO; }
     %orig(c, server);
 }
 - (void)clientMarkConversationAsRead:(id)c tillMessagePullIndex:(long long)idx serverMessageID:(long long)mid sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read"); server = NO; }
     %orig(c, idx, mid, server);
 }
 - (long long)clientMarkAllConversationsAsReadWithSendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read all"); server = NO; }
     return %orig(server);
 }
 - (void)clientBatchMarkConversationsAsRead:(id)c sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read"); server = NO; }
     %orig(c, server);
 }
 - (void)p_clientUpdateReadIndexWithEntry:(id)e context:(id)ctx currentReadIndex:(long long)ri currentContentReadIndex:(long long)cri oldFakeUnreadCount:(long long)n sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read"); server = NO; }
     %orig(e, ctx, ri, cri, n, server);
 }
 - (void)p_clientBatchUpdateReadIndexWithUpdate:(id)u context:(id)ctx cidToOldFakeUnreadCountMap:(id)map sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read"); server = NO; }
     %orig(u, ctx, map, server);
 }
@@ -144,22 +162,22 @@ static void CLDGhostNote(NSString *what) {
 
 %hook TIMXMessageMarkAsReadOperator
 - (void)clientMarkConversationAsRead:(id)c sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read (TIMX)"); server = NO; }
     %orig(c, server);
 }
 - (void)clientMarkConversationAsRead:(id)c tillMessagePullIndex:(long long)idx serverMessageID:(long long)mid sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read (TIMX)"); server = NO; }
     %orig(c, idx, mid, server);
 }
 - (long long)clientMarkAllConversationsAsReadWithSendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read all (TIMX)"); server = NO; }
     return %orig(server);
 }
 - (void)clientBatchMarkConversationsAsRead:(id)c sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read batch (TIMX)"); server = NO; }
     %orig(c, server);
 }
@@ -171,17 +189,17 @@ static void CLDGhostNote(NSString *what) {
 
 %hook TIMOMessageMarkAsReadOperator
 - (void)clientMarkConversationAsRead:(id)c sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read (TIMO)"); server = NO; }
     %orig(c, server);
 }
 - (long long)clientMarkAllConversationsAsReadWithSendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read all (TIMO)"); server = NO; }
     return %orig(server);
 }
 - (void)clientBatchMarkConversationsAsRead:(id)c sendToServer:(BOOL)server {
-    gReadOperator = self;
+    CLDGhostSetReadOperator(self);
     if (server && CLDGhostFor(@"read")) { CLDGhostNote(@"read batch (TIMO)"); server = NO; }
     %orig(c, server);
 }
@@ -299,7 +317,7 @@ static void CLDRememberKept(id msg) {
     NSMutableOrderedSet *set = CLDKeptIDs();
     if ([set containsObject:mid]) return;
     [set addObject:mid];
-    while (set.count > 1500) [set removeObjectAtIndex:0];
+    while (set.count > 4000) [set removeObjectAtIndex:0];
     [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
 }
 
@@ -314,14 +332,32 @@ static BOOL CLDIsKept(id msg) {   // main thread (cell layout)
     id cm = CLDKV(msg, @"messageID");
     return [cm isKindOfClass:NSString.class] && [set containsObject:cm];
 }
+static void CLDRelayoutMessageCells(void) {
+    Class cellCls = NSClassFromString(@"AWEIMMessageBaseCellView");
+    if (!cellCls) return;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:w];
+            for (NSUInteger i = 0; i < q.count && i < 2500; i++) {
+                UIView *v = q[i];
+                if ([v isKindOfClass:cellCls]) { [v setNeedsLayout]; continue; }
+                [q addObjectsFromArray:v.subviews];
+            }
+        }
+    }
+}
+
 static void CLDRememberKeptID(NSString *mid) {
     if (!mid.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSMutableOrderedSet *set = CLDKeptIDs();
-        if ([set containsObject:mid]) return;
-        [set addObject:mid];
-        while (set.count > 4000) [set removeObjectAtIndex:0];
-        [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
+        if (![set containsObject:mid]) {
+            [set addObject:mid];
+            while (set.count > 4000) [set removeObjectAtIndex:0];
+            [CLDSettings.shared setQuietObject:set.array forKey:kKeptKey];
+        }
+        CLDRelayoutMessageCells();
     });
 }
 
@@ -525,7 +561,7 @@ static void CLDDimKept(UIView *cell) {
     }
     if (!dimmed) objc_setAssociatedObject(cell, kDimmedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    // Style border / tint overlay on the bubble layer
+    // Style border / tint overlay on cell.layer (never clipped by bubble.masksToBounds or dimmed by bubble.alpha)
     CAShapeLayer *borderLayer = objc_getAssociatedObject(cell, kDelLayerKey);
     if (bubble && style > 0 && bubble.bounds.size.width > 12 && bubble.bounds.size.height > 12) {
         if (!borderLayer) {
@@ -534,36 +570,42 @@ static void CLDDimKept(UIView *cell) {
             borderLayer.zPosition = 20;
             objc_setAssociatedObject(cell, kDelLayerKey, borderLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (borderLayer.superlayer != bubble.layer) {
+        if (borderLayer.superlayer != cell.layer) {
             [borderLayer removeFromSuperlayer];
-            [bubble.layer addSublayer:borderLayer];
+            [cell.layer addSublayer:borderLayer];
         }
+        CGRect bfCell = [bubble convertRect:bubble.bounds toView:cell];
         CGFloat cr = bubble.layer.cornerRadius > 2 ? bubble.layer.cornerRadius : 16.0;
-        CGRect br = CGRectInset(bubble.bounds, 0.75, 0.75);
-        borderLayer.frame = bubble.bounds;
-        borderLayer.path = [UIBezierPath bezierPathWithRoundedRect:br cornerRadius:cr].CGPath;
+        CGRect localRect = CGRectMake(0, 0, bfCell.size.width, bfCell.size.height);
+        CGRect br = CGRectInset(localRect, 0.75, 0.75);
+        UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:br cornerRadius:cr];
+        borderLayer.frame = bfCell;
+        borderLayer.path = bp.CGPath;
         borderLayer.strokeColor = [tint colorWithAlphaComponent:(style == 3 ? 0.95 : 0.80)].CGColor;
         borderLayer.lineWidth = (style == 1) ? 1.5 : 1.4;
         borderLayer.lineDashPattern = (style == 1) ? @[@5, @3.5] : nil;
         if (style == 2) {
             borderLayer.fillColor = [tint colorWithAlphaComponent:0.14].CGColor;
             borderLayer.shadowOpacity = 0.0;
+            borderLayer.shadowPath = nil;
         } else if (style == 3) {
             borderLayer.fillColor = [tint colorWithAlphaComponent:0.10].CGColor;
             borderLayer.shadowColor = tint.CGColor;
             borderLayer.shadowRadius = 6.0;
             borderLayer.shadowOpacity = 0.55;
             borderLayer.shadowOffset = CGSizeZero;
+            borderLayer.shadowPath = bp.CGPath;
         } else {
             borderLayer.fillColor = UIColor.clearColor.CGColor;
             borderLayer.shadowOpacity = 0.0;
+            borderLayer.shadowPath = nil;
         }
     } else if (borderLayer) {
         [borderLayer removeFromSuperlayer];
         objc_setAssociatedObject(cell, kDelLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // Compact «Удалено» pill badge anchored at the bubble's top-right edge
+    // Compact «Удалено» pill badge anchored at the bubble's top-right edge (fixed zPosition avoids layout loop)
     UIView *badge = objc_getAssociatedObject(cell, kDelBadgeKey);
     if (showBadge && bubble && bubble.bounds.size.width > 20 && bubble.bounds.size.height > 16) {
         NSString *labelStr = CLDDeletedLabelText();
@@ -571,6 +613,7 @@ static void CLDDimKept(UIView *cell) {
             badge = [UIView new];
             badge.userInteractionEnabled = NO;
             badge.layer.name = @"cld.deletedBadge";
+            badge.layer.zPosition = 25;
             badge.layer.cornerRadius = 8.5;
             badge.layer.cornerCurve = kCACornerCurveContinuous;
             badge.layer.borderWidth = 0.8;
@@ -608,8 +651,8 @@ static void CLDDimKept(UIView *cell) {
         if (bx + bw > cell.bounds.size.width - 6.0) bx = cell.bounds.size.width - bw - 6.0;
         if (bx < 6.0) bx = 6.0;
         if (by < 2.0) by = 2.0;
-        badge.frame = CGRectMake(bx, by, bw, bh);
-        [cell bringSubviewToFront:badge];
+        CGRect targetBadge = CGRectMake(bx, by, bw, bh);
+        if (!CGRectEqualToRect(badge.frame, targetBadge)) badge.frame = targetBadge;
     } else if (badge) {
         [badge removeFromSuperview];
         objc_setAssociatedObject(cell, kDelBadgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -643,31 +686,32 @@ static BOOL CLDGhostShouldDropPath(NSString *lp, NSString **kindOut) {
             return YES;
         }
     }
-    // 2) Story views
+    // 2) Story views (exclude own-story viewer lists)
     if (CLDGhostFor(@"story")) {
-        if ([lp containsString:@"/story/view"] ||
+        BOOL isList = [lp containsString:@"viewer"] || [lp containsString:@"/list"] || [lp containsString:@"fetch"] || [lp containsString:@"/get"];
+        if (!isList && ([lp containsString:@"/story/view"] ||
             [lp containsString:@"/story/viewed"] ||
             [lp containsString:@"/story/mark_read"] ||
-            [lp containsString:@"/story/play_report"]) {
+            [lp containsString:@"/story/play_report"])) {
             if (kindOut) *kindOut = @"story view (TTNet)";
             return YES;
         }
     }
-    // 3) Profile visits
+    // 3) Profile visits (exclude own profile viewers list)
     if (CLDGhostFor(@"profile")) {
-        if ([lp containsString:@"/profile/view"] ||
-            [lp containsString:@"/profile_view/report"] ||
-            [lp containsString:@"/profile/viewer/record"] ||
-            [lp containsString:@"/user/profile/view"]) {
+        BOOL isRecord = [lp containsString:@"/profile/viewer/record"] || [lp containsString:@"/profile_view/report"];
+        BOOL isList = !isRecord && ([lp containsString:@"viewer"] || [lp containsString:@"/list"] || [lp containsString:@"fetch"] || [lp containsString:@"/get"]);
+        if (isRecord || (!isList && ([lp containsString:@"/profile/view"] || [lp containsString:@"/user/profile/view"]))) {
             if (kindOut) *kindOut = @"profile visit (TTNet)";
             return YES;
         }
     }
-    // 4) Online / activity status
+    // 4) Online / activity status (only block reporting own presence, never fetching friends' status)
     if (CLDGhostFor(@"online")) {
+        BOOL isFetch = [lp containsString:@"/get"] || [lp containsString:@"fetch"] || [lp containsString:@"/list"] || [lp containsString:@"query"];
         if ([lp containsString:@"/activity_status/report"] ||
             [lp containsString:@"/im/online/report"] ||
-            [lp containsString:@"/im/activity_status"]) {
+            (!isFetch && [lp containsString:@"/im/activity_status"])) {
             if (kindOut) *kindOut = @"online status (TTNet)";
             return YES;
         }
@@ -754,19 +798,7 @@ BOOL CLDModDisabled(void);
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification
                                                     object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
-        Class cellCls = NSClassFromString(@"AWEIMMessageBaseCellView");
-        if (!cellCls) return;
-        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
-            if (![sc isKindOfClass:UIWindowScene.class]) continue;
-            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-                NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:w];
-                for (NSUInteger i = 0; i < q.count && i < 400; i++) {
-                    UIView *v = q[i];
-                    if ([v isKindOfClass:cellCls]) { [v setNeedsLayout]; continue; }
-                    [q addObjectsFromArray:v.subviews];
-                }
-            }
-        }
+        CLDRelayoutMessageCells();
     }];
     CLDInstallGhostNetworkFilter();
     for (NSNumber *delay in @[@0.4, @1.8, @4.0]) {

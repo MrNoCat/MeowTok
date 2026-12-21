@@ -174,6 +174,7 @@ static void CLDShowMeowSplashInScene(UIWindowScene *preferredScene) {
     logoWrap.layer.shadowOpacity = 0.34;
     logoWrap.layer.shadowRadius = 24;
     logoWrap.layer.shadowOffset = CGSizeMake(0, 12);
+    logoWrap.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 120, 120) cornerRadius:30].CGPath;
     [vc.view addSubview:logoWrap];
 
     id iconId = [CLDSettings.shared objectForKey:@"app.icon"];
@@ -700,12 +701,13 @@ static BOOL CLDTopAreaHasConflictingUI(UIWindowScene *scene, UIWindow *ignoreWin
 }
 
 - (void)layoutCutoutLogo {
-    CGRect b = self.bounds;
+    UIView *hostView = self.rootViewController.view ?: self;
+    CGRect b = hostView.bounds.size.width > 0 ? hostView.bounds : self.bounds;
     if (b.size.width <= 0 || b.size.height <= 0) return;
     // Hide in landscape so it never floats over fullscreen horizontal video or side cutouts.
     BOOL landscape = b.size.width > b.size.height;
     BOOL enabled = [CLDSettings.shared boolForKey:@"ui.notchLogo"] && !CLDModDisabled();
-    CGFloat safeTop = self.safeAreaInsets.top;
+    CGFloat safeTop = MAX(hostView.safeAreaInsets.top, self.safeAreaInsets.top);
     UIStatusBarManager *sbm = self.windowScene.statusBarManager;
     CGFloat sbHeight = sbm ? sbm.statusBarFrame.size.height : 0.0;
     BOOL sbHidden = sbm ? sbm.isStatusBarHidden : NO;
@@ -714,9 +716,10 @@ static BOOL CLDTopAreaHasConflictingUI(UIWindowScene *scene, UIWindow *ignoreWin
     CLDHardwareCutoutInfo hw = CLDDetectHardwareCutout(safeTop);
     NSInteger mode = [CLDSettings.shared integerForKey:@"ui.notchLogoMode"];
     BOOL isPad = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    // On iPadOS 15+, the top-center of every window hosts the system "..." Multitasking pill, so Mode 0 hides on iPad.
-    // Also hide non-cutout & Mode 1 pills when the system status bar is hidden (e.g. fullscreen camera/media).
-    BOOL hideForSystemUI = (isPad && mode == 0) || (sbHidden && (mode == 1 || hw.kind == CLDCutoutNone));
+    // Mode 0 («За вырезом») ONLY renders inside a physical Notch or Dynamic Island: on flat-top phones
+    // (iPhone SE / 8) and iPads, top-center holds the system clock or Multitasking "..." pill, so Mode 0 hides.
+    // Mode 1 («Под вырезом») still renders cleanly below the status bar when status bar is visible.
+    BOOL hideForSystemUI = ((isPad || hw.kind == CLDCutoutNone) && mode == 0) || (sbHidden && (mode == 1 || hw.kind == CLDCutoutNone));
     self.pill.hidden = landscape || !enabled || hideForSystemUI;
     [self syncConflictMonitor];
     if (self.pill.hidden) return;
@@ -782,7 +785,11 @@ static BOOL CLDTopAreaHasConflictingUI(UIWindowScene *scene, UIWindow *ignoreWin
     self.sheenLayer.frame = self.pill.bounds;
     [CATransaction commit];
 
-    self.titleLabel.font = [CLDTheme.shared displayFontOfSize:fontSz weight:UIFontWeightBold];
+    UIFont *baseFont = [UIFont systemFontOfSize:fontSz weight:UIFontWeightBold];
+    UIFontDescriptor *rd = [baseFont.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+    self.titleLabel.font = rd ? [UIFont fontWithDescriptor:rd size:fontSz] : baseFont;
+    self.titleLabel.adjustsFontSizeToFitWidth = YES;
+    self.titleLabel.minimumScaleFactor = 0.72;
     BOOL showSpark = (pillW >= 110.0);
     CGFloat sparkSz = showSpark ? (pillH >= 28.0 ? 10.0 : 9.0) : 0.0;
     CGFloat gap1 = 4.5, gap2 = showSpark ? 3.5 : 0.0;

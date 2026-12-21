@@ -472,6 +472,9 @@ final class PatcherModel: ObservableObject {
         if resolvedTikTokAsset(for: selectedRelease) == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
         guard let identity else { return T("Добавь сертификат во вкладке «Сертификат»") }
         if identity.isExpired { return T("Профиль истёк — импортируй новый") }
+        if !identity.provision.allows(bundleID: options.bundleID) {
+            return SigningError.bundleNotAllowed(identity.provision.appIDPattern, options.bundleID).localizedDescription
+        }
         return nil
     }
 
@@ -575,6 +578,9 @@ final class PatcherModel: ObservableObject {
         do {
             switch Self.sniff(url) ?? expected {
             case .tiktok:
+                guard !phase.isBusy && !patchWorkerActive else {
+                    throw PatchError.failed(T("Подожди завершения предыдущей сборки…"))
+                }
                 let fileName = url.lastPathComponent
                 let dest = Self.tiktokURL
                 let dir = Self.inputDir
@@ -688,7 +694,7 @@ final class PatcherModel: ObservableObject {
     }
 
     func clearDownloads() {
-        guard !phase.isBusy else { return }
+        guard !phase.isBusy && !patchWorkerActive else { return }
         removeTikTok()
         try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
         try? FileManager.default.removeItem(at: Self.modsDir)
@@ -842,12 +848,14 @@ final class PatcherModel: ObservableObject {
         runGen &+= 1
         finishingWatch?.cancel()
         finishingSlow = false
+        BuildLog.stopMainThreadWatch()
         job?.cancel()
         job = nil
         tiktokOnly = false
         try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
         interruptedGrace?.cancel()
         stopServer()
+        UIApplication.shared.isIdleTimerDisabled = false
         phase = .idle
         endBackgroundWork()
     }
@@ -1007,10 +1015,11 @@ final class PatcherModel: ObservableObject {
         let myGen = runGen
         beginBackgroundWork()
         UIApplication.shared.isIdleTimerDisabled = true
-        defer { if myGen == runGen { UIApplication.shared.isIdleTimerDisabled = false } }
+        defer { if myGen == runGen && !server.isRunning { UIApplication.shared.isIdleTimerDisabled = false } }
 
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("work-\(UUID().uuidString)", isDirectory: true)
+        var outputURL: URL?
         do {
             // 0. Auto-download TikTok*.ipa from this release (or latest repo release), else use local TikTok.ipa from Files.
             if let a = resolvedTikTokAsset(for: release) {
@@ -1046,6 +1055,7 @@ final class PatcherModel: ObservableObject {
             let safeVer = Self.safePathToken(release.version, fallback: "build")
             let suffix = mode == .export ? (opts.removeExtensions ? "-unsigned" : "-unsigned-ext") : mode == .jailbreak ? "-jailbreak" : ""
             let output = try Self.safeChildURL(in: Self.builtDir, name: "\(safeName)-\(safeVer)\(suffix).ipa")
+            outputURL = output
             let iconFile: URL? = {
                 switch options.icon {
                 case .meowtok: return modDir.appendingPathComponent("icon.png")
@@ -1093,6 +1103,7 @@ final class PatcherModel: ObservableObject {
                 // завершаю». The result is now shown without an animated transition.
                 phase = .exported(output)
                 BuildLog.add("export ready")
+                BuildLog.stopMainThreadWatch()
                 dropTikTokIfNotKept()
                 Haptics.success()
                 endBackgroundWork()
@@ -1111,6 +1122,7 @@ final class PatcherModel: ObservableObject {
                 exportedForJailbreak = true
                 phase = .exported(output)
                 BuildLog.add("jailbreak build ready")
+                BuildLog.stopMainThreadWatch()
                 dropTikTokIfNotKept()
                 Haptics.success()
                 endBackgroundWork()
@@ -1121,7 +1133,9 @@ final class PatcherModel: ObservableObject {
             try await installOverItms(output, release: release, version: report.inputVersion)
         } catch is CancellationError {
             Self.discardInBackground(work)
+            if let out = outputURL { try? fm.removeItem(at: out) }
             if myGen == runGen {
+                BuildLog.stopMainThreadWatch()
                 try? fm.removeItem(at: Self.tiktokDownloadURL)
                 BuildLog.add("cancelled")
                 phase = .idle
@@ -1130,6 +1144,7 @@ final class PatcherModel: ObservableObject {
         } catch {
             Self.discardInBackground(work)
             if myGen == runGen {
+                BuildLog.stopMainThreadWatch()
                 BuildLog.add("failed: \(error.localizedDescription)")
                 try? fm.removeItem(at: Self.tiktokDownloadURL)
                 stopServer()
@@ -1160,17 +1175,30 @@ final class PatcherModel: ObservableObject {
 
     /// «Установить через AppSync» on the jailbreak result card.
     func installJailbreakViaAppSync() {
-        guard let b = jailbreakBuild, FileManager.default.fileExists(atPath: b.url.path) else { return }
+        guard !phase.isBusy, !patchWorkerActive,
+              let b = jailbreakBuild, FileManager.default.fileExists(atPath: b.url.path) else { return }
         BuildLog.add("install (jailbreak, AppSync): \(b.url.lastPathComponent)")
         Haptics.tap()
+        runGen &+= 1
+        let myGen = runGen
         beginBackgroundWork()
-        Task { @MainActor in
+        UIApplication.shared.isIdleTimerDisabled = true
+        job = Task { [weak self] in
+            guard let self else { return }
             do {
-                try await installOverItms(b.url, release: b.release, version: b.version)
+                try await self.installOverItms(b.url, release: b.release, version: b.version)
+            } catch is CancellationError {
+                if myGen == self.runGen {
+                    self.stopServer()
+                    self.phase = .idle
+                    self.endBackgroundWork()
+                }
             } catch {
-                stopServer()
-                fail(error.localizedDescription)
-                endBackgroundWork()
+                if myGen == self.runGen {
+                    self.stopServer()
+                    self.fail(error.localizedDescription)
+                    self.endBackgroundWork()
+                }
             }
         }
     }
@@ -1265,6 +1293,8 @@ final class PatcherModel: ObservableObject {
                     self.phase = .transferring(sent: sent, total: total)
                 case .finished:
                     BuildLog.add("install: IPA handed to iOS, installd takes it from here")
+                    BuildLog.stopMainThreadWatch()
+                    UIApplication.shared.isIdleTimerDisabled = false
                     self.interruptedGrace?.cancel()
                     withAnimation(.spring()) { self.phase = .installing }
                     self.dropTikTokIfNotKept()
@@ -1318,7 +1348,7 @@ final class PatcherModel: ObservableObject {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
-                self.server.stop()
+                self.stopServer()
                 if self.phase == .waitingForInstaller {
                     BuildLog.add("install: iOS never asked for the IPA, server stopped")
                     self.phase = .idle
@@ -1331,6 +1361,8 @@ final class PatcherModel: ObservableObject {
     private func stopServer() {
         serverIdleStop?.cancel()
         server.stop()
+        BuildLog.stopMainThreadWatch()
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     private func record(_ r: InstallRecord) {

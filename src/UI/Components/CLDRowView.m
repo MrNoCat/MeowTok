@@ -634,9 +634,11 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _subtitle.font = [t bodyFontOfSize:13.0 weight:UIFontWeightRegular];
     _subtitle.textColor = t.textMuted;
     _valueLabel.font = [t displayFontOfSize:13.5 weight:UIFontWeightBold];
-    _valueLabel.textColor = t.accentBright;
+    _valueLabel.textColor = t.design == CLDDesignNothing ? t.textPrimary : t.accentBright;
     _valueLabel.textAlignment = NSTextAlignmentCenter;
-    _valueLabel.backgroundColor = [t.accentBright colorWithAlphaComponent:0.16];
+    _valueLabel.backgroundColor = t.design == CLDDesignNothing
+        ? [t.textPrimary colorWithAlphaComponent:0.10]
+        : [t.accentBright colorWithAlphaComponent:0.16];
     _valueLabel.layer.name = @"cld.rowValue";
     _valueLabel.layer.cornerRadius = 14;
     _valueLabel.layer.cornerCurve = kCACornerCurveContinuous;
@@ -724,18 +726,22 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     CGFloat textX = pad + chip + 14;
     CGFloat textW = MAX(20, rightX - textX - 6);
     BOOL fold = [self folded];
+    CGFloat thLine = MAX(20.0, ceil(_title.font ? _title.font.lineHeight : 20.0));
     if (_subtitle.superview && !fold) {
-        _title.frame = CGRectMake(textX, H / 2 - 20, textW, 21);
+        CGFloat sh = MIN(ceil([_subtitle sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 38.0);
+        CGFloat blk = thLine + 2.0 + sh;
+        CGFloat ty = MAX(4.0, floor((H - blk) / 2.0));
+        _title.frame = CGRectMake(textX, ty, textW, thLine);
         // 0.71 (owner's photo: the text of a switched-off row ran onto its icon): a frame set while
         // the folded scale was still on came out wider — identity first, then the frame.
         _subtitle.transform = CGAffineTransformIdentity;
-        _subtitle.frame = CGRectMake(textX, H / 2 + 2, textW, 18);
+        _subtitle.frame = CGRectMake(textX, ty + thLine + 2.0, textW, sh);
         _subtitle.alpha = 1;
         _info.alpha = 0;
         _info.transform = CGAffineTransformMakeScale(0.4, 0.4);
     } else {
-        CGFloat tw = _info ? MAX(0, MIN(textW - 30, ceil([_title sizeThatFits:CGSizeMake(textW, 20)].width))) : textW;
-        _title.frame = CGRectMake(textX, (H - 20) / 2, tw, 20);
+        CGFloat tw = _info ? MAX(0, MIN(textW - 30, ceil([_title sizeThatFits:CGSizeMake(textW, thLine)].width))) : textW;
+        _title.frame = CGRectMake(textX, floor((H - thLine) / 2.0), tw, thLine);
         if (_subtitle.superview) {   // folded: the subtitle melts into the ⓘ
             _subtitle.transform = CGAffineTransformIdentity;
             _subtitle.frame = CGRectMake(textX, H / 2 + 1, textW, 16);
@@ -803,15 +809,16 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _subtitle.hidden = !sub;
     if (sub) {
         _title.numberOfLines = 1;
-        CGFloat sh = MIN(ceil([_subtitle sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 40);
-        CGFloat block = 21 + 2 + sh, y = (top - block) / 2;
-        _title.frame = CGRectMake(textX, y, textW, 21);
-        _subtitle.frame = CGRectMake(textX, y + 23, textW, sh);
+        CGFloat th = MAX(21.0, ceil(_title.font ? _title.font.lineHeight : 21.0));
+        CGFloat sh = MIN(ceil([_subtitle sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 42.0);
+        CGFloat block = th + 2.0 + sh, y = MAX(4.0, floor((top - block) / 2.0));
+        _title.frame = CGRectMake(textX, y, textW, th);
+        _subtitle.frame = CGRectMake(textX, y + th + 2.0, textW, sh);
         _subtitle.alpha = 1;
     } else {
         _title.numberOfLines = 2;
-        CGFloat th = MIN(ceil([_title sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 44);
-        _title.frame = CGRectMake(textX, (top - th) / 2, textW, th);
+        CGFloat th = MIN(ceil([_title sizeThatFits:CGSizeMake(textW, CGFLOAT_MAX)].height), 48.0);
+        _title.frame = CGRectMake(textX, floor((top - th) / 2.0), textW, th);
     }
     if (_below) { CGFloat bh = _below.bounds.size.height > 1 ? _below.bounds.size.height : 44; _below.frame = CGRectMake(pad, 60, W - pad * 2, bh); }
 }
@@ -894,7 +901,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
         _fill.layer.shadowRadius = 8;
         _fill.layer.shadowOffset = CGSizeMake(0, 2);
     }
-    UIColor *activeFg = nothing ? t.bg : (glass ? UIColor.whiteColor : (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().frost] : (t.accentPillFg ?: t.bg)));
+    UIColor *activeFg = nothing ? t.bg : (glass ? t.controlOnFg : (ny ? [CLDTheme colorFromHex:CLDNewYearCurrentPalette().frost] : (t.accentPillFg ?: t.bg)));
     for (NSUInteger i = 0; i < _parts.count; i++) {
         BOOL on = (NSInteger)i == _chosen;
         NSString *lbl = _labels[i];
@@ -999,6 +1006,9 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
             l.minimumScaleFactor = 0.85;
             [t addSubview:l];
             [t addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
+            t.isAccessibilityElement = YES;
+            t.accessibilityLabel = l.text.length ? l.text : [NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)];
+            t.accessibilityTraits = UIAccessibilityTraitButton | ((NSInteger)i == chosen ? UIAccessibilityTraitSelected : 0);
             [self addSubview:t];
             [_tiles addObject:t];
         }
@@ -1018,9 +1028,10 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
     UIFont *fontOn = _dots ? nil : [t bodyFontOfSize:11 weight:UIFontWeightSemibold];
     UIFont *fontOff = _dots ? nil : [t bodyFontOfSize:11 weight:UIFontWeightRegular];
     UIColor *txtOn = t.textPrimary, *txtOff = t.textMuted;
-    CGColorRef borderC = (_dots ? t.textPrimary : t.accentBright).CGColor;
+    CGColorRef borderC = (_dots ? t.textPrimary : (t.design == CLDDesignNothing ? t.textPrimary : t.accentBright)).CGColor;
     for (UIView *tile in _tiles) {
         BOOL on = tile.tag == _chosen;
+        tile.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
         tile.frame = CGRectMake(x, 0, _tile.width, H);
         UIImageView *iv = [tile viewWithTag:kTilePicTag];
         UILabel *l = [tile viewWithTag:kTileNameTag];

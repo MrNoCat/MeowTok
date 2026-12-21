@@ -45,29 +45,37 @@ def _read_cstr(buf: Union[bytes, bytearray], offset: int, limit: int) -> str:
     return bytes(buf[offset:end]).decode("utf-8", errors="replace")
 
 
-def _find_arm64_slice(data: Union[bytes, bytearray]) -> Tuple[int, int, bool]:
-    """Return (slice_offset, slice_size, is_fat) for the arm64 slice of a Mach-O."""
+def _find_arm64_slices(data: Union[bytes, bytearray]) -> Tuple[List[Tuple[int, int]], bool]:
+    """Return ([(slice_offset, slice_size), ...], is_fat) for all arm64/arm64e slices of a Mach-O."""
     if len(data) < 32:
         raise ValueError("File too small to be a Mach-O binary")
     magic_le = struct.unpack_from("<I", data, 0)[0]
     magic_be = struct.unpack_from(">I", data, 0)[0]
     if magic_le == MH_MAGIC_64:
-        return 0, len(data), False
+        return [(0, len(data))], False
     if magic_be == FAT_MAGIC:
         nfat = struct.unpack_from(">I", data, 4)[0]
         if nfat == 0 or nfat > MAX_FAT_ARCHS or 8 + nfat * 20 > len(data):
             raise ValueError("Invalid FAT Mach-O header")
         header_end = 8 + nfat * 20
         off = 8
+        slices: List[Tuple[int, int]] = []
         for _ in range(nfat):
             cputype, _cpusub, foff, fsize, _align = struct.unpack_from(">IIIII", data, off)
             off += 20
             if cputype == CPU_TYPE_ARM64:
                 if foff < header_end or fsize < 32 or foff + fsize > len(data):
                     raise ValueError("FAT arm64 slice out of bounds")
-                return foff, fsize, True
+                slices.append((foff, fsize))
+        if slices:
+            return slices, True
         raise ValueError("Fat Mach-O does not contain an arm64 slice")
     raise ValueError(f"Unsupported Mach-O magic: 0x{magic_le:08X}")
+
+
+def _find_arm64_slice(data: Union[bytes, bytearray]) -> Tuple[int, int, bool]:
+    slices, is_fat = _find_arm64_slices(data)
+    return slices[0][0], slices[0][1], is_fat
 
 
 def inspect_macho(data: bytes) -> MachOInspection:
@@ -194,48 +202,76 @@ def inject_dylib(
             "MeowTok Patcher requires a decrypted TikTok .ipa."
         )
 
-    base, slice_size, _is_fat = _find_arm64_slice(data)
+    slices, _is_fat = _find_arm64_slices(data)
     buf = bytearray(data)
     actions: List[str] = []
 
-    magic, cpu, sub, ft, ncmds, sizeofcmds, flags, res = struct.unpack_from("<IIIIIIII", buf, base)
-    to_append = bytearray()
-    added_cmds = 0
+    for base, slice_size in slices:
+        magic, _cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<IIIIIIII", buf, base)
+        if magic != MH_MAGIC_64 or sizeofcmds > slice_size - 32:
+            raise ValueError("Invalid 64-bit arm64 Mach-O slice")
 
-    if rpath and rpath not in info.rpaths:
-        to_append += _build_rpath_cmd(rpath)
-        added_cmds += 1
-        actions.append(f"added LC_RPATH {rpath}")
+        slice_rpaths: List[str] = []
+        slice_dylibs: List[str] = []
+        pos = base + 32
+        end_cmds = pos + sizeofcmds
+        for _ in range(ncmds):
+            if pos + 8 > end_cmds:
+                raise ValueError("Truncated Mach-O load commands")
+            cmd, cmdsize = struct.unpack_from("<II", buf, pos)
+            if cmdsize < 8 or pos + cmdsize > end_cmds:
+                raise ValueError("Invalid Mach-O load command size")
+            if cmd in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB) and cmdsize >= 24:
+                str_off = struct.unpack_from("<I", buf, pos + 8)[0]
+                if 24 <= str_off < cmdsize:
+                    name = _read_cstr(buf, pos + str_off, pos + cmdsize)
+                    slice_dylibs.append(name)
+                    if weak and cmd == LC_LOAD_DYLIB and name == dylib_path:
+                        struct.pack_into("<I", buf, pos, LC_LOAD_WEAK_DYLIB)
+                        actions.append(f"upgraded LC_LOAD_DYLIB -> LC_LOAD_WEAK_DYLIB {dylib_path}")
+            elif cmd == LC_RPATH and cmdsize >= 12:
+                str_off = struct.unpack_from("<I", buf, pos + 8)[0]
+                if 12 <= str_off < cmdsize:
+                    slice_rpaths.append(_read_cstr(buf, pos + str_off, pos + cmdsize))
+            pos += cmdsize
 
-    if dylib_path not in info.loaded_dylibs:
-        to_append += _build_dylib_cmd(dylib_path, weak=weak)
-        added_cmds += 1
-        actions.append(f"added {'LC_LOAD_WEAK_DYLIB' if weak else 'LC_LOAD_DYLIB'} {dylib_path}")
-    else:
-        actions.append(f"{dylib_path} already present")
+        to_append = bytearray()
+        added_cmds = 0
 
-    if added_cmds == 0:
-        return bytes(buf), actions
+        if rpath and rpath not in slice_rpaths:
+            to_append += _build_rpath_cmd(rpath)
+            added_cmds += 1
+            actions.append(f"added LC_RPATH {rpath}")
 
-    cmds_end = 32 + sizeofcmds
-    first_sec = _first_section_offset(buf, base, slice_size, ncmds, sizeofcmds)
-    available = first_sec - cmds_end
-    if len(to_append) > available or cmds_end + len(to_append) > slice_size:
-        raise ValueError(
-            f"Not enough Mach-O header padding ({available} bytes free, need {len(to_append)} bytes)"
-        )
+        if dylib_path not in slice_dylibs:
+            to_append += _build_dylib_cmd(dylib_path, weak=weak)
+            added_cmds += 1
+            actions.append(f"added {'LC_LOAD_WEAK_DYLIB' if weak else 'LC_LOAD_DYLIB'} {dylib_path}")
+        else:
+            actions.append(f"{dylib_path} already present")
 
-    pad_start = base + cmds_end
-    pad_end = pad_start + len(to_append)
-    if any(b != 0 for b in buf[pad_start:pad_end]):
-        raise ValueError("Mach-O header padding region is not zeroed; refusing to overwrite data")
+        if added_cmds == 0:
+            continue
 
-    new_ncmds = ncmds + added_cmds
-    new_sizeofcmds = sizeofcmds + len(to_append)
-    if new_ncmds > 0xFFFFFFFF or new_sizeofcmds > 0xFFFFFFFF:
-        raise ValueError("Mach-O header ncmds/sizeofcmds overflow")
+        cmds_end = 32 + sizeofcmds
+        first_sec = _first_section_offset(buf, base, slice_size, ncmds, sizeofcmds)
+        available = first_sec - cmds_end
+        if len(to_append) > available or cmds_end + len(to_append) > slice_size:
+            raise ValueError(
+                f"Not enough Mach-O header padding ({available} bytes free, need {len(to_append)} bytes)"
+            )
 
-    buf[pad_start:pad_end] = to_append
-    struct.pack_into("<II", buf, base + 16, new_ncmds, new_sizeofcmds)
+        pad_start = base + cmds_end
+        pad_end = pad_start + len(to_append)
+        if any(b != 0 for b in buf[pad_start:pad_end]):
+            raise ValueError("Mach-O header padding region is not zeroed; refusing to overwrite data")
+
+        new_ncmds = ncmds + added_cmds
+        new_sizeofcmds = sizeofcmds + len(to_append)
+        if new_ncmds > 0xFFFFFFFF or new_sizeofcmds > 0xFFFFFFFF:
+            raise ValueError("Mach-O header ncmds/sizeofcmds overflow")
+
+        buf[pad_start:pad_end] = to_append
+        struct.pack_into("<II", buf, base + 16, new_ncmds, new_sizeofcmds)
 
     return bytes(buf), actions

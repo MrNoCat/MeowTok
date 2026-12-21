@@ -20,16 +20,13 @@
     UIButton *_ok;
     BOOL _closing;
 }
-static UIColor *CLDOnAccent(UIColor *a) {
-    CGFloat r = 0, g = 0, b = 0, al = 1;
-    [a getRed:&r green:&g blue:&b alpha:&al];
-    return (r * 299 + g * 587 + b * 114) / 1000 > 0.59 ? [[UIColor alloc] initWithRed:0x1C / 255.0 green:0x2C / 255.0 blue:0x24 / 255.0 alpha:1] : UIColor.whiteColor;
-}
 - (instancetype)initWithFrame:(CGRect)f icon:(UIImage *)icon tint:(UIColor *)tint title:(NSString *)title body:(NSString *)body details:(NSArray<NSString *> *)details {
     if ((self = [super initWithFrame:f])) {
         CLDTheme *t = CLDTheme.shared;
         BOOL lightCard = t.nothingLight;
+        BOOL glassCard = (t.design == CLDDesignGlass);
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.accessibilityViewIsModal = YES;
         _dim = [[UIView alloc] initWithFrame:self.bounds];
         _dim.autoresizingMask = self.autoresizingMask;
         _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
@@ -37,12 +34,20 @@ static UIColor *CLDOnAccent(UIColor *a) {
         [self addSubview:_dim];
         _card = [UIView new];
         _card.layer.name = @"cld.infoCard";
-        _card.backgroundColor = t.surface ?: (lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1]);
+        _card.backgroundColor = glassCard ? [[UIColor alloc] initWithWhite:0.08 alpha:0.78]
+            : (t.surface ?: (lightCard ? [[UIColor alloc] initWithRed:0.97 green:0.96 blue:0.98 alpha:1] : [[UIColor alloc] initWithRed:0.17 green:0.16 blue:0.19 alpha:1]));
         _card.layer.cornerRadius = 28;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
         _card.layer.borderWidth = 1.0;
-        _card.layer.borderColor = (t.design == CLDDesignNothing ? t.hairline : [t.accentBright colorWithAlphaComponent:0.24]).CGColor;
+        _card.layer.borderColor = (t.design == CLDDesignNothing ? t.hairline : (glassCard ? [[UIColor alloc] initWithWhite:1 alpha:0.22] : [t.accentBright colorWithAlphaComponent:0.24])).CGColor;
         _card.clipsToBounds = YES;
+        if (glassCard) {
+            UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:[CLDTheme glassEffectTint:nil clear:NO interactive:NO]];
+            ev.frame = _card.bounds;
+            ev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            ev.userInteractionEnabled = NO;
+            [_card insertSubview:ev atIndex:0];
+        }
         [self addSubview:_card];
         _scroll = [UIScrollView new];
         _scroll.alwaysBounceVertical = NO;
@@ -66,12 +71,12 @@ static UIColor *CLDOnAccent(UIColor *a) {
         _picture.contentMode = UIViewContentModeScaleAspectFit;
         _picture.tintColor = tint ?: t.accentBright;
         _picture.hidden = icon == nil;
-        UIColor *acc = t.accentBright;
+        UIColor *btnBg = t.controlOn;
         _ok = [UIButton buttonWithType:UIButtonTypeSystem];
         [_ok setTitle:CLDL(@"Понятно") forState:UIControlStateNormal];
         _ok.titleLabel.font = [t bodyFontOfSize:14 weight:UIFontWeightMedium];
-        [_ok setTitleColor:CLDOnAccent(acc) forState:UIControlStateNormal];
-        _ok.backgroundColor = acc;
+        [_ok setTitleColor:t.controlOnFg forState:UIControlStateNormal];
+        _ok.backgroundColor = btnBg;
         _ok.layer.cornerCurve = kCACornerCurveContinuous;
         [_ok addTarget:self action:@selector(dismiss) forControlEvents:UIControlEventTouchUpInside];
         for (UIView *v in @[_title, _body, _details, _picture]) [_scroll addSubview:v];
@@ -113,12 +118,20 @@ static UIColor *CLDOnAccent(UIColor *a) {
     _ok.frame = CGRectMake(pad, cardH - 20 - 44, inner, 44);
     _ok.layer.cornerRadius = 22;
 }
+- (BOOL)accessibilityPerformEscape {
+    [self dismiss];
+    return YES;
+}
 - (void)present {
     [self layoutIfNeeded];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        _dim.alpha = 1; _card.alpha = 1; _card.transform = CGAffineTransformIdentity;
+        return;
+    }
     _dim.alpha = 0;
     _card.alpha = 0;
     _card.transform = CGAffineTransformMakeScale(0.92, 0.92);
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
     [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         self->_dim.alpha = 1;
         self->_card.alpha = 1;
@@ -132,6 +145,10 @@ static UIColor *CLDOnAccent(UIColor *a) {
     if (_closing) return;   // the dim and the button may both be tapped
     _closing = YES;
     self.userInteractionEnabled = NO;
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [self removeFromSuperview];
+        return;
+    }
     [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self->_dim.alpha = 0;
         self->_card.alpha = 0;

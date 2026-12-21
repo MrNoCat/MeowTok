@@ -989,10 +989,18 @@ static BOOL CLDHasPictureUnder(UIView *root, CGRect area, NSInteger budget) {
 - (void)didMoveToWindowForWorth {
     [_worthTimer invalidate];
     _worthTimer = nil;
-    if (!self.window || CLDBarDesign() != 1) return;
+    if (!self.window || CLDBarDesign() != 1 || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     __weak typeof(self) ws = self;
     _worthTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { [ws worthTick:t]; }];
     _worthTimer.tolerance = 0.3;
+}
+- (void)pauseForBackground {
+    [_worthTimer invalidate];
+    _worthTimer = nil;
+    [self endDrop];
+}
+- (void)resumeFromBackground {
+    [self didMoveToWindowForWorth];
 }
 
 // Looks that follow the items' (unchanged) frames: the glass, the drop, Nothing's corners.
@@ -3162,6 +3170,10 @@ BOOL CLDModDisabled(void);
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             gotThrough();
+            @try { [gCapsule pauseForBackground]; } @catch (__unused NSException *e) {}
+        }];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            @try { [gCapsule resumeFromBackground]; } @catch (__unused NSException *e) {}
         }];
         // 2.1.1 (owner: «надолго вышел и вернулся — таббар на «Входящих», а TikTok в рекомендациях»): after a long
         // background TikTok puts its root back on Home itself (no tap, none of the paths that re-sync us). Back in

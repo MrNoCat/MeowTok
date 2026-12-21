@@ -42,7 +42,8 @@ public:
 													uint8_t*& pCodeSlots1Data,
 													uint32_t& uCodeSlots1DataLength,
 													uint8_t*& pCodeSlots256Data,
-													uint32_t& uCodeSlots256DataLength);
+													uint32_t& uCodeSlots256DataLength,
+													size_t uMaxLength = 0);
 	static uint32_t GetCodeSignatureLength(uint8_t* pCSBase, size_t uMaxLength = 0);
 
 	static string _DER(const jvalue& data);

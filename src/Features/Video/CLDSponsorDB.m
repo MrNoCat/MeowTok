@@ -202,6 +202,9 @@ static NSString *CLDDayKeyNow(void) {
     if (!videoID.length) return;
     NSString *vid = [videoID copy];
     NSArray<CLDSponsorSegment *> *copy = [[NSArray alloc] initWithArray:segments copyItems:YES];
+    os_unfair_lock_lock(&_cacheLock);
+    uint64_t gen = _segGen;
+    os_unfair_lock_unlock(&_cacheLock);
     dispatch_async(_q, ^{
         [self openDB];
         if (!self->_db) return;
@@ -248,13 +251,16 @@ static NSString *CLDDayKeyNow(void) {
         } else {
             sqlite3_exec(self->_db, "ROLLBACK;", NULL, NULL, NULL);
         }
-        [self reloadSegmentCountOnQueue];
+        [self reloadSegmentCountOnQueueForGen:gen];
     });
 }
 
 - (void)removeSegmentForVideoID:(NSString *)videoID nearStart:(double)start {
     if (!videoID.length) return;
     NSString *vid = [videoID copy];
+    os_unfair_lock_lock(&_cacheLock);
+    uint64_t gen = _segGen;
+    os_unfair_lock_unlock(&_cacheLock);
     dispatch_async(_q, ^{
         [self openDB];
         if (!self->_db) return;
@@ -265,7 +271,7 @@ static NSString *CLDDayKeyNow(void) {
             sqlite3_step(del);
             sqlite3_finalize(del);
         }
-        [self reloadSegmentCountOnQueue];
+        [self reloadSegmentCountOnQueueForGen:gen];
     });
 }
 
@@ -277,6 +283,9 @@ static NSString *CLDDayKeyNow(void) {
     NSString *segKey = [NSString stringWithFormat:@"%@|%ld", vid, (long)llround(start / 2.0)];
     NSString *dayKey = CLDDayKeyNow();
     double now = NSDate.date.timeIntervalSince1970;
+    os_unfair_lock_lock(&_cacheLock);
+    uint64_t gen = _statsGen;
+    os_unfair_lock_unlock(&_cacheLock);
     dispatch_async(_q, ^{
         [self openDB];
         if (!self->_db) return;
@@ -295,7 +304,7 @@ static NSString *CLDDayKeyNow(void) {
         }
         // Keep skip_events bounded to latest 10,000 rows to prevent unbounded growth.
         sqlite3_exec(self->_db, "DELETE FROM skip_events WHERE id NOT IN (SELECT id FROM skip_events ORDER BY id DESC LIMIT 10000);", NULL, NULL, NULL);
-        [self reloadStatsOnQueue];
+        [self reloadStatsOnQueueForGen:gen];
     });
 }
 

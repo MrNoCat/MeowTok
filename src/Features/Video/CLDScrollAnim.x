@@ -207,4 +207,14 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init(AWENewFeedTableView = objc_getClass("AWENewFeedTableView") ?: objc_getClass("UITableView"));
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        if (gScrollLink) { [gScrollLink invalidate]; gScrollLink = nil; }
+        UIScrollView *tv = gScrollTV;
+        if (tv) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            for (UIView *c in CLDPages(tv)) CLDFlat(c);
+            [CATransaction commit];
+        }
+    }];
 }

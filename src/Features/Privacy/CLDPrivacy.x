@@ -22,6 +22,7 @@
 #import "CLDLogger.h"
 #import "CLDTheme.h"
 #import "CLDLoc.h"
+#import "CLDSafeKV.h"
 
 static BOOL CLDProtectOn(void) { return [CLDSettings.shared boolForKey:@"privacy.protect"]; }
 
@@ -137,14 +138,24 @@ static NSString *CLDNewSalt(void) {
 }
 
 static BOOL CLDLockSaveToKeychain(void) {
-    SecItemDelete((__bridge CFDictionaryRef)CLDLockKeychainQuery());
-    if (!gLockStore || ![gLockStore[@"cld.lock.pass"] length]) return YES;
+    NSDictionary *q = CLDLockKeychainQuery();
+    if (!gLockStore || ![gLockStore[@"cld.lock.pass"] length]) {
+        OSStatus delSt = SecItemDelete((__bridge CFDictionaryRef)q);
+        return delSt == errSecSuccess || delSt == errSecItemNotFound;
+    }
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:gLockStore format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
     if (!data) return NO;
-    NSMutableDictionary *add = [CLDLockKeychainQuery() mutableCopy];
-    add[(__bridge id)kSecValueData] = data;
-    add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-    OSStatus st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+    NSDictionary *upd = @{
+        (__bridge id)kSecValueData: data,
+        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    };
+    OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)q, (__bridge CFDictionaryRef)upd);
+    if (st == errSecItemNotFound) {
+        NSMutableDictionary *add = [q mutableCopy];
+        add[(__bridge id)kSecValueData] = data;
+        add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+        st = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+    }
     return st == errSecSuccess;
 }
 
@@ -159,20 +170,27 @@ static void CLDLockPurgeDefaults(void) {
 
 static void CLDLockEnsureLoaded(void) {
     if (gLockLoaded) return;
-    gLockLoaded = YES;
-    gLockStore = [NSMutableDictionary dictionary];
+    if (!gLockStore) gLockStore = [NSMutableDictionary dictionary];
     NSMutableDictionary *q = [CLDLockKeychainQuery() mutableCopy];
     q[(__bridge id)kSecReturnData] = @YES;
     q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
     CFTypeRef out = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) == errSecSuccess && out) {
+    OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
+    if (st == errSecSuccess && out) {
+        gLockLoaded = YES;
         NSData *data = (__bridge_transfer NSData *)out;
         NSDictionary *m = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
         if ([m isKindOfClass:NSDictionary.class] && [m[@"cld.lock.pass"] length]) {
+            [gLockStore removeAllObjects];
             [gLockStore addEntriesFromDictionary:m];
             CLDLockPurgeDefaults();
             return;
         }
+    } else if (st == errSecItemNotFound) {
+        gLockLoaded = YES;
+    } else {
+        // Transient Keychain error (e.g. device locked during prewarm): retry next call instead of latching empty.
+        return;
     }
     // One-time transparent migration from legacy plaintext NSUserDefaults into Keychain.
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -372,6 +390,8 @@ static NSUInteger CLDStoredLen(void) { CLDLockEnsureLoaded(); NSInteger n = [gLo
 @property (nonatomic, strong) NSMutableString *typed;
 @property (nonatomic) CLDLockMode mode;
 @property (nonatomic) BOOL digits;
+@property (nonatomic) BOOL closing;
+@property (nonatomic) NSUInteger modeToken;
 @property (nonatomic) NSUInteger length;
 @property (nonatomic, copy) NSString *first;   // create: the code typed the first time
 @property (nonatomic, copy) void (^unlocked)(void);
@@ -426,7 +446,8 @@ static CLDLockWindow *gLock;
     glow.type = kCAGradientLayerRadial;
     glow.startPoint = CGPointMake(0.5, 0.0);
     glow.endPoint = CGPointMake(1.3, 0.75);
-    glow.colors = @[ (id)[t.accentBright colorWithAlphaComponent:0.28].CGColor, (id)UIColor.clearColor.CGColor ];
+    UIColor *ac = t.accentBright ?: UIColor.systemBlueColor;
+    glow.colors = @[ (id)[ac colorWithAlphaComponent:0.28].CGColor, (id)UIColor.clearColor.CGColor ];
     glow.frame = self.bounds.size.width > 0 ? self.bounds : UIScreen.mainScreen.bounds;
     [vc.view.layer addSublayer:glow];
     self.glowLayer = glow;
@@ -628,9 +649,11 @@ static CLDLockWindow *gLock;
     self.pad.hidden = !pad;
     self.field.hidden = pad;
     self.field.text = @"";
+    self.modeToken++;
     self.field.secureTextEntry = !word;
     self.field.placeholder = word ? CLDL(@"кодовое слово") : CLDL(@"пароль");
-    self.forgot.hidden = mode != CLDLockUnlock || ![[NSUserDefaults.standardUserDefaults stringForKey:@"cld.lock.word"] length];
+    CLDLockEnsureLoaded();
+    self.forgot.hidden = mode != CLDLockUnlock || ![gLockStore[@"cld.lock.word"] length];
     self.cancel.hidden = !self.cancellable && mode == CLDLockUnlock;
     self.switchKind.hidden = mode != CLDLockCreate;
     [self.switchKind setTitle:self.digits ? CLDL(@"Пароль из букв и цифр") : CLDL(@"Код из 6 цифр") forState:UIControlStateNormal];
@@ -645,24 +668,41 @@ static CLDLockWindow *gLock;
     [self showMode:CLDLockCreate];
 }
 - (void)keyTapped:(UIButton *)b {
-    if (self.typed.length >= self.length) return;
+    if (self.closing || self.typed.length >= self.length) return;
     [self.typed appendString:b.accessibilityLabel ?: @""];
     [self fillDots];
     if (self.typed.length == self.length) {
         NSString *code = [self.typed copy];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self submit:code]; });
+        NSUInteger tok = self.modeToken;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!self.closing && self.modeToken == tok) [self submit:code];
+        });
     }
 }
 - (void)deleteTapped {
-    if (!self.typed.length) return;
+    if (self.closing || !self.typed.length) return;
     [self.typed deleteCharactersInRange:NSMakeRange(self.typed.length - 1, 1)];
     [[UISelectionFeedbackGenerator new] selectionChanged];
     [self fillDots];
 }
 - (void)submit:(NSString *)code {
+    if (self.closing) return;
+    if (self.mode == CLDLockUnlock || self.mode == CLDLockWord) {
+        NSTimeInterval wait = CLDLockRemainingCooldown();
+        if (wait > 0) {
+            self.hint.text = [NSString stringWithFormat:CLDL(@"Подожди %.0f с перед следующей попыткой"), ceil(wait)];
+            [self shake];
+            return;
+        }
+    }
     switch (self.mode) {
         case CLDLockUnlock:
-            if (CLDCheckPass(code)) [self closeUnlocked:YES]; else [self shake];
+            if (CLDCheckPass(code)) [self closeUnlocked:YES];
+            else {
+                NSTimeInterval wait = CLDLockRemainingCooldown();
+                if (wait > 0) self.hint.text = [NSString stringWithFormat:CLDL(@"Подожди %.0f с перед следующей попыткой"), ceil(wait)];
+                [self shake];
+            }
             break;
         case CLDLockCreate:
             if (code.length < 4) { [self shake]; break; }
@@ -676,16 +716,27 @@ static CLDLockWindow *gLock;
                 self.created = nil;
                 [self closeUnlocked:YES];
                 if (created) created(code);
-            } else { [self shake]; self.first = nil; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMode:CLDLockCreate]; }); }
+            } else {
+                [self shake];
+                self.first = nil;
+                NSUInteger tok = self.modeToken;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (!self.closing && self.modeToken == tok) [self showMode:CLDLockCreate];
+                });
+            }
             break;
         case CLDLockWord:
             if (CLDCheckWord(code)) { CLDLockSet(nil, nil); CLDLog(@"lock: reset by the code word"); [self closeUnlocked:YES]; }
-            else [self shake];
+            else {
+                NSTimeInterval wait = CLDLockRemainingCooldown();
+                if (wait > 0) self.hint.text = [NSString stringWithFormat:CLDL(@"Подожди %.0f с перед следующей попыткой"), ceil(wait)];
+                [self shake];
+            }
             break;
     }
 }
-- (void)forgotTapped { [self showMode:CLDLockWord]; }
-- (void)cancelTapped { if (self.mode == CLDLockWord) { [self showMode:CLDLockUnlock]; return; } [self closeUnlocked:NO]; }
+- (void)forgotTapped { if (!self.closing) [self showMode:CLDLockWord]; }
+- (void)cancelTapped { if (self.closing) return; if (self.mode == CLDLockWord) { [self showMode:CLDLockUnlock]; return; } [self closeUnlocked:NO]; }
 - (void)shake {
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
     CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
@@ -701,9 +752,16 @@ static CLDLockWindow *gLock;
     return NO;
 }
 - (void)closeUnlocked:(BOOL)ok {
+    if (self.closing) return;
+    self.closing = YES;
+    self.modeToken++;
+    self.userInteractionEnabled = NO;
     [self.field resignFirstResponder];
     void (^done)(void) = ok ? self.unlocked : self.cancelled;
     if (!ok && self.mode == CLDLockCreate) done = self.cancelled;
+    self.unlocked = nil;
+    self.cancelled = nil;
+    self.created = nil;
     [UIView animateWithDuration:0.25 animations:^{ self.alpha = 0; self.transform = CGAffineTransformMakeScale(1.04, 1.04); } completion:^(__unused BOOL f) {
         self.hidden = YES;
         if (gLock == self) gLock = nil;
@@ -758,23 +816,50 @@ BOOL CLDChatIsLocked(NSString *handle) { return handle.length && [CLDLockedHandl
 #pragma mark - chats under the password
 
 static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
-    NSArray *paths = @[@"viewModel.chat.peerUser", @"chatModel.peerUser", @"conversation.peerUser", @"viewModel.conversationModel.peerUser",
-                       @"chat.peerUser", @"viewModel.peerUser"];
-    for (NSString *p in paths) {
-        id u = nil;
-        @try { u = [vc valueForKeyPath:p]; } @catch (__unused NSException *e) { u = nil; }
+    NSArray<NSArray<NSString *> *> *paths = @[
+        @[@"viewModel", @"chat", @"peerUser"],
+        @[@"chatModel", @"peerUser"],
+        @[@"conversation", @"peerUser"],
+        @[@"viewModel", @"conversationModel", @"peerUser"],
+        @[@"chat", @"peerUser"],
+        @[@"viewModel", @"peerUser"],
+    ];
+    for (NSArray<NSString *> *chain in paths) {
+        id u = vc;
+        for (NSString *step in chain) {
+            u = CLDSafeKV(u, step);
+            if (!u) break;
+        }
         if (!u) continue;
         for (NSString *k in @[@"uniqueID", @"customID", @"uniqueId"]) {
-            id h = nil;
-            @try { if ([u respondsToSelector:NSSelectorFromString(k)]) h = [u valueForKey:k]; } @catch (__unused NSException *e) {}
+            id h = CLDSafeKV(u, k);
             if ([h isKindOfClass:NSString.class] && [h length]) return [(NSString *)h lowercaseString];
         }
     }
     return nil;
 }
 
+static const void *kChatLockCoverKey = &kChatLockCoverKey;
+
 %group PrivacyChats
 %hook AWEIMMessageListViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    @try {
+        id list = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
+        if (![list isKindOfClass:NSArray.class] || ![list count] || !CLDLockIsSet()) return;
+        NSString *h = CLDPeerHandleOfChatVC((UIViewController *)self);
+        if (!h || ![list containsObject:h] || [gChatsOpened containsObject:h]) return;
+        UIView *host = self.parentViewController.view ?: self.view;
+        if (!objc_getAssociatedObject(self, kChatLockCoverKey) && host) {
+            UIView *cover = [[UIView alloc] initWithFrame:host.bounds];
+            cover.backgroundColor = UIColor.blackColor;
+            cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [host addSubview:cover];
+            objc_setAssociatedObject(self, kChatLockCoverKey, cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } @catch (__unused NSException *e) {}
+}
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     @try {
@@ -782,24 +867,40 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
         if (![list isKindOfClass:NSArray.class] || ![list count] || !CLDLockIsSet()) return;
         NSString *h = CLDPeerHandleOfChatVC((UIViewController *)self);
         if (!h || ![list containsObject:h]) return;
-        if ([gChatsOpened containsObject:h]) return;                             // opened with it since TikTok was away
+        UIView *cover = objc_getAssociatedObject(self, kChatLockCoverKey);
+        if ([gChatsOpened containsObject:h]) {
+            if (cover) { [cover removeFromSuperview]; objc_setAssociatedObject(self, kChatLockCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+            return;
+        }
         __weak UIViewController *ws = (UIViewController *)self;
-        UIView *cover = [[UIView alloc] initWithFrame:ws.view.bounds];
-        cover.backgroundColor = UIColor.blackColor;
-        cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [ws.view addSubview:cover];
+        if (!cover) {
+            UIView *host = ws.parentViewController.view ?: ws.view;
+            cover = [[UIView alloc] initWithFrame:host.bounds];
+            cover.backgroundColor = UIColor.blackColor;
+            cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [host addSubview:cover];
+            objc_setAssociatedObject(ws, kChatLockCoverKey, cover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         BOOL shown = CLDShowLock(YES, ^{
             [cover removeFromSuperview];
+            if (ws) objc_setAssociatedObject(ws, kChatLockCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!gChatsOpened) gChatsOpened = [NSMutableSet set];
             [gChatsOpened addObject:h];
-        }, ^{   // cancelled: out of the chat
-            [ws.navigationController popViewControllerAnimated:YES];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [cover removeFromSuperview]; });
+        }, ^{   // cancelled: back out of the chat; cover stays attached if pop fails
+            UINavigationController *nav = ws.navigationController ?: ws.parentViewController.navigationController;
+            if (nav && nav.viewControllers.count > 1) {
+                [nav popViewControllerAnimated:YES];
+            } else if (ws.presentingViewController) {
+                [ws dismissViewControllerAnimated:YES completion:nil];
+            }
         });
         if (!shown) {
-            // Never unmask a locked chat if another lock window is currently up — back out safely.
-            [ws.navigationController popViewControllerAnimated:NO];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [cover removeFromSuperview]; });
+            UINavigationController *nav = ws.navigationController ?: ws.parentViewController.navigationController;
+            if (nav && nav.viewControllers.count > 1) {
+                [nav popViewControllerAnimated:NO];
+            } else if (ws.presentingViewController) {
+                [ws dismissViewControllerAnimated:NO completion:nil];
+            }
         }
         static int n; if (n++ < 3) CLDLog(@"lock: locked chat requested authentication");
     } @catch (__unused NSException *e) {}
@@ -807,23 +908,45 @@ static NSString *CLDPeerHandleOfChatVC(UIViewController *vc) {
 %end
 %end
 
-// The chat stays covered if the password sheet was cancelled: back out of it.
+static UIViewController *CLDFindMessageListVC(UIViewController *vc, int depth) {
+    if (!vc || depth > 12) return nil;
+    if ([NSStringFromClass(vc.class) containsString:@"MessageListViewController"]) return vc;
+    if (vc.presentedViewController) {
+        UIViewController *found = CLDFindMessageListVC(vc.presentedViewController, depth + 1);
+        if (found) return found;
+    }
+    if ([vc isKindOfClass:UINavigationController.class]) {
+        UIViewController *vis = ((UINavigationController *)vc).visibleViewController;
+        UIViewController *found = CLDFindMessageListVC(vis, depth + 1);
+        if (found) return found;
+    } else if ([vc isKindOfClass:UITabBarController.class]) {
+        UIViewController *sel = ((UITabBarController *)vc).selectedViewController;
+        UIViewController *found = CLDFindMessageListVC(sel, depth + 1);
+        if (found) return found;
+    }
+    for (UIViewController *child in vc.childViewControllers) {
+        UIViewController *found = CLDFindMessageListVC(child, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// The chat stays covered if the password sheet was cancelled: back out of it (even inside child container VCs).
 static void CLDLeaveLockedChats(void) {
+    id list = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
+    if (![list isKindOfClass:NSArray.class] || ![list count]) return;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
         if (![sc isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-            UIViewController *top = w.rootViewController;
-            while (top.presentedViewController) top = top.presentedViewController;
-            if ([top isKindOfClass:UITabBarController.class]) {
-                top = ((UITabBarController *)top).selectedViewController ?: top;
-            }
-            UINavigationController *nav = [top isKindOfClass:UINavigationController.class] ? (UINavigationController *)top : top.navigationController;
-            UIViewController *vis = nav.visibleViewController;
-            if ([NSStringFromClass(vis.class) containsString:@"MessageListViewController"]) {
-                id list = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
-                NSString *h = CLDPeerHandleOfChatVC(vis);
-                if (h && [gChatsOpened containsObject:h]) continue;
-                if (h && [list isKindOfClass:NSArray.class] && [list containsObject:h]) [nav popViewControllerAnimated:YES];
+            UIViewController *vis = CLDFindMessageListVC(w.rootViewController, 0);
+            if (!vis) continue;
+            NSString *h = CLDPeerHandleOfChatVC(vis);
+            if (!h || [gChatsOpened containsObject:h] || ![list containsObject:h]) continue;
+            UINavigationController *nav = vis.navigationController ?: vis.parentViewController.navigationController;
+            if (nav && nav.viewControllers.count > 1) {
+                [nav popViewControllerAnimated:NO];
+            } else if (vis.presentingViewController) {
+                [vis dismissViewControllerAnimated:NO completion:nil];
             }
         }
     }

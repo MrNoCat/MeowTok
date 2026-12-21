@@ -462,11 +462,11 @@ BOOL CLDModDisabled(void);
             CLDAmbientSyncTimer(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-            CLDAmbientSyncTimer(YES);
+            CLDAmbientSyncTimer(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             CLDAmbientSyncTimer(NO);
         }];
-        CLDAmbientSyncTimer(YES);
+        CLDAmbientSyncTimer(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
     });
 }

@@ -152,6 +152,8 @@ static void CLDLagAsk(void) {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:CLDL(@"TikTok не отвечает")
                                                                message:CLDL(@"Подождать, пока приложение очнётся, или закрыть его?")
                                                         preferredStyle:UIAlertControllerStyleAlert];
+    // Lift the lag touch-blocking cover before presenting the alert so the dialog buttons remain tappable.
+    CLDLagThaw();
     [a addAction:[UIAlertAction actionWithTitle:CLDL(@"Закрыть") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *x) {
         [CLDSettings.shared setBool:NO forKey:@"fun.lags"];   // saved before TikTok goes, so it does not come back on
         CLDLagStop();
@@ -296,12 +298,14 @@ void CLDScreamerShowNow(void) {
     }];
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred];
     NSURL *su = CLDScreamerFile(@"screamer.sound");
-    NSData *snd = su ? [NSData dataWithContentsOfURL:su] : nil;
+    NSData *snd = (su ? [NSData dataWithContentsOfURL:su] : nil) ?: CLDKonataBuiltinSound();
     NSError *err = nil;
-    gScreamPlayer = [[AVAudioPlayer alloc] initWithData:snd ?: CLDKonataBuiltinSound() error:&err];
-    gScreamPlayer.volume = 1.0;
-    [gScreamPlayer prepareToPlay];
-    [gScreamPlayer play];
+    if (snd.length) {
+        gScreamPlayer = [[AVAudioPlayer alloc] initWithData:snd error:&err];
+        gScreamPlayer.volume = 1.0;
+        [gScreamPlayer prepareToPlay];
+        [gScreamPlayer play];
+    }
     if (!gScreamPlayer) CLDLog(@"screamer: no sound (%@)", err.localizedDescription);
     CLDLog(@"screamer: shown (%@, %@)", iu ? @"own picture" : @"konata", su ? @"own sound" : @"konata sound");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -550,6 +554,7 @@ static void CLDPranksSyncTimers(BOOL foreground) {
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             CLDPranksSyncTimers(NO);
+            CLDScreamClose();
         }];
         CLDPranksSyncTimers(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
     });

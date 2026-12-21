@@ -244,9 +244,12 @@ static NSInteger gKLive;
 static NSURL *CLDKonataSoundURL(void) {
     NSURL *u = CLDKonataFile(@"konata.sound");
     if (u) return u;
-    NSURL *b = [CLDKonataDir() URLByAppendingPathComponent:@"builtin.mp3"];
-    if (![NSFileManager.defaultManager fileExistsAtPath:b.path])
+    NSURL *dir = CLDKonataDir();
+    NSURL *b = [dir URLByAppendingPathComponent:@"builtin.mp3"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:b.path]) {
+        [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
         [[NSData dataWithBytesNoCopy:(void *)konata_mp3 length:konata_mp3_len freeWhenDone:NO] writeToURL:b atomically:YES];
+    }
     return [NSFileManager.defaultManager fileExistsAtPath:b.path] ? b : nil;
 }
 static AVAudioPCMBuffer *CLDKonataBuffer(void) {
@@ -378,8 +381,15 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     return d;
 }
 
+- (void)pauseForBackground {
+    [self.watch invalidate];
+    self.watch = nil;
+    [self show:NO];
+    if (gKEngine.isRunning) [gKEngine stop];
+}
+
 - (void)refresh {
-    if (CLDKonataOn()) {
+    if (CLDKonataOn() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
         if (!self.watch) {
             self.watch = [NSTimer scheduledTimerWithTimeInterval:0.6 target:self selector:@selector(look) userInfo:nil repeats:YES];
             self.watch.tolerance = 0.2;   // 0.38: a lazier look is plenty (and lets iOS batch wake-ups)
@@ -1917,4 +1927,14 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            [[CLDKonataDirector shared] pauseForBackground];
+        }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            [[CLDKonataDirector shared] refresh];
+        }];
+    });
 }

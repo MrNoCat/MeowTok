@@ -33,12 +33,12 @@ static void CLDFreeDot(UIView *dot, UIView *stop) {
         if ([up.layer.mask.name isEqualToString:@"cld.mask"] && !CGRectContainsRect(CGRectInset(up.bounds, 2, 2), r) &&
             ![up isKindOfClass:UIImageView.class]) CLDAvatarClearMask(up);
         BOOL clips = up.layer.masksToBounds || up.clipsToBounds;
-        if (!clips || CGRectContainsRect(up.bounds, r)) continue;
+        if (!clips || up.bounds.size.width < 1 || CGRectContainsRect(up.bounds, r)) continue;
         CGFloat radius = up.layer.cornerRadius;
         up.clipsToBounds = NO;
         up.layer.masksToBounds = NO;
         for (UIView *sv in up.subviews) {
-            if (![sv isKindOfClass:UIImageView.class] || sv == dot) continue;
+            if (![sv isKindOfClass:UIImageView.class] || sv == dot || sv.bounds.size.width < 1) continue;
             sv.layer.cornerRadius = radius > 0 ? radius : sv.bounds.size.width / 2;
             sv.layer.masksToBounds = YES;
         }

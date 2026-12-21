@@ -338,6 +338,26 @@ static id CLDSanitizeImportedValue(NSString *k, id v) {
         NSInteger sec = [v integerValue];
         return @(MAX(1, MIN(300, sec)));
     }
+    if ([k isEqualToString:@"design.style"] && [v isKindOfClass:NSNumber.class]) {
+        NSInteger ds = [v integerValue];
+        return @(MAX(0, MIN(3, ds)));
+    }
+    if ([k isEqualToString:@"accent.saturation"] && [v isKindOfClass:NSNumber.class]) {
+        double sat = [v doubleValue];
+        return @(MAX(0.0, MIN(2.0, sat)));
+    }
+    if ([k isEqualToString:@"deleted.alpha"] && [v isKindOfClass:NSNumber.class]) {
+        double al = [v doubleValue];
+        return @(MAX(0.15, MIN(1.0, al)));
+    }
+    if ([k isEqualToString:@"covers.radius"] && [v isKindOfClass:NSNumber.class]) {
+        double r = [v doubleValue];
+        return @(MAX(0.0, MIN(32.0, r)));
+    }
+    if ([k isEqualToString:@"ui.notchLogoMode"] && [v isKindOfClass:NSNumber.class]) {
+        NSInteger m = [v integerValue];
+        return @(m == 1 ? 1 : 0);
+    }
     return v;
 }
 
@@ -402,14 +422,24 @@ void CLDSecretDelete(NSString *account) {
 
 BOOL CLDSecretSet(NSString *account, NSString *value) {
     if (![account isKindOfClass:NSString.class] || !account.length) return NO;
-    CLDSecretDelete(account);
-    if (!value.length) return YES;
+    if (!value.length) {
+        CLDSecretDelete(account);
+        return YES;
+    }
     NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
     if (!data.length) return NO;
-    NSMutableDictionary *q = [CLDSecretBaseQuery(account) mutableCopy];
-    q[(__bridge id)kSecValueData] = data;
-    q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-    OSStatus st = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+    NSDictionary *base = CLDSecretBaseQuery(account);
+    NSDictionary *upd = @{
+        (__bridge id)kSecValueData: data,
+        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    };
+    OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)base, (__bridge CFDictionaryRef)upd);
+    if (st == errSecItemNotFound) {
+        NSMutableDictionary *q = [base mutableCopy];
+        q[(__bridge id)kSecValueData] = data;
+        q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+        st = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+    }
     if (st != errSecSuccess) {
         CLDLog(@"keychain: save failed for %@ (status %d)", account, (int)st);
         return NO;
@@ -418,46 +448,70 @@ BOOL CLDSecretSet(NSString *account, NSString *value) {
 }
 
 NSString *CLDSecretMigrateFromDefaults(NSString *account, NSUserDefaults *defaults, NSString *legacyKey) {
-    NSString *kc = CLDSecretGet(account);
-    if (kc.length) {
-        if (defaults && legacyKey.length && [defaults objectForKey:legacyKey]) {
-            [defaults removeObjectForKey:legacyKey];
+    if (![account isKindOfClass:NSString.class] || !account.length) return nil;
+    NSMutableDictionary *q = [CLDSecretBaseQuery(account) mutableCopy];
+    q[(__bridge id)kSecReturnData] = @YES;
+    q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+    CFTypeRef out = NULL;
+    OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
+    if (st == errSecSuccess && out) {
+        NSData *d = (__bridge_transfer NSData *)out;
+        NSString *kc = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        if (kc.length) {
+            if (defaults && legacyKey.length && [defaults objectForKey:legacyKey]) {
+                [defaults removeObjectForKey:legacyKey];
+            }
+            return kc;
         }
-        return kc;
+    } else if (out) {
+        CFRelease(out);
     }
     if (!defaults || !legacyKey.length) return nil;
     id raw = [defaults objectForKey:legacyKey];
     if (![raw isKindOfClass:NSString.class] || !((NSString *)raw).length) return nil;
     NSString *legacy = (NSString *)raw;
-    if (CLDSecretSet(account, legacy)) {
+    // Only migrate into Keychain when the item truly does not exist yet (not on transient lock/interaction error).
+    if (st == errSecItemNotFound && CLDSecretSet(account, legacy)) {
         [defaults removeObjectForKey:legacyKey];
     }
     return legacy;
 }
 
+static BOOL CLDIsPublicIPv4(uint32_t ip) {
+    uint8_t a = (uint8_t)(ip >> 24), b = (uint8_t)((ip >> 16) & 0xFF);
+    if (a == 0 || a == 10 || a == 127) return NO;                     // 0.0.0.0/8, 10/8, 127/8
+    if (a == 169 && b == 254) return NO;                              // 169.254/16 link-local / cloud metadata
+    if (a == 172 && b >= 16 && b <= 31) return NO;                    // 172.16/12
+    if (a == 192 && b == 168) return NO;                              // 192.168/16
+    if (a == 100 && b >= 64 && b <= 127) return NO;                   // 100.64/10 CGNAT
+    if (a >= 224) return NO;                                          // multicast / reserved
+    return YES;
+}
+
 BOOL CLDIsSafeHost(NSString *host) {
     if (![host isKindOfClass:NSString.class] || !host.length || host.length > 253) return NO;
     NSString *h = host.lowercaseString;
+    while ([h hasSuffix:@"."]) h = [h substringToIndex:h.length - 1];
+    if (!h.length) return NO;
     if ([h isEqualToString:@"localhost"] || [h hasSuffix:@".localhost"] || [h hasSuffix:@".local"] || [h hasSuffix:@".internal"]) return NO;
     // Strip IPv6 brackets if present
     NSString *ipStr = ([h hasPrefix:@"["] && [h hasSuffix:@"]"] && h.length > 2) ? [h substringWithRange:NSMakeRange(1, h.length - 2)] : h;
+    // Reject zone IDs (fe80::1%en0)
+    if ([ipStr containsString:@"%"]) return NO;
     struct in_addr v4;
-    if (inet_pton(AF_INET, ipStr.UTF8String, &v4) == 1) {
-        uint32_t ip = ntohl(v4.s_addr);
-        uint8_t a = (uint8_t)(ip >> 24), b = (uint8_t)((ip >> 16) & 0xFF);
-        if (a == 0 || a == 10 || a == 127) return NO;                     // 0.0.0.0/8, 10/8, 127/8
-        if (a == 169 && b == 254) return NO;                              // 169.254/16 link-local / cloud metadata
-        if (a == 172 && b >= 16 && b <= 31) return NO;                    // 172.16/12
-        if (a == 192 && b == 168) return NO;                              // 192.168/16
-        if (a == 100 && b >= 64 && b <= 127) return NO;                   // 100.64/10 CGNAT
-        if (a >= 224) return NO;                                          // multicast / reserved
-        return YES;
+    if (inet_pton(AF_INET, ipStr.UTF8String, &v4) == 1 || inet_aton(ipStr.UTF8String, &v4) == 1) {
+        return CLDIsPublicIPv4(ntohl(v4.s_addr));
     }
     struct in6_addr v6;
     if (inet_pton(AF_INET6, ipStr.UTF8String, &v6) == 1) {
         if (IN6_IS_ADDR_LOOPBACK(&v6) || IN6_IS_ADDR_UNSPECIFIED(&v6) || IN6_IS_ADDR_LINKLOCAL(&v6) ||
             IN6_IS_ADDR_MULTICAST(&v6) || IN6_IS_ADDR_SITELOCAL(&v6)) return NO;
         if ((v6.s6_addr[0] & 0xFE) == 0xFC) return NO;                    // fc00::/7 ULA
+        if (IN6_IS_ADDR_V4MAPPED(&v6) || IN6_IS_ADDR_V4COMPAT(&v6)) {
+            uint32_t mapped = ((uint32_t)v6.s6_addr[12] << 24) | ((uint32_t)v6.s6_addr[13] << 16) |
+                              ((uint32_t)v6.s6_addr[14] << 8)  |  (uint32_t)v6.s6_addr[15];
+            return CLDIsPublicIPv4(mapped);
+        }
         return YES;
     }
     return [h containsString:@"."];

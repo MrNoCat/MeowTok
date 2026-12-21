@@ -219,8 +219,8 @@ static NSInteger CLDTextLength(UIView *v) {
     c.bar.backgroundColor = [tint colorWithAlphaComponent:0.92].CGColor;
     [CATransaction commit];
     if (settled && shown && now - c.lastMove > 0.55 && now - c.lastKey > 0.55) CLDCaretBlink(c, YES);
-    // At rest it still looks every 1/60 s (one rect compared) so a tap that moves the caret is followed at once.
-    link.preferredFramesPerSecond = settled ? 60 : 0;   // 0 = the display's own rate while it moves
+    // At rest drop to 12 fps (saves CPU/GPU while keeping tap-to-move responsive).
+    link.preferredFramesPerSecond = settled ? 12 : 0;   // 0 = the display's own rate while it moves
 }
 @end
 
@@ -243,7 +243,7 @@ static void CLDCaretKey(UIView *v) {
 
 BOOL CLDInVideoEditor(UIView *v);
 static void CLDCaretStart(UIView *input) {
-    if (!CLDCaretOn() || !input.window) return;
+    if (!CLDCaretOn() || !input.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (CLDInVideoEditor(input)) return;   // 2.1.19: TikTok's video editor keeps its own caret
     if ([input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry]) return;
     if (gCaret.input == input && gCaret.native) return;
@@ -301,6 +301,10 @@ __attribute__((constructor)) static void CLDCaretInit(void) {
         [c addObserver:o selector:@selector(changed:) name:UITextViewTextDidChangeNotification object:nil];
         [c addObserver:o selector:@selector(ended:) name:UITextFieldTextDidEndEditingNotification object:nil];
         [c addObserver:o selector:@selector(ended:) name:UITextViewTextDidEndEditingNotification object:nil];
+        [c addObserver:o selector:@selector(background:) name:UIApplicationWillResignActiveNotification object:nil];
         [c addObserver:o selector:@selector(background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [c addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            if (!CLDCaretOn()) CLDCaretStop();
+        }];
     });
 }

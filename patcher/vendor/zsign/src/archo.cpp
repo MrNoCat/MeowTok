@@ -4,8 +4,6 @@
 #include "archo.h"
 #include "signing.h"
 
-uint64_t ZArchO::s_uExecSegLimit = 0;
-
 ZArchO::ZArchO()
 {
 	m_pBase = NULL;
@@ -23,6 +21,7 @@ ZArchO::ZArchO()
 	m_pCodeSignSegment = NULL;
 	m_pLinkEditSegment = NULL;
 	m_uLoadCommandsFreeSpace = 0;
+	m_uExecSegLimit = 0;
 }
 
 bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
@@ -74,7 +73,7 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 			}
 			segment_command* seglc = (segment_command*)pLoadCommand;
 			if (0 == strncmp("__TEXT", seglc->segname, 16)) {
-				s_uExecSegLimit = seglc->vmsize;
+				m_uExecSegLimit = seglc->vmsize;
 				uint32_t nsects = BO(seglc->nsects);
 				if ((size_t)nsects > (uCmdSize - sizeof(segment_command)) / sizeof(section)) {
 					return false;
@@ -105,7 +104,7 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
 			}
 			segment_command_64* seglc = (segment_command_64*)pLoadCommand;
 			if (0 == strncmp("__TEXT", seglc->segname, 16)) {
-				s_uExecSegLimit = seglc->vmsize;
+				m_uExecSegLimit = seglc->vmsize;
 				uint32_t nsects = BO(seglc->nsects);
 				if ((size_t)nsects > (uCmdSize - sizeof(segment_command_64)) / sizeof(section_64)) {
 					return false;
@@ -455,8 +454,8 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 	uint8_t* pCodeSlots256Data = NULL;
 	uint32_t uCodeSlots1DataLength = 0;
 	uint32_t uCodeSlots256DataLength = 0;
-	if (!bForce) {
-		ZSign::GetCodeSignatureExistsCodeSlotsData(m_pSignBase, pCodeSlots1Data, uCodeSlots1DataLength, pCodeSlots256Data, uCodeSlots256DataLength);
+	if (!bForce && NULL != m_pSignBase && m_uCodeLength <= m_uLength) {
+		ZSign::GetCodeSignatureExistsCodeSlotsData(m_pSignBase, pCodeSlots1Data, uCodeSlots1DataLength, pCodeSlots256Data, uCodeSlots256DataLength, (size_t)(m_uLength - m_uCodeLength));
 	}
 
 	uint64_t uExecSegFlags = 0;
@@ -492,7 +491,7 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 			m_uCodeLength,
 			pCodeSlots1Data,
 			uCodeSlots1DataLength,
-			s_uExecSegLimit,
+			m_uExecSegLimit,
 			uExecSegFlags,
 			strBundleId,
 			pSignAsset->m_strTeamId,
@@ -514,7 +513,7 @@ bool ZArchO::BuildCodeSignature(ZSignAsset* pSignAsset,
 		m_uCodeLength,
 		pCodeSlots256Data,
 		uCodeSlots256DataLength,
-		s_uExecSegLimit,
+		m_uExecSegLimit,
 		uExecSegFlags,
 		strBundleId,
 		pSignAsset->m_strTeamId,

@@ -32,10 +32,14 @@ static NSTimeInterval CLDMessageTime(id msg) {
     return 0;
 }
 
+static NSDateFormatter *gTimeFmt;
 static NSString *CLDTimeText(NSTimeInterval t) {
-    static NSDateFormatter *f;
-    if (!f) { f = [NSDateFormatter new]; f.dateFormat = @"HH:mm:ss"; }
-    return [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:t]];
+    if (!gTimeFmt) {
+        gTimeFmt = [NSDateFormatter new];
+        gTimeFmt.dateFormat = @"HH:mm:ss";
+        gTimeFmt.timeZone = NSTimeZone.localTimeZone;
+    }
+    return [gTimeFmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:t]];
 }
 
 // The message's bubble in the row: TikTok's «…Bubble…» view if there is one (the biggest), else the biggest box that is
@@ -157,6 +161,7 @@ static void CLDLayoutTimeInCell(UIView *me) {
             l = [UILabel new];
             l.userInteractionEnabled = NO;
             l.textAlignment = NSTextAlignmentCenter;
+            l.layer.zPosition = 24;
             l.layer.cornerCurve = kCACornerCurveContinuous;
             l.clipsToBounds = YES;
             objc_setAssociatedObject(me, kTimeKey, l, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -303,7 +308,6 @@ static void CLDLayoutTimeInCell(UIView *me) {
             f = CGRectMake(MAX(4, MIN(W - ts.width - 4, x)), round(y), ts.width, ts.height);
         }
         if (!CGRectEqualToRect(l.frame, f)) l.frame = f;
-        if (me.subviews.lastObject != l) [me bringSubviewToFront:l];
     } @catch (__unused NSException *e) {}
 }
 
@@ -338,4 +342,21 @@ BOOL CLDModDisabled(void);
     char rt[4] = {0};
     if (m) method_getReturnType(m, rt, sizeof rt);
     if (m && rt[0] == 'd' && method_getNumberOfArguments(m) == 2) { %init(TimeHeight); gTaller = YES; }
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:NSSystemTimeZoneDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        if (gTimeFmt) gTimeFmt.timeZone = NSTimeZone.localTimeZone;
+    }];
+    [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:w];
+                for (NSUInteger i = 0; i < q.count && i < 2000; i++) {
+                    UIView *v = q[i];
+                    if ([v isKindOfClass:c]) { [v setNeedsLayout]; continue; }
+                    [q addObjectsFromArray:v.subviews];
+                }
+            }
+        }
+    }];
 }

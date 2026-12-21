@@ -44,6 +44,8 @@ static UIColor *CLDPanelTone(BOOL light) {
                  : [UIColor colorWithHue:h saturation:MIN(0.6, sat * 0.75) brightness:0.15 alpha:1];
 }
 
+static const void *kPaintSigKey = &kPaintSigKey;
+
 // Fills the background view for the mode (no animation here; the flow is added by the caller).
 static void CLDPanelPaint(UIView *bg, CLDPanelMode mode, BOOL light) {
     if (mode == CLDPanelAdaptive) {
@@ -51,6 +53,11 @@ static void CLDPanelPaint(UIView *bg, CLDPanelMode mode, BOOL light) {
         if (c) bg.backgroundColor = c;
     } else if (mode == CLDPanelGlass && [bg isKindOfClass:UIVisualEffectView.class]) {
         UIColor *ad = CLDAdaptiveColor();
+        CGFloat r = -1, g0 = -1, b = -1, a = -1;
+        if (ad) [ad getRed:&r green:&g0 blue:&b alpha:&a];
+        NSString *sig = [NSString stringWithFormat:@"%ld:%d:%d:%.2f,%.2f,%.2f", (long)mode, light, CLDTheme.hasNativeGlass, r, g0, b];
+        if ([sig isEqualToString:objc_getAssociatedObject(bg, kPaintSigKey)]) return;
+        objc_setAssociatedObject(bg, kPaintSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
         UIColor *tint = ad ? [ad colorWithAlphaComponent:light ? 0.22 : 0.3] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.28];
         UIVisualEffectView *g = (UIVisualEffectView *)bg;
         if (CLDTheme.hasNativeGlass) g.effect = [CLDTheme glassEffectTint:tint clear:NO interactive:NO];

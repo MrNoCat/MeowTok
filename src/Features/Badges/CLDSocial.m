@@ -132,7 +132,7 @@ void CLDSocialRefresh(void) {
         os_unfair_lock_lock(&gSocialLock);
         gRec = upd;
         os_unfair_lock_unlock(&gSocialLock);
-        [CLDSettings.shared setQuietObject:j forKey:@"social.recCache"];
+        [CLDSettings.shared setQuietObject:upd forKey:@"social.recCache"];
         [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
     });
 }
@@ -348,6 +348,7 @@ static void CLDApplyMeLocal(NSString *uid, NSDictionary *fields) {
 static NSURLSessionDataTask *gPublishMeTask;
 static NSMutableDictionary *gPublishMePending;
 static NSUInteger gPublishMeGen;
+static NSMutableArray<void (^)(BOOL, NSString *)> *gPublishMeDone;
 
 void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *msg)) {
     NSString *uid = [CLDRegistry normalizeUID:[CLDRegistry.shared currentUID]];
@@ -356,21 +357,44 @@ void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *ms
     // Apply locally right away so preview & badges update immediately even on slow networks.
     CLDApplyMeLocal(uid, fields);
     if (!gPublishMePending) gPublishMePending = [NSMutableDictionary dictionary];
-    if (fields.count) [gPublishMePending addEntriesFromDictionary:fields];
+    if (!gPublishMeDone) gPublishMeDone = [NSMutableArray array];
+    if (done) [gPublishMeDone addObject:[done copy]];
+    if (fields.count) {
+        [fields enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
+            if ([k isEqual:@"custom"] && [v isKindOfClass:NSDictionary.class] && [gPublishMePending[@"custom"] isKindOfClass:NSDictionary.class]) {
+                NSMutableDictionary *cm = [gPublishMePending[@"custom"] mutableCopy];
+                [cm addEntriesFromDictionary:(NSDictionary *)v];
+                gPublishMePending[@"custom"] = cm;
+            } else {
+                gPublishMePending[k] = v;
+            }
+        }];
+    }
     if (gPublishMeTask) {
         [gPublishMeTask cancel];
         gPublishMeTask = nil;
     }
     NSUInteger myGen = ++gPublishMeGen;
-    NSMutableDictionary *body = [gPublishMePending mutableCopy];
-    body[@"secret"] = CLDSecretFor(uid);
-    // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
-    NSString *admin = [CLDRegistry.shared publishToken];
-    gPublishMeTask = CLDSendTask(@"PUT", [@"/me/" stringByAppendingString:uid], body, admin, ^(BOOL ok, NSString *msg) {
-        if (myGen != gPublishMeGen) return;   // superseded by a newer edit
-        gPublishMeTask = nil;
-        [gPublishMePending removeAllObjects];
-        if (done) done(ok, msg);
+    // Coalesce rapid edits (color sliders, multi-taps) over 0.6s so we never spam the worker rate limit.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (myGen != gPublishMeGen) return;
+        NSDictionary *sentSnapshot = [gPublishMePending copy];
+        NSMutableDictionary *body = [sentSnapshot mutableCopy];
+        body[@"secret"] = CLDSecretFor(uid);
+        // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
+        NSString *admin = [CLDRegistry.shared publishToken];
+        gPublishMeTask = CLDSendTask(@"PUT", [@"/me/" stringByAppendingString:uid], body, admin, ^(BOOL ok, NSString *msg) {
+            if (myGen != gPublishMeGen) return;   // superseded by a newer edit
+            gPublishMeTask = nil;
+            if (ok) {
+                for (id k in sentSnapshot) {
+                    if ([gPublishMePending[k] isEqual:sentSnapshot[k]]) [gPublishMePending removeObjectForKey:k];
+                }
+            }
+            NSArray<void (^)(BOOL, NSString *)> *cbs = [gPublishMeDone copy];
+            [gPublishMeDone removeAllObjects];
+            for (void (^cb)(BOOL, NSString *) in cbs) cb(ok, msg);
+        });
     });
 }
 
@@ -470,14 +494,19 @@ __attribute__((constructor)) static void CLDSocialStart(void) {
         // 2.1.42: what waited for the account to be verified (frame, handle, picked gradient) goes out once it is
         [NSNotificationCenter.defaultCenter addObserverForName:@"CLDVerifyChanged" object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) { CLDSocialSyncSelf(); }];
+        static NSInteger lastFrame;
+        static NSString *lastGP;
+        static dispatch_once_t initOnce;
+        dispatch_once(&initOnce, ^{
+            lastFrame = [CLDSettings.shared integerForKey:@"avatar.frame"];
+            lastGP = [CLDRegistry.shared pickedGradient] ?: @"";
+        });
         [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *n) {
-            static NSInteger last = -1;
-            static NSString *lastGP;
             NSInteger fr = [CLDSettings.shared integerForKey:@"avatar.frame"];
             NSString *gp = [CLDRegistry.shared pickedGradient] ?: @"";   // 2.1.42: a picked gradient goes out too
-            if (fr == last && [gp isEqualToString:lastGP ?: @""]) return;
-            last = fr;
+            if (fr == lastFrame && [gp isEqualToString:lastGP ?: @""]) return;
+            lastFrame = fr;
             lastGP = gp;
             CLDSocialSyncSelf();
         }];

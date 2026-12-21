@@ -352,7 +352,8 @@ static bool AppendPEMCert(STACK_OF(X509)* certs, const char* szPEM)
 static bool StackContainsIssuerOf(STACK_OF(X509)* certs, X509* cert)
 {
 	for (int i = 0; i < sk_X509_num(certs); i++) {
-		if (X509_V_OK == X509_check_issued(sk_X509_value(certs, i), cert)) {
+		X509* cand = sk_X509_value(certs, i);
+		if (cand && 0 != X509_cmp(cand, cert) && X509_V_OK == X509_check_issued(cand, cert)) {
 			return true;
 		}
 	}
@@ -388,6 +389,7 @@ bool ZSignAsset::GenerateCMS(void* pscert, void* pspkey, const string& strCDHash
 		if (NULL != caCerts && StackContainsIssuerOf(caCerts, scert)) {
 			for (int i = 0; i < sk_X509_num(caCerts); i++) {
 				X509* cert = sk_X509_value(caCerts, i);
+				if (!cert || 0 == X509_cmp(cert, scert)) continue;
 				if (!X509_up_ref(cert)) {
 					CMSError();
 					goto cleanup;
@@ -979,6 +981,9 @@ bool ZSignAsset::Init(
 					STACK_OF(X509)* caCerts = NULL;
 					int p12ok = PKCS12_parse(p12, strPassword.c_str(), &evpPKey, &x509Cert, &caCerts);
 					if (0 == p12ok && strPassword.empty()) {
+						if (evpPKey) { EVP_PKEY_free(evpPKey); evpPKey = NULL; }
+						if (x509Cert) { X509_free(x509Cert); x509Cert = NULL; }
+						if (caCerts) { sk_X509_pop_free(caCerts, X509_free); caCerts = NULL; }
 						ERR_clear_error();
 						p12ok = PKCS12_parse(p12, NULL, &evpPKey, &x509Cert, &caCerts);
 					}
@@ -987,6 +992,9 @@ bool ZSignAsset::Init(
 					}
 					// Keep the p12's own CA chain so GenerateCMS can embed the exact
 					// intermediate(s) that issued the leaf, for any WWDR generation.
+					if (m_caCerts) {
+						sk_X509_pop_free((STACK_OF(X509)*)m_caCerts, X509_free);
+					}
 					m_caCerts = caCerts;
 					PKCS12_free(p12);
 				} else {
@@ -998,6 +1006,10 @@ bool ZSignAsset::Init(
 	}
 
 	if (NULL == evpPKey) {
+		if (NULL != x509Cert) {
+			X509_free(x509Cert);
+			x509Cert = NULL;
+		}
 		ZLog::Error(">>> Can't load p12 or private key file. Please input the correct file and password!\n");
 		return false;
 	}

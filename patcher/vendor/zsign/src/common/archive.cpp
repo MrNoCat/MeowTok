@@ -67,8 +67,13 @@ bool Zip::_WriteFileToZip(void* hZip, const string& strFile, const string& strRe
 		}
 		bytes_read = fread(buffer, 1, sizeof(buffer), fp);
 	}
+	if (ferror(fp)) {
+		bRet = false;
+	}
 
-	zipCloseFileInZip(hZip);
+	if (ZIP_OK != zipCloseFileInZip(hZip)) {
+		bRet = false;
+	}
 	fclose(fp);
 	return bRet;
 }
@@ -157,6 +162,11 @@ bool Zip::_EnumZipItems(const char* zip_file, enum_zip_items_callback callback)
 			break;
 		}
 		szPath[sizeof(szPath) - 1] = '\0';
+		if (fi.size_filename == 0 || fi.size_filename >= sizeof(szPath) || strlen(szPath) != (size_t)fi.size_filename) {
+			ZLog::Error(">>> Zip: rejected truncated or NUL-containing filename\n");
+			bRet = false;
+			break;
+		}
 
 		// Reject symlink entries (Unix S_IFLNK = 0120000 in upper 16 bits of external_fa).
 		uint32_t unixMode = (uint32_t)(fi.external_fa >> 16);

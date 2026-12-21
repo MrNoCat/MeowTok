@@ -433,13 +433,13 @@ static void CLDLoadRefs(void) {
             [[NSData dataWithBytesNoCopy:(void *)gRefs[r].mp3 length:gRefs[r].len freeWhenDone:NO] writeToFile:p atomically:YES];
             NSError *err = nil;
             AVAudioFile *file = [[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:p] commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
-            if (!file) { CLDLog(@"sponsor sound: %s unreadable (%@)", gRefs[r].sid, err.localizedDescription); continue; }
+            if (!file) { [NSFileManager.defaultManager removeItemAtPath:p error:nil]; CLDLog(@"sponsor sound: %s unreadable (%@)", gRefs[r].sid, err.localizedDescription); continue; }
             AVAudioFrameCount n = (AVAudioFrameCount)file.length;
             AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:n];
-            if (![file readIntoBuffer:buf error:&err] || !buf.floatChannelData) continue;
+            if (![file readIntoBuffer:buf error:&err] || !buf.floatChannelData) { [NSFileManager.defaultManager removeItemAtPath:p error:nil]; continue; }
             AVAudioFrameCount got = buf.frameLength;
             float *mono = malloc(got * sizeof(float));
-            if (!mono) continue;
+            if (!mono) { [NSFileManager.defaultManager removeItemAtPath:p error:nil]; continue; }
             AVAudioChannelCount ch = buf.format.channelCount;
             for (AVAudioFrameCount i = 0; i < got; i++) {
                 float s = 0;
@@ -803,6 +803,7 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
         }
         CFRelease(sb);
     }
+    if (reader.status == AVAssetReaderStatusReading) [reader cancelReading];
     if (trackFP.fpN < FP_K) { free(trackFP.fp); return @[]; }
 
     // Thread-safe snapshot of community-learned audio fingerprints so pre-scan matches BOTH built-in & learned ads!
@@ -945,8 +946,15 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
         });
     }];
     task.priority = NSURLSessionTaskPriorityLow;
-    @synchronized (NSProcessInfo.processInfo) { gScanTask = task; }
-    [task resume];
+    BOOL shouldStart = NO;
+    @synchronized (NSProcessInfo.processInfo) {
+        if (atomic_load(&gScanGen) == myGen) {
+            gScanTask = task;
+            shouldStart = YES;
+        }
+    }
+    if (shouldStart) [task resume];
+    else [task cancel];
 }
 
 #pragma mark - beats (2.1.6, «Вибрация в такт»)

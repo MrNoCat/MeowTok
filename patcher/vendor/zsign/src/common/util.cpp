@@ -86,6 +86,7 @@ const char* ZUtil::StringFormatV(string& strFormat, const char* szFormatArgs, ..
 
 string& ZUtil::StringReplace(string& context, const string& from, const string& to)
 {
+	if (from.empty()) return context;
 	size_t lookHere = 0;
 	size_t foundHere;
 	while ((foundHere = context.find(from, lookHere)) != string::npos) {

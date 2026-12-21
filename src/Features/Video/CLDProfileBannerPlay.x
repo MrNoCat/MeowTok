@@ -178,7 +178,12 @@ static NSMutableDictionary<NSString *, NSMutableArray *> *gBannerLoads;   // aid
 static void CLDBannerFetch(NSString *aid, NSString *url, void (^done)(NSString *path)) {
     NSString *dest = CLDBannerFile(aid);
     NSURL *reqURL = [url hasPrefix:@"http"] ? [NSURL URLWithString:url] : nil;
-    if (!dest || !reqURL) { if (done) done(nil); return; }
+    if (reqURL && [reqURL.scheme.lowercaseString isEqualToString:@"http"]) {
+        NSURLComponents *cc = [NSURLComponents componentsWithURL:reqURL resolvingAgainstBaseURL:NO];
+        cc.scheme = @"https";
+        if (cc.URL) reqURL = cc.URL;
+    }
+    if (!dest || !CLDIsSafeHTTPSURL(reqURL)) { if (done) done(nil); return; }
     if (!gBannerLoads) gBannerLoads = [NSMutableDictionary dictionary];
     NSMutableArray *waiting = gBannerLoads[aid];
     if (waiting) { if (done) [waiting addObject:[done copy]]; return; }
@@ -195,8 +200,10 @@ static void CLDBannerFetch(NSString *aid, NSString *url, void (^done)(NSString *
     CFTimeInterval started = CACurrentMediaTime();
     NSURLSessionDownloadTask *t = [session downloadTaskWithURL:reqURL completionHandler:^(NSURL *tmp, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        unsigned long long sz = tmp ? [[NSFileManager.defaultManager attributesOfItemAtPath:tmp.path error:nil] fileSize] : 0;
         NSString *got = nil;
-        if (tmp && !e && code >= 200 && code < 300) {
+        if (tmp && !e && code >= 200 && code < 300 && sz > 0 && sz <= 25ULL * 1024ULL * 1024ULL &&
+            (r.expectedContentLength < 0 || r.expectedContentLength <= 25LL * 1024LL * 1024LL)) {
             NSString *part = [dest stringByAppendingString:@".part"];
             NSFileManager *fm = NSFileManager.defaultManager;
             [fm removeItemAtPath:part error:nil];

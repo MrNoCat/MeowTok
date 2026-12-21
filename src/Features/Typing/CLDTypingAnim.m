@@ -136,17 +136,18 @@ BOOL CLDInVideoEditor(UIView *v) {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class] || !input.window) return;
     if (CLDInVideoEditor(input)) return;
+    NSInteger style = [self style];
+    if (style <= 0) return;
     NSString *now = [self textOf:input];
     NSString *was = objc_getAssociatedObject(input, kPrevTextKey) ?: @"";
     NSAttributedString *wasAttr = objc_getAssociatedObject(input, kPrevAttrKey);
     objc_setAssociatedObject(input, kPrevTextKey, now, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSInteger style = [self style];
-    if (style <= 0) return;
     id<UITextInput> ti = (id<UITextInput>)input;
     BOOL secure = [input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry];
     NSUInteger gone = now.length < was.length ? was.length - now.length : 0;
     if (!secure && !ti.markedTextRange && gone > 0 && (gone <= 4 || ([self dust] && gone <= 400))) {
+        [self cancelAllOf:input];
         [self deleted:input was:was wasAttr:wasAttr now:now style:style];
         return;
     }

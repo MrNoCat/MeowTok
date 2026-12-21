@@ -104,8 +104,8 @@ bool ZFile::WriteFile(const char* szFile, const char* szData, size_t sLen)
 				written += ret;
 			}
 		}
-		fclose(fp);
-		return (written == to_write);
+		int rc = fclose(fp);
+		return (written == to_write) && (rc == 0);
 	} else {
 		ZLog::ErrorV("WriteFile: Failed in fopen! %s, %s\n", szFile, strerror(errno));
 	}
@@ -180,8 +180,8 @@ bool ZFile::AppendFile(const char* szFile, const char* szData, size_t sLen)
 			towrite -= nwrite;
 		}
 
-		fclose(fp);
-		return (towrite > 0) ? false : true;
+		int rc = fclose(fp);
+		return (towrite == 0) && (rc == 0);
 	} else {
 		ZLog::ErrorV("AppendFile: Failed in fopen! %s, %s\n", szFile, strerror(errno));
 	}
@@ -347,18 +347,28 @@ bool ZFile::CopyFile(const char* szSrcFile, const char* szDestFile)
 		dest_fd = open(szDestFile, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0644);
 		if (-1 != dest_fd) {
 			char buffer[65536];
-			ssize_t bytes_read = read(src_id, buffer, sizeof(buffer));
-			while (bytes_read > 0) {
-				sum_readed += bytes_read;
-				ssize_t bytes_written = write(dest_fd, buffer, bytes_read);
-				if (bytes_written != bytes_read) {
-					break;
-				}
-				sum_written += bytes_written;
+			ssize_t bytes_read = 0;
+			for (;;) {
 				bytes_read = read(src_id, buffer, sizeof(buffer));
+				if (bytes_read < 0 && errno == EINTR) continue;
+				if (bytes_read <= 0) break;
+				sum_readed += bytes_read;
+				ssize_t off = 0;
+				bool writeErr = false;
+				while (off < bytes_read) {
+					ssize_t w = write(dest_fd, buffer + off, (size_t)(bytes_read - off));
+					if (w < 0 && errno == EINTR) continue;
+					if (w <= 0) {
+						writeErr = true;
+						break;
+					}
+					off += w;
+					sum_written += w;
+				}
+				if (writeErr) break;
 			}
 			read_ok = (bytes_read == 0);
-			close(dest_fd);
+			if (close(dest_fd) != 0) read_ok = false;
 		}
 		close(src_id);
 	}

@@ -29,15 +29,37 @@ string ZSign::_DER(const jvalue& data)
 		strOutput.append(1, 1);
 		strOutput.append(1, data.as_bool() ? (char)0xff : (char)0x00);
 	} else if (data.is_int()) {
-		uint64_t uVal = data.as_int64();
+		int64_t iVal = data.as_int64();
+		// Proper ASN.1 DER minimal two's-complement signed integer encoding (handles 0 and negatives safely).
+		uint64_t uVal = (uint64_t)iVal;
+		uint8_t buf[9];
+		int n = 0;
+		if (iVal == 0) {
+			buf[0] = 0x00;
+			n = 1;
+		} else {
+			for (int b = 7; b >= 0; b--) {
+				buf[n++] = (uint8_t)((uVal >> (b * 8)) & 0xFF);
+			}
+			int start = 0;
+			while (start < n - 1 &&
+				((buf[start] == 0x00 && (buf[start + 1] & 0x80) == 0) ||
+				 (buf[start] == 0xFF && (buf[start + 1] & 0x80) != 0))) {
+				start++;
+			}
+			if (iVal > 0 && (buf[start] & 0x80) != 0) {
+				// Prepend leading 0x00 byte so positive integer is not interpreted as negative
+				memmove(buf + 1, buf + start, (size_t)(n - start));
+				buf[0] = 0x00;
+				n = (n - start) + 1;
+			} else {
+				memmove(buf, buf + start, (size_t)(n - start));
+				n = n - start;
+			}
+		}
 		strOutput.append(1, 0x02);
-		_DERLength(strOutput, uVal);
-
-		uint32_t sLength = (64 - ZUtil::builtin_clzll(uVal) + 7) / 8;
-		sLength *= 8;
-		do {
-			strOutput.append(1, (char)(uVal >> (sLength -= 8)));
-		} while (sLength != 0);
+		_DERLength(strOutput, (uint64_t)n);
+		strOutput.append((const char*)buf, (size_t)n);
 	} else if (data.is_string()) {
 		string strVal = data.as_cstr();
 		strOutput.append(1, 0x0c);
@@ -76,14 +98,10 @@ string ZSign::_DER(const jvalue& data)
 		strOutput.append(1, (char)0xb0);
 		_DERLength(strOutput, strDict.size());
 		strOutput += strDict;
-	} else if (data.is_double()) {
-		assert(false);
-	} else if (data.is_date()) {
-		assert(false);
-	} else if (data.is_data()) {
-		assert(false);
+	} else if (data.is_double() || data.is_date() || data.is_data()) {
+		ZLog::Warn(">>> DER: skipping unsupported entitlement value type\n");
 	} else {
-		assert(false && "Unsupported Entitlements DER Type");
+		ZLog::Warn(">>> DER: skipping unknown entitlement value type\n");
 	}
 
 	return strOutput;
@@ -123,10 +141,12 @@ bool ZSign::SlotParseRequirements(uint8_t* pSlotBase, CS_BlobIndex* pbi)
 		ZUtil::StringFormatV(strCommand, "/usr/bin/csreq -r '%s' -t ", strTempFile.c_str());
 		char result[1024] = { 0 };
 		FILE* cmd = popen(strCommand.c_str(), "r");
-		while (NULL != fgets(result, sizeof(result), cmd)) {
-			printf("\treqtext: \t%s", result);
+		if (NULL != cmd) {
+			while (NULL != fgets(result, sizeof(result), cmd)) {
+				printf("\treqtext: \t%s", result);
+			}
+			pclose(cmd);
 		}
-		pclose(cmd);
 		ZFile::RemoveFile(strTempFile.c_str());
 	}
 #endif
@@ -867,41 +887,52 @@ bool ZSign::GetCodeSignatureExistsCodeSlotsData(uint8_t* pCSBase,
 	uint8_t*& pCodeSlots1Data,
 	uint32_t& uCodeSlots1DataLength,
 	uint8_t*& pCodeSlots256Data,
-	uint32_t& uCodeSlots256DataLength)
+	uint32_t& uCodeSlots256DataLength,
+	size_t uMaxLength)
 {
 	pCodeSlots1Data = NULL;
 	pCodeSlots256Data = NULL;
 	uCodeSlots1DataLength = 0;
 	uCodeSlots256DataLength = 0;
+	if (NULL == pCSBase || (uMaxLength > 0 && uMaxLength < sizeof(CS_SuperBlob))) {
+		return false;
+	}
 	CS_SuperBlob* psb = (CS_SuperBlob*)pCSBase;
-	if (NULL == psb || CSMAGIC_EMBEDDED_SIGNATURE != LE(psb->magic)) {
+	if (CSMAGIC_EMBEDDED_SIGNATURE != LE(psb->magic)) {
+		return false;
+	}
+	uint32_t uTotalLen = LE(psb->length);
+	if (uTotalLen < sizeof(CS_SuperBlob) || (uMaxLength > 0 && (size_t)uTotalLen > uMaxLength)) {
+		return false;
+	}
+	uint32_t uCount = LE(psb->count);
+	if ((size_t)uCount > ((size_t)uTotalLen - sizeof(CS_SuperBlob)) / sizeof(CS_BlobIndex)) {
 		return false;
 	}
 
 	CS_BlobIndex* pbi = (CS_BlobIndex*)(pCSBase + sizeof(CS_SuperBlob));
-	for (uint32_t i = 0; i < LE(psb->count); i++, pbi++) {
-		uint8_t* pSlotBase = pCSBase + LE(pbi->offset);
-		switch (LE(pbi->type)) {
-		case CSSLOT_CODEDIRECTORY:
-		{
-			CS_CodeDirectory cdHeader = *((CS_CodeDirectory*)pSlotBase);
-			if (LE(cdHeader.length) > 8) {
-				pCodeSlots1Data = pSlotBase + LE(cdHeader.hashOffset);
-				uCodeSlots1DataLength = LE(cdHeader.nCodeSlots) * cdHeader.hashSize;
-			}
+	for (uint32_t i = 0; i < uCount; i++, pbi++) {
+		uint32_t uSlotOff = LE(pbi->offset);
+		if (uSlotOff > uTotalLen || uTotalLen - uSlotOff < sizeof(CS_CodeDirectory)) {
+			continue;
 		}
-		break;
-		case CSSLOT_ALTERNATE_CODEDIRECTORIES:
-		{
+		uint8_t* pSlotBase = pCSBase + uSlotOff;
+		uint32_t uSlotType = LE(pbi->type);
+		if (uSlotType == CSSLOT_CODEDIRECTORY || uSlotType == CSSLOT_ALTERNATE_CODEDIRECTORIES) {
 			CS_CodeDirectory cdHeader = *((CS_CodeDirectory*)pSlotBase);
-			if (LE(cdHeader.length) > 8) {
-				pCodeSlots256Data = pSlotBase + LE(cdHeader.hashOffset);
-				uCodeSlots256DataLength = LE(cdHeader.nCodeSlots) * cdHeader.hashSize;
+			uint32_t cdLen = LE(cdHeader.length);
+			uint32_t hashOff = LE(cdHeader.hashOffset);
+			uint64_t slotsLen = (uint64_t)LE(cdHeader.nCodeSlots) * (uint64_t)cdHeader.hashSize;
+			if (cdLen >= sizeof(CS_CodeDirectory) && cdLen <= uTotalLen - uSlotOff &&
+				hashOff <= cdLen && slotsLen > 0 && slotsLen <= (uint64_t)(cdLen - hashOff)) {
+				if (uSlotType == CSSLOT_CODEDIRECTORY) {
+					pCodeSlots1Data = pSlotBase + hashOff;
+					uCodeSlots1DataLength = (uint32_t)slotsLen;
+				} else {
+					pCodeSlots256Data = pSlotBase + hashOff;
+					uCodeSlots256DataLength = (uint32_t)slotsLen;
+				}
 			}
-		}
-		break;
-		default:
-			break;
 		}
 	}
 

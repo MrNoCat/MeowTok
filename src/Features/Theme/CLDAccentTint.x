@@ -487,9 +487,21 @@ static void CLDAccentTintChanged(void) {
 }
 %end
 
-// 0.69: the mod's own named layers («cld.…»: the konata wave, colour swatches, avatar outline)
-// carry colours the user picked — a red wave or swatch must stay red.
-static inline BOOL CLDOwnLayer(CALayer *l) { return [l.name hasPrefix:@"cld."]; }
+// 0.69: the mod's own named layers («cld.…») and MeowTok UI views (CLD*) carry exact theme/preset
+// colours (New Year ruby tiles, Nothing UI Light monochrome, swatches, avatar frames) — never remap them.
+static inline BOOL CLDOwnView(UIView *v) {
+    for (int i = 0; v && i < 6; i++, v = v.superview) {
+        if ([v.layer.name hasPrefix:@"cld."]) return YES;
+        if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return YES;
+    }
+    return NO;
+}
+static inline BOOL CLDOwnLayer(CALayer *l) {
+    if ([l.name hasPrefix:@"cld."]) return YES;
+    id d = l.delegate;
+    if ([d isKindOfClass:UIView.class] && CLDOwnView((UIView *)d)) return YES;
+    return NO;
+}
 
 // 0.84 (owner's photo 5: a heart in a chat painted in the accent): shapes drawn inside chats, emoji
 // and stickers are artwork — their colours stay. Checked only when the layer already sits in a view.
@@ -790,7 +802,7 @@ static BOOL CLDInArtworkContext(UIView *v) {
     ((UIImageView *)self).image = orig;   // back through the hook, now marked: untouched
 }
 - (void)setTintColor:(UIColor *)color {
-    %orig(CLDTextToneAny(color));   // see «text and glyphs» below
+    %orig(CLDOwnView((UIView *)self) ? color : CLDTextToneAny(color));   // see «text and glyphs» below
 }
 %end
 
@@ -1072,16 +1084,16 @@ static NSAttributedString *CLDTextToneAttributed(NSAttributedString *s) {
 
 %hook UILabel
 - (void)setTextColor:(UIColor *)color {
-    %orig(CLDTextToneAny(color));
+    %orig(CLDOwnView((UIView *)self) ? color : CLDTextToneAny(color));
 }
 - (void)setAttributedText:(NSAttributedString *)text {
-    %orig(CLDTextToneAttributed(text));
+    %orig(CLDOwnView((UIView *)self) ? text : CLDTextToneAttributed(text));
 }
 %end
 
 %hook UIButton
 - (void)setTitleColor:(UIColor *)color forState:(UIControlState)state {
-    %orig(CLDTextToneAny(color), state);
+    %orig(CLDOwnView((UIView *)self) ? color : CLDTextToneAny(color), state);
 }
 %end
 

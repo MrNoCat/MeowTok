@@ -50,7 +50,10 @@ def inspect_ipa(ipa_path: str) -> Dict[str, Optional[str]]:
     """Read basic metadata from Payload/*.app/Info.plist without full extraction."""
     with zipfile.ZipFile(ipa_path, "r") as zf:
         app_plist = None
-        for name in zf.namelist():
+        names = zf.namelist()
+        if len(names) > MAX_ZIP_FILES:
+            raise ValueError("Archive exceeds maximum allowed entry count")
+        for name in names:
             parts = name.split("/")
             if len(parts) == 3 and parts[0] == "Payload" and parts[1].endswith(".app") and parts[2] == "Info.plist":
                 app_plist = name
@@ -107,7 +110,15 @@ def _validate_https_url_with_ip(url: str) -> Tuple[str, str]:
     for _fam, _type, _proto, _canon, sockaddr in infos:
         ip = ipaddress.ip_address(sockaddr[0])
         ip_check = getattr(ip, "ipv4_mapped", None) or ip
-        if not ip_check.is_global:
+        if (
+            not ip_check.is_global
+            or ip_check.is_multicast
+            or ip_check.is_private
+            or ip_check.is_loopback
+            or ip_check.is_link_local
+            or ip_check.is_reserved
+            or ip_check.is_unspecified
+        ):
             raise ValueError(f"Refusing non-global IP address for {host}: {ip}")
         if pinned_ip is None:
             pinned_ip = str(ip)
@@ -167,6 +178,7 @@ def _safe_urlopen(req: urllib.request.Request, timeout: int):
     host = (urllib.parse.urlparse(req.full_url).hostname or "").strip().lower()
     pinned_ips = {host: ip}
     opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
         _PinnedHTTPSHandler(pinned_ips),
         _SafeRedirectHandler(pinned_ips),
     )
@@ -217,8 +229,11 @@ def download_file(
     hasher = hashlib.sha256()
     try:
         with _safe_urlopen(req, timeout=60) as resp:
-            total = int(resp.headers.get("Content-Length") or 0)
-            if total > MAX_DOWNLOAD_BYTES:
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except ValueError:
+                total = 0
+            if total < 0 or total > MAX_DOWNLOAD_BYTES:
                 raise RuntimeError(f"File exceeds maximum allowed size ({total} bytes)")
             received = 0
             with open(dest_path, "wb") as out:
@@ -252,6 +267,7 @@ def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
     root = os.path.realpath(dest_dir)
     extracted_files = 0
     extracted_bytes = 0
+    compressed_bytes = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
         for info in zf.infolist():
             extracted_files += 1
@@ -279,6 +295,7 @@ def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
                 if target == root:
                     raise ValueError(f"Unsafe zip file path targeting root: {fname!r}")
                 os.makedirs(os.path.dirname(target), exist_ok=True)
+                compressed_bytes += max(1, int(info.compress_size))
                 entry_bytes = 0
                 with zf.open(info, "r") as src, open(target, "wb") as dst:
                     while True:
@@ -293,6 +310,8 @@ def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
                             raise ValueError("Archive exceeds maximum uncompressed size limit")
                         if info.compress_size > 0 and entry_bytes > (16 * 1024 * 1024) and (entry_bytes / info.compress_size) > 100:
                             raise ValueError("Archive entry has suspicious compression ratio (possible Zip Bomb)")
+                        if extracted_bytes > (64 * 1024 * 1024) and (extracted_bytes / compressed_bytes) > 100:
+                            raise ValueError("Archive aggregate compression ratio exceeds limit (possible Zip Bomb)")
                         dst.write(buf)
                 if unix_mode and os.name != "nt":
                     try:
@@ -434,11 +453,16 @@ def patch_ipa(
                     raise ValueError("mod.json exceeds maximum allowed size")
                 mod_meta = json.loads(mod_json_path.read_text(encoding="utf-8"))
                 dylib_name = os.path.basename(mod_meta.get("dylib", dylib_name))
-            # Find dylib inside mod package
+            # Find dylib inside mod package, honoring mod.json["dylib"] first
             dylib_candidates = list(mod_stage.rglob("*.dylib"))
             if not dylib_candidates:
                 raise ValueError("No .dylib found inside the mod package zip")
-            dylib_src = dylib_candidates[0]
+            expected_path = mod_stage / dylib_name
+            if expected_path.is_file():
+                dylib_src = expected_path
+            else:
+                matching = [p for p in dylib_candidates if p.name == dylib_name]
+                dylib_src = matching[0] if matching else dylib_candidates[0]
             dylib_name = dylib_src.name
             shutil.copy2(dylib_src, frameworks_dir / dylib_name)
             _log(on_log, f"      Copied {dylib_name} -> Frameworks/")
@@ -452,12 +476,31 @@ def patch_ipa(
                     shutil.copytree(fw, dst_fw)
                     _log(on_log, f"      Copied {fw.name} -> Frameworks/")
 
-            # Copy loose assets (png, ttf, jpg) from mod resources
-            res_dir = mod_stage / "resources"
-            if res_dir.is_dir():
-                for item in res_dir.iterdir():
-                    if item.is_file():
-                        shutil.copy2(item, app_dir / item.name)
+            # Copy loose assets (png, ttf, jpg) from Bundle/ or resources/
+            for asset_dir_name in ("Bundle", "resources"):
+                res_dir = mod_stage / asset_dir_name
+                if res_dir.is_dir():
+                    for item in res_dir.rglob("*"):
+                        if item.is_file():
+                            rel_item = item.relative_to(res_dir)
+                            dst_item = app_dir / rel_item
+                            dst_item.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(item, dst_item)
+
+            # Merge Info-additions.plist and Info-merge.plist if present
+            def _deep_merge(dst_d: dict, src_d: dict) -> None:
+                for mk, mv in src_d.items():
+                    if isinstance(mv, dict) and isinstance(dst_d.get(mk), dict):
+                        _deep_merge(dst_d[mk], mv)
+                    else:
+                        dst_d[mk] = mv
+
+            for plist_extra_name in ("Info-additions.plist", "Info-merge.plist"):
+                extra_p = mod_stage / plist_extra_name
+                if extra_p.is_file() and extra_p.stat().st_size <= MAX_PLIST_BYTES:
+                    extra_dict = plistlib.loads(extra_p.read_bytes())
+                    if isinstance(extra_dict, dict):
+                        _deep_merge(plist, extra_dict)
 
             # Copy icons if present in mod package
             if (mod_stage / "icons").is_dir():

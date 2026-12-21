@@ -30,11 +30,16 @@
     // and other system clients must receive their real result, including nil.
     if (![identifier isEqualToString:@"group.com.zhiliaoapp.shared"]) return nil;
     @try {
-        NSURL *base = [self URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-        if (!base) return url;
-        NSURL *fallback = [base URLByAppendingPathComponent:@"CLDGroupFallback" isDirectory:YES];
-        [self createDirectoryAtURL:fallback withIntermediateDirectories:YES attributes:nil error:nil];
-        return fallback;
+        static NSURL *cachedFallback = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSURL *base = [self URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+            if (!base) return;
+            NSURL *fallback = [base URLByAppendingPathComponent:@"CLDGroupFallback" isDirectory:YES];
+            [self createDirectoryAtURL:fallback withIntermediateDirectories:YES attributes:nil error:nil];
+            cachedFallback = fallback;
+        });
+        return cachedFallback ?: url;
     } @catch (__unused NSException *e) {
         return url;
     }

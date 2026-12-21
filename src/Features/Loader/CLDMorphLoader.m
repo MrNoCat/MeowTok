@@ -39,6 +39,7 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
     CAShapeLayer *_shape;
     CGFloat _builtRadius;
     BOOL _animating;
+    BOOL _wantsAnimating;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -67,8 +68,13 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window) [self refreshColor];
-    else [self stopAnimating];
+    if (self.window) {
+        [self refreshColor];
+        if (_wantsAnimating && !_animating) [self startAnimating];
+    } else if (_animating) {
+        _animating = NO;
+        [_shape removeAllAnimations];
+    }
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
@@ -102,9 +108,10 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
 }
 
 - (void)startAnimating {
+    _wantsAnimating = YES;
     if (_animating && [_shape animationForKey:@"morph"]) return;
     _animating = YES;
-    if (_builtRadius <= 0) return;   // layoutSubviews starts it once sized
+    if (_builtRadius <= 0 || !self.window) return;   // layoutSubviews / didMoveToWindow starts it once sized & attached
     CLDRadiusFn seq[] = { CLDPentagon, CLDOval, CLDBurst, CLDRoundSquare, CLDCookie };
     int n = sizeof seq / sizeof seq[0];
     NSMutableArray *values = [NSMutableArray array], *times = [NSMutableArray array], *timing = [NSMutableArray array];
@@ -139,6 +146,7 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
 }
 
 - (void)stopAnimating {
+    _wantsAnimating = NO;
     _animating = NO;
     [_shape removeAllAnimations];
     _shape.hidden = YES;

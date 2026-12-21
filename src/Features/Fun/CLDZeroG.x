@@ -72,8 +72,7 @@ static BOOL CLDFloatable(UIView *v) {
     NSString *n = NSStringFromClass(v.class);
     if ([n containsString:@"Avatar"] || [n containsString:@"Button"] || [n containsString:@"Label"] || [n containsString:@"Icon"]) return YES;
     // Plates and chips too (0.42, owner: «прям всё летает»): a small view that draws something.
-    CGFloat a = 0;
-    if (v.backgroundColor) [v.backgroundColor getWhite:NULL alpha:&a];
+    CGFloat a = v.backgroundColor ? CGColorGetAlpha(v.backgroundColor.CGColor) : 0;
     if (a > 0.1 || v.layer.contents) return YES;
     return !v.subviews.count && v.layer.sublayers.count > 0;   // a drawn leaf (shape / gradient layers)
 }
@@ -323,12 +322,22 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;
     %init;
     dispatch_async(dispatch_get_main_queue(), ^{
-        CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"]);
+        BOOL want = [CLDSettings.shared boolForKey:@"fun.zeroG"] && !CLDPerfMode();
+        CLDShakeMeter(want && UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
         [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) { CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"]); }];
+                                                    usingBlock:^(__unused NSNotification *n) {
+            BOOL on = [CLDSettings.shared boolForKey:@"fun.zeroG"] && !CLDPerfMode();
+            CLDShakeMeter(on && UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
+            if (!on && [CLDZeroG.shared floating]) [CLDZeroG.shared toggle];
+        }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) { CLDShakeMeter(NO); }];
+                                                    usingBlock:^(__unused NSNotification *n) {
+            CLDShakeMeter(NO);
+            if ([CLDZeroG.shared floating]) [CLDZeroG.shared toggle];
+        }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) { CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"]); }];
+                                                    usingBlock:^(__unused NSNotification *n) {
+            CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"] && !CLDPerfMode());
+        }];
     });
 }

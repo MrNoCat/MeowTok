@@ -2131,6 +2131,7 @@ static void CLDAngelSetFrame(UIView *pic, NSString *fid, NSString *uid) {
             obs = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopBeforeWaiting, true, 1999100,
                                                      ^(__unused CFRunLoopObserverRef o, __unused CFRunLoopActivity a) {
                 if (!gAngelLink || !gAngelLink.paused) return;
+                if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
                 gAngelMoved = NO;
                 @try { for (UIView *p in gAngelPics.allObjects) CLDAngelFollow(p); } @catch (__unused NSException *e) {}
                 if (gAngelMoved) CLDAngelWake();
@@ -2171,30 +2172,24 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
         // Frames: their own switch, same avatar test (banners never get one).
         {
             NSString *uid = CLDUIDString(gShapeUID), *file = CLDAvatarFile(iv);
-            if (uid && file) CLDFileUIDSet(file, uid);
-            else if (!uid && file) uid = CLDFileUIDGet(file);
+            // Never write uid->file back into gFileUIDStore here: during cell reuse, the old UIImageView URL
+            // may still be attached while gShapeUID already holds the new cell's UID, poisoning future lookups.
+            if (!uid && file) uid = CLDFileUIDGet(file);
             // Your own avatar, wherever it is shown (0.99). 2.1.6: no longer behind the old self-picked frame switch
             // (always off since 2.1.4), which kept your own glow from ever being found.
             if (!uid && file && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
             NSString *fid = uid.length ? [CLDRegistry.shared frameIDForUID:uid] : nil;
             BOOL ok = fid.length > 0 && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
-            // 2.1.19 (owner: «рамка в профиле всё так же не стабильна, после перезагрузки профиля или почти каждого
-            // действия она пропадает»): a layout pass that cannot tell whose picture this is (the picture still loading,
-            // a placeholder) no longer takes the glow off. It goes only when the user is known and has none, or when
-            // the picture is a different one than the glow was put on.
-            // 2.1.22 (owner: «рамка иногда отображается даже у того, у кого её нет»): a reused avatar view got someone else's
-            // picture before its user was known, and the glow stayed. It now stays only while the very same picture is
-            // shown (or the same file): any other picture with no known user takes it off.
-            // 2.1.31 (owner: «во входящих вообще перестали показываться рамки, и много где ещё»): the picture often arrives
-            // AFTER the pass that knew the user (a placeholder first, then the photo), and that new picture took the glow
-            // off for good: later passes there do not know the user. A picture that comes within 2.5 s of the glow is
-            // the same avatar loading, and the glow moves to it; a file that names another user still takes it off.
+            // 2.1.19 / 2.1.22 / 2.1.31: keep weak reference to the UIImage (CLDAvatarWeakBox, never raw nonretained pointer)
+            // so a freed/recycled UIImage at the same address can never falsely match another user's avatar.
             UIImage *shown = [iv isKindOfClass:UIImageView.class] ? iv.image : nil;
             if (uid) {
                 BOOL had = objc_getAssociatedObject(target, kAngelKey) != nil;
                 CLDAngelSetFrame(target, ok ? fid : nil, uid);
                 objc_setAssociatedObject(target, kAngelFileKey, ok ? file : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                objc_setAssociatedObject(target, kAngelPicKey, ok && shown ? [NSValue valueWithNonretainedObject:shown] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                CLDAvatarWeakBox *pbox = nil;
+                if (ok && shown) { pbox = [CLDAvatarWeakBox new]; pbox.obj = shown; }
+                objc_setAssociatedObject(target, kAngelPicKey, pbox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (ok && !had) objc_setAssociatedObject(target, kAngelAtKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (ok != had) {
                     static int said;
@@ -2202,13 +2197,16 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
                 }
             } else if (objc_getAssociatedObject(target, kAngelKey)) {
                 NSString *had = objc_getAssociatedObject(target, kAngelFileKey);
-                NSValue *pic = objc_getAssociatedObject(target, kAngelPicKey);
-                BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && pic && pic.nonretainedObjectValue == shown);
-                // Only treat as "same avatar finishing initial load" if there was NO previous image (pic == nil).
+                CLDAvatarWeakBox *pbox = objc_getAssociatedObject(target, kAngelPicKey);
+                UIImage *prevImg = pbox.obj;
+                BOOL samePicture = (file && had && [file isEqualToString:had]) || (shown && prevImg && prevImg == shown);
+                // Only treat as "same avatar finishing initial load" if there was NO previous image (prevImg == nil).
                 // A reused collection/table cell that already had another user's UIImage must drop the old frame immediately.
-                BOOL loading = !pic && !file && shown && CACurrentMediaTime() - [objc_getAssociatedObject(target, kAngelAtKey) doubleValue] < 2.5;
+                BOOL loading = !prevImg && !file && shown && CACurrentMediaTime() - [objc_getAssociatedObject(target, kAngelAtKey) doubleValue] < 2.5;
                 if (!samePicture && loading) {
-                    objc_setAssociatedObject(target, kAngelPicKey, [NSValue valueWithNonretainedObject:shown], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    CLDAvatarWeakBox *nb = [CLDAvatarWeakBox new];
+                    nb.obj = shown;
+                    objc_setAssociatedObject(target, kAngelPicKey, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     CLDAngelFollow(target);
                 } else if (!samePicture) {
                     CLDAngelSetFrame(target, nil, nil);
@@ -2366,8 +2364,10 @@ void CLDAvatarInit(void) {
                 if (([f respondsToSelector:@selector(integerValue)] && [f integerValue] > 0) ||
                     ([fp isKindOfClass:NSString.class] && [(NSString *)fp length]) ||
                     [ow isKindOfClass:NSDictionary.class]) {
-                    [parts addObject:[NSString stringWithFormat:@"%@=%@|%@|%@", u, f ?: @"", fp ?: @"",
-                                      [ow isKindOfClass:NSDictionary.class] ? (ow[@"c1"] ?: @"own") : @""]];
+                    NSString *owSig = [ow isKindOfClass:NSDictionary.class]
+                        ? [NSString stringWithFormat:@"%@:%@:%@:%@", ow[@"style"] ?: @"", ow[@"c1"] ?: @"", ow[@"c2"] ?: @"", ow[@"spin"] ?: @""]
+                        : @"";
+                    [parts addObject:[NSString stringWithFormat:@"%@=%@|%@|%@", u, f ?: @"", fp ?: @"", owSig]];
                 }
             }
         id locPick = [CLDSettings.shared objectForKey:@"meow.badges.framePick"];
@@ -2383,6 +2383,16 @@ void CLDAvatarInit(void) {
                                                     object:nil queue:nil
                                                 usingBlock:^(__unused NSNotification *n) {
         CLDAvatarRefresh();
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+                                                    object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        if (gAngelLink) gAngelLink.paused = YES;
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                    object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        if (gAngelLink && gAngelPics.count) CLDAngelWake();
     }];
 }
 
@@ -2815,6 +2825,20 @@ static void CLDReshapeSkylight(id cell) {
 - (void)layoutSubviews {
     %orig;
     CLDShapeAvatar((UIView *)self, nil, nil);
+}
+%end
+
+%hook UITableViewCell
+- (void)prepareForReuse {
+    if (gSocialFrames) @try { CLDClearAngelTree((UIView *)self, 6); } @catch (__unused NSException *e) {}
+    %orig;
+}
+%end
+
+%hook UICollectionViewCell
+- (void)prepareForReuse {
+    if (gSocialFrames) @try { CLDClearAngelTree((UIView *)self, 6); } @catch (__unused NSException *e) {}
+    %orig;
 }
 %end
 

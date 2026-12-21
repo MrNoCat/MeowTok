@@ -162,12 +162,14 @@ static NSArray *CLDLikeColors(void) {
 static BOOL CLDIsRedIconUncached(CGImageRef img);
 static BOOL CLDIsRedIcon(CGImageRef img) {
     if (!img) return NO;
-    // Cached per CGImage (weak keys: an image that goes away drops its entry). The check
-    // draws a 12×12 thumbnail, and it now runs on every like-area layout.
-    static NSMapTable *seen;
+    // Bounded NSCache keyed by CGImage pointer/size (NSMapTable weak keys don't support CFType CGImageRef safely).
+    static NSCache<NSString *, NSNumber *> *seen;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ seen = [NSMapTable weakToStrongObjectsMapTable]; });
-    id key = (__bridge id)img;
+    dispatch_once(&once, ^{
+        seen = [NSCache new];
+        seen.countLimit = 256;
+    });
+    NSString *key = [NSString stringWithFormat:@"%p:%zux%zu", (void *)img, CGImageGetWidth(img), CGImageGetHeight(img)];
     NSNumber *hit = [seen objectForKey:key];
     if (hit) return hit.boolValue;
     BOOL red = CLDIsRedIconUncached(img);

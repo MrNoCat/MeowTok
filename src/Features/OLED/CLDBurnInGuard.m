@@ -59,11 +59,16 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
         _timer.tolerance = 2.0;
         CLDLog(@"OLED anti burn-in: on (±%.0f pt every %.0f s)", [self intensity], kPeriod);
         [self tick];
-    } else if (!on && _timer) {
-        [_timer invalidate]; _timer = nil;
-        _offset = CGPointZero;
-        [self applyAnimated:YES];
-        CLDLog(@"OLED anti burn-in: off");
+    } else if (!on) {
+        if (_timer) {
+            [_timer invalidate];
+            _timer = nil;
+        }
+        if (!CGPointEqualToPoint(_offset, CGPointZero)) {
+            _offset = CGPointZero;
+            [self applyAnimated:YES];
+            CLDLog(@"OLED anti burn-in: off");
+        }
     } else if (on && [self intensity] != _amp) {
         [self tick];   // intensity changed
     }

@@ -167,10 +167,13 @@ static void CLDChatLookApply(UIViewController *vc) {
         // 2.1.22 (owner: «стикеры закругляются, даже если функция вырублена»): a bubble that holds a sticker or a picture
         // keeps its corners unless «Круглые стикеры» is on.
         if ([cls containsString:@"Bubble"] && ![cls containsString:@"Background"] && ![cls containsString:@"Wallpaper"]
-            && f.size.width > 40 && f.size.height > 24 && f.size.width < W * 0.9 && f.size.height < H * 0.6
-            && ([CLDSettings.shared boolForKey:@"stickers.round"] || !CLDHoldsPicture(v, 4))) {
-            CLDRestyle(v, nil, MIN(22, f.size.height / 2));
-            v.layer.masksToBounds = YES;
+            && f.size.width > 40 && f.size.height > 24 && f.size.width < W * 0.9 && f.size.height < H * 0.6) {
+            if ([CLDSettings.shared boolForKey:@"stickers.round"] || !CLDHoldsPicture(v, 4)) {
+                CLDRestyle(v, nil, MIN(22, f.size.height / 2));
+                v.layer.masksToBounds = YES;
+            } else {
+                CLDRestore(v);
+            }
         }
         for (UIView *s in v.subviews) [q addObject:@[s, @(inList)]];
     }

@@ -282,10 +282,17 @@ struct ProductView: View {
         .card()
     }
 
+    private func safeExternalURL(_ raw: String?, allowTelegram: Bool = false) -> URL? {
+        guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased() else { return nil }
+        if scheme == "https", let host = url.host, !host.isEmpty { return url }
+        if allowTelegram && scheme == "tg" { return url }
+        return nil
+    }
+
     private var links: some View {
         HStack(spacing: 10) {
-            if let s = product.telegram, let url = URL(string: s) { linkButton("Telegram", icon: "paperplane.fill", url) }
-            if let s = product.source, let url = URL(string: s) { linkButton(T("Исходный код"), icon: "chevron.left.forwardslash.chevron.right", url) }
+            if let url = safeExternalURL(product.telegram, allowTelegram: true) { linkButton("Telegram", icon: "paperplane.fill", url) }
+            if let url = safeExternalURL(product.source) { linkButton(T("Исходный код"), icon: "chevron.left.forwardslash.chevron.right", url) }
             Spacer(minLength: 0)
         }
     }

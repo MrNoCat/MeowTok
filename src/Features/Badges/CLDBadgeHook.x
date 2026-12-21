@@ -241,7 +241,8 @@ static void CLDSetTextColor(UIView *label, UIColor *c) {
     @try {
         UIButton *btn = [label.superview isKindOfClass:UIButton.class] ? (UIButton *)label.superview : nil;
         if (btn && btn.titleLabel == (id)label) {
-            [btn setTitleColor:c forState:UIControlStateNormal];
+            UIColor *curBtn = [btn titleColorForState:UIControlStateNormal];
+            if (!curBtn || ![curBtn isEqual:c]) [btn setTitleColor:c forState:UIControlStateNormal];
         } else {
             NSAttributedString *at = nil;
             @try { at = [label respondsToSelector:@selector(attributedText)] ? [(id)label attributedText] : nil; } @catch (__unused NSException *e) {}
@@ -253,7 +254,8 @@ static void CLDSetTextColor(UIView *label, UIColor *c) {
                 [m addAttribute:NSForegroundColorAttributeName value:c range:NSMakeRange(0, m.length)];
                 @try { [(id)label setAttributedText:m]; } @catch (__unused NSException *e) {}
             } else if ([label respondsToSelector:@selector(setTextColor:)]) {
-                [(id)label setTextColor:c];
+                UIColor *cur = [label respondsToSelector:@selector(textColor)] ? [(id)label textColor] : nil;
+                if (!cur || ![cur isEqual:c]) [(id)label setTextColor:c];
             }
         }
     } @finally {
@@ -274,6 +276,7 @@ static NSString *CLDTextOf(UIView *v) {
 // 2.1.5: the paint's soft glow around a gradient nick (photo 2) — a coloured layer shadow, rasterised so lists scroll
 // as before; TikTok's own shadow settings come back when the style goes.
 static const void *kGlowSavedKey = &kGlowSavedKey;
+static const void *kGlowSigKey = &kGlowSigKey;
 static void CLDNickGlow(UIView *label, CLDUserStyle *style) {
     CALayer *l = label.layer;
     BOOL want = style.hasNickColor && style.nickGradient;
@@ -284,14 +287,19 @@ static void CLDNickGlow(UIView *label, CLDUserStyle *style) {
             l.shadowOpacity = [saved[1] floatValue]; l.shadowRadius = [saved[2] doubleValue];
             l.shadowOffset = [saved[3] CGSizeValue]; l.shouldRasterize = [saved[4] boolValue];
             objc_setAssociatedObject(label, kGlowSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(label, kGlowSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         return;
     }
+    uint32_t c = style.nickHex;
+    CGFloat rad = MAX(2.5, MIN(5.0, label.bounds.size.height * 0.18));
+    NSNumber *sig = @(((uint64_t)c << 16) | (uint64_t)llround(rad * 10.0));
+    if (saved && [sig isEqual:objc_getAssociatedObject(label, kGlowSigKey)]) return;
     if (!saved)
         objc_setAssociatedObject(label, kGlowSavedKey, @[l.shadowColor ? (__bridge id)l.shadowColor : (id)NSNull.null, @(l.shadowOpacity),
                                                          @(l.shadowRadius), [NSValue valueWithCGSize:l.shadowOffset], @(l.shouldRasterize)],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    uint32_t c = style.nickHex;
+    objc_setAssociatedObject(label, kGlowSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat comp[4] = { ((c >> 16) & 0xFF) / 255.0, ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0, 1 };
     CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
     CGColorRef glow = CGColorCreate(sp, comp);
@@ -299,7 +307,7 @@ static void CLDNickGlow(UIView *label, CLDUserStyle *style) {
     l.shadowColor = glow;
     CGColorRelease(glow);
     l.shadowOpacity = 0.55;
-    l.shadowRadius = MAX(2.5, MIN(5.0, label.bounds.size.height * 0.18));
+    l.shadowRadius = rad;
     l.shadowOffset = CGSizeZero;
     l.masksToBounds = NO;
     l.shouldRasterize = YES;

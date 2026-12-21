@@ -30,11 +30,12 @@
 #import <os/lock.h>
 
 static BOOL CLDIsAd(id a) {
+    if (!a) return NO;
     @try {
-        if (((AWEAwemeModel *)a).isAds) return YES;
+        if ([a respondsToSelector:@selector(isAds)] && ((AWEAwemeModel *)a).isAds) return YES;
         SEL pseudo = sel_registerName("isAdsOrPseudoAds");
         if ([a respondsToSelector:pseudo] && ((BOOL (*)(id, SEL))objc_msgSend)(a, pseudo)) return YES;
-        id tag = ((AWEAwemeModel *)a).promoteTagInfo;
+        id tag = [a respondsToSelector:@selector(promoteTagInfo)] ? ((AWEAwemeModel *)a).promoteTagInfo : CLDSafeKV(a, @"promoteTagInfo");
         SEL label = sel_registerName("isPromoteAdLabel");
         if ([tag respondsToSelector:label] && ((BOOL (*)(id, SEL))objc_msgSend)(tag, label)) return YES;
     } @catch (__unused NSException *e) {}

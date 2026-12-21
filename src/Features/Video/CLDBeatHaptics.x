@@ -15,6 +15,7 @@
 #import <objc/runtime.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
+#import "CLDSafeKV.h"
 
 static BOOL CLDBeatOn(void) { return [CLDSettings.shared boolForKey:@"vibe.beat"]; }
 
@@ -76,7 +77,7 @@ static CLDBeatTrack *CLDAnalyse(NSURL *file) {
             }
         }
         CFRelease(sb);
-        if (energy.length / sizeof(float) > 8000 * 240 / frame) break;   // 4 min is plenty
+        if (energy.length / sizeof(float) > 8000 * 240 / frame) { [r cancelReading]; break; }   // 4 min is plenty
     }
     NSUInteger n = energy.length / sizeof(float);
     if (n < 16) return nil;
@@ -111,17 +112,17 @@ static void CLDBeatPrepare(id aweme) {
     // Live audio beat detection from TTVideoEngine costs 0 bytes of extra traffic — never download the track file
     // if live audio is working!
     if (gLiveBeatAt > 0 && CACurrentMediaTime() - gLiveBeatAt < 60.0) return;
-    id music = nil, video = nil;
-    @try { music = [aweme valueForKey:@"music"]; video = [aweme valueForKey:@"video"]; } @catch (__unused NSException *e) { return; }
+    id music = CLDSafeKV(aweme, @"music");
+    id video = CLDSafeKV(aweme, @"video");
     NSString *url = nil;
-    @try {
-        for (id u in [[music valueForKey:@"playURL"] valueForKey:@"URLList"]) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) { url = u; break; }
-    } @catch (__unused NSException *e) {}
+    NSArray *urlList = CLDSafeKV(CLDSafeKV(music, @"playURL"), @"URLList");
+    for (id u in [urlList isKindOfClass:NSArray.class] ? urlList : @[]) if ([u isKindOfClass:NSString.class] && [u hasPrefix:@"http"]) { url = u; break; }
     double dur = 0;
-    @try {
-        double rawD = [[video valueForKey:@"duration"] doubleValue];
+    id durObj = CLDSafeKV(video, @"duration");
+    if ([durObj respondsToSelector:@selector(doubleValue)]) {
+        double rawD = [durObj doubleValue];
         dur = rawD > 500.0 ? rawD / 1000.0 : rawD;
-    } @catch (__unused NSException *e) {}
+    }
     NSString *key = url;
     gCurrentKey = key;
     gCurrentDuration = dur;
@@ -133,13 +134,21 @@ static void CLDBeatPrepare(id aweme) {
         if (!CLDBeatOn() || ![gCurrentKey isEqualToString:key]) return;
         if (gLiveBeatAt > 0 && CACurrentMediaTime() - gLiveBeatAt < 6.0) return;
         if ([gTracks objectForKey:key] || [gLoading containsObject:key]) return;
+        NSURL *safeU = [NSURL URLWithString:url];
+        if ([safeU.scheme.lowercaseString isEqualToString:@"http"]) {
+            NSURLComponents *cc = [NSURLComponents componentsWithURL:safeU resolvingAgainstBaseURL:NO];
+            cc.scheme = @"https";
+            if (cc.URL) safeU = cc.URL;
+        }
+        if (!CLDIsSafeHTTPSURL(safeU)) return;
         [gLoading addObject:key];
-        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:safeU];
         [req setValue:@"com.ss.iphone.ugc.Ame/TikTok" forHTTPHeaderField:@"User-Agent"];
         NSURLSessionDownloadTask *t = [NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
             CLDBeatTrack *bt = nil;
             long long size = resp.expectedContentLength;
-            if (loc && !err && (size < 0 || size < 4 * 1024 * 1024)) {
+            unsigned long long actualSize = loc ? [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize] : 0;
+            if (loc && !err && (size < 0 || size < 4 * 1024 * 1024) && actualSize > 0 && actualSize <= 4ULL * 1024ULL * 1024ULL) {
                 NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-beat-%lu.m4a", (unsigned long)key.hash]]];
                 [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
                 if ([NSFileManager.defaultManager moveItemAtURL:loc toURL:tmp error:nil]) {

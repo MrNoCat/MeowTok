@@ -282,9 +282,11 @@ static UIView *CLDPlank(CGFloat angle) {
         self.borderLayer.shadowRadius = 6.0;
         self.borderLayer.shadowOpacity = 0.55;
         self.borderLayer.shadowOffset = CGSizeZero;
+        self.borderLayer.shadowPath = self.borderLayer.path;
     } else {
         self.borderLayer.fillColor = UIColor.clearColor.CGColor;
         self.borderLayer.shadowOpacity = 0.0;
+        self.borderLayer.shadowPath = nil;
     }
 }
 @end
@@ -1920,6 +1922,8 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
 // The design system chosen (from its tiles or its list): the whole menu in it at once.
 - (void)applyDesign:(NSInteger)i {
     if (i == CLDTheme.shared.design) return;
+    static NSUInteger sDesignGen = 0;
+    NSUInteger myGen = ++sDesignGen;
     __weak typeof(self) ws = self;
     BOOL isNY = (i == CLDDesignNewYear);
     if (isNY && CLDTheme.shared.design != CLDDesignNewYear) {
@@ -1932,6 +1936,7 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     CLDNewYearRefreshGlobalOverlay();
     // The whole menu in the new style at once (no relaunch); the bar follows by itself.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (myGen != sDesignGen) return;
         typeof(self) s = ws;
         if (!s || !s.view.window) return;
         [UIView transitionWithView:s.view duration:0.3
@@ -4523,6 +4528,9 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     sub.text = [NSString stringWithFormat:CLDL(@"TikTok %@ · %lu функц. вкл"), CLD_TIKTOK_VERSION, (unsigned long)activeCount];
     sub.font = [t bodyFontOfSize:12.5 weight:UIFontWeightMedium];
     sub.textColor = t.textMuted;
+    sub.adjustsFontSizeToFitWidth = YES;
+    sub.minimumScaleFactor = 0.80;
+    [sub setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
 
     UIStackView *subRow = [[UIStackView alloc] initWithArrangedSubviews:@[dot, sub]];
     subRow.axis = UILayoutConstraintAxisHorizontal;
@@ -4545,6 +4553,8 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     pill.layer.cornerRadius = 13;
     pill.layer.cornerCurve = kCACornerCurveContinuous;
     pill.clipsToBounds = YES;
+    [pill setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [pill setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [card addSubview:pill];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -5364,7 +5374,9 @@ NSString *CLDUIDump(void) {
         if ([k hasPrefix:@"sponsor.deviceID"] || [k hasPrefix:@"sponsor.learned"] ||
             [k hasPrefix:@"streak.contacts"] || [k hasPrefix:@"streak.journal"] || [k hasPrefix:@"streak.ledger"] ||
             [k hasPrefix:@"streak.auth."] || [k hasPrefix:@"streak.server."] || [k hasPrefix:@"streak.sent"] ||
-            [k hasPrefix:@"streak.convSent"] || [k hasPrefix:@"streak.known"]) continue;
+            [k hasPrefix:@"streak.convSent"] || [k hasPrefix:@"streak.known"] || [k hasPrefix:@"streak.consent"] ||
+            [k hasPrefix:@"streak.state"] || [k hasPrefix:@"streak.lastSent"] || [k hasPrefix:@"streak.lastCheck"] ||
+            [k hasPrefix:@"avatar.myFiles"]) continue;
         for (NSString *p in prefixes) if ([k hasPrefix:p]) { [r appendFormat:@"%@=%@\n", k, all[k]]; break; }
     }
     [r appendString:@"----\n"];
@@ -5579,7 +5591,7 @@ extern UIViewController *CLDMakePersonalFrameEditor(NSDictionary *existing, void
         });
         [ws rebuild];
     });
-    [self.navigationController pushViewController:ed animated:YES];
+    [self pushSettingsVC:ed];
 }
 
 static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st, UIColor *fallback) {

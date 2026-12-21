@@ -240,6 +240,7 @@ bool PackFolder(const std::string &folder, const std::string &out, int level, CT
                 done += (long long)n;
                 report(false);
             }
+            if (ferror(fp)) ok = false;
             fclose(fp);
         }
         if (zipCloseFileInZip(zf) != ZIP_OK) ok = false;
@@ -269,7 +270,7 @@ bool FindApp(const std::string &folder, std::string &app) {
 
 extern "C" int ct_p12_inspect(const void *data, int len, const char *password,
                                char *cnBuf, int cnBufLen, unsigned char *der, int derCap, int *derLen) {
-    std::lock_guard<std::mutex> lock(gLock);
+    // Runs on UI / utility queues independently of ct_patch_ipa — do NOT acquire gLock (avoids watchdog freeze).
     if (cnBuf && cnBufLen > 0) cnBuf[0] = 0;
     if (derLen) *derLen = 0;
     if (!data || len <= 0) return -1;
@@ -343,7 +344,6 @@ extern "C" int ct_p12_inspect(const void *data, int len, const char *password,
 }
 
 extern "C" int ct_unzip(const char *zipPath, const char *outDir) {
-    std::lock_guard<std::mutex> lock(gLock);
     ZFile::RemoveFolder(outDir);
     return Zip::Extract(zipPath, outDir) ? 0 : -1;
 }

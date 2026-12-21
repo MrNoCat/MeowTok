@@ -18,6 +18,7 @@
 #import "CLDLogger.h"
 #import "CLDLoc.h"
 #import "CLDSponsorDB.h"
+#import "CLDSafeKV.h"
 
 NSString * const CLDSponsorBlocksDidUpdateNotification = @"CLDSponsorBlocksDidUpdateNotification";
 static NSString * const kSponsorAPI = @"https://meowtok-sponsorblock.egorillarionov69.workers.dev";
@@ -465,7 +466,11 @@ static NSArray<NSString *> *CLDSpeechTriggerPhrases(void) {
     if (CLDSponsorEnabled(@"generic"))   [set addObjectsFromArray:@[@"по промокоду", @"вводи промокод", @"за промокодом", @"ссылка в шапке", @"ссылка в описании", @"посилання в описі", @"спонсор ролика", @"promo code", @"link in bio"]];
     if (CLDSponsorEnabled(@"outro"))     [set addObjectsFromArray:@[@"мой телеграм канал", @"мій телеграм канал", @"залетай в тгк"]];
     // Only include community-learned phrases with >= 2 votes in offline speech recognition!
-    for (NSDictionary *lp in gLearnedPhrases) {
+    NSArray<NSDictionary *> *learnedSnap = nil;
+    @synchronized(CLDSettings.class) {
+        learnedSnap = [gLearnedPhrases copy];
+    }
+    for (NSDictionary *lp in learnedSnap) {
         NSString *ph = lp[@"phrase"];
         NSString *cat = lp[@"category"] ?: @"generic";
         if ([lp[@"votes"] integerValue] >= 2 && [ph isKindOfClass:NSString.class] && ph.length >= 5 && (![CLDSponsorIDs() containsObject:cat] || CLDSponsorEnabled(cat))) {
@@ -1009,11 +1014,15 @@ static void CLDSendLearnSignal(NSString *category, double duration, NSString *fp
     if (!CLDSponsorAutoLearnOn()) return;
     if (!fpB64.length && !phrases.count) return;
     // Update local learned model immediately so it works on the very next video!
-    NSMutableArray *newFPs = gLearnedFPs ? [gLearnedFPs mutableCopy] : [NSMutableArray array];
+    NSMutableArray *newFPs = nil;
+    NSMutableArray *newPhs = nil;
+    @synchronized(CLDSettings.class) {
+        newFPs = gLearnedFPs ? [gLearnedFPs mutableCopy] : [NSMutableArray array];
+        newPhs = gLearnedPhrases ? [gLearnedPhrases mutableCopy] : [NSMutableArray array];
+    }
     if (fpB64.length) {
         [newFPs addObject:@{ @"category": category ?: @"generic", @"dur": @(duration), @"fp_b64": fpB64, @"votes": @1 }];
     }
-    NSMutableArray *newPhs = gLearnedPhrases ? [gLearnedPhrases mutableCopy] : [NSMutableArray array];
     for (NSString *p in phrases) {
         [newPhs addObject:@{ @"phrase": p, @"category": category ?: @"generic", @"votes": @1 }];
     }
@@ -1041,8 +1050,13 @@ static void CLDSendLearnSignal(NSString *category, double duration, NSString *fp
 }
 
 NSString *CLDSponsorLearnedSummary(void) {
+    NSUInteger fpCnt = 0, phCnt = 0;
+    @synchronized(CLDSettings.class) {
+        fpCnt = gLearnedFPs.count;
+        phCnt = gLearnedPhrases.count;
+    }
     return [NSString stringWithFormat:CLDL(@"%lu звуков · %lu фраз"),
-            (unsigned long)gLearnedFPs.count, (unsigned long)gLearnedPhrases.count];
+            (unsigned long)fpCnt, (unsigned long)phCnt];
 }
 
 void CLDSponsorSubmitManual(double start, double end, NSString *category, void (^done)(BOOL ok, NSString *msg)) {
@@ -1700,14 +1714,14 @@ static void CLDSeekConfirmed(double to, double dur, NSString *aid, void (^done)(
     gSeekBusyUntil = CACurrentMediaTime() + 1.8;
     CLDSeekConfirmed(to, CLDSponsorCurrentDuration(), aid, ^(BOOL ok) {
         gSeekBusyUntil = 0;
-        if (![gAweme isEqualToString:aid]) return;
+        if (!ok || ![gAweme isEqualToString:aid]) return;
         if (CLDSponsorStatsOn()) {
             [[CLDSponsorDB shared] recordSkipForVideoID:aid start:bt category:cat savedSec:sv manual:YES];
         }
         if (aid.length && sid.length) CLDSendViewedToCloud(aid, sid);
         CLDLearnWatchSkip(cat, bt, to);
         CLDLearnAuthorHit(aid);
-        if (ok && win && CLDSponsorNotifyOn()) CLDShowPill(win, bt, sv, cat, sid);
+        if (win && CLDSponsorNotifyOn()) CLDShowPill(win, bt, sv, cat, sid);
     });
 }
 - (void)hideNow {
@@ -1884,12 +1898,18 @@ static BOOL CLDSeekFeedVC(double t) {
     return NO;
 }
 
+static BOOL gSettingSlider = NO;
+static BOOL gSliderSynthetic = NO;
+
 static void CLDSeekSlider(double t, BOOL fire) {
     UISlider *sl = gActiveSlider;
     double dur = CLDSponsorCurrentDuration();
     if (!sl || dur <= 0 || sl.maximumValue <= sl.minimumValue) return;
     float frac = (float)MAX(0.0, MIN(1.0, t / dur));
+    gSettingSlider = YES;
+    gSliderSynthetic = YES;
     sl.value = sl.minimumValue + frac * (sl.maximumValue - sl.minimumValue);
+    gSettingSlider = NO;
     if (fire) {
         [sl sendActionsForControlEvents:UIControlEventValueChanged];
         [sl sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -1907,6 +1927,7 @@ static void CLDSeek(double t) {
 static double CLDObservedTime(void) {
     double t = CLDEngineTime(CLDCurrentEngine(), @"currentPlaybackTime");
     if (t >= 0) return t;
+    if (gSliderSynthetic) return -1;
     UISlider *s = gActiveSlider;
     double dur = CLDSponsorCurrentDuration();
     if (s && dur > 0 && s.maximumValue > s.minimumValue) return (s.value - s.minimumValue) / (s.maximumValue - s.minimumValue) * dur;
@@ -1948,9 +1969,9 @@ static void CLDSeekCheck(double to, double dur, NSString *aid, NSInteger gen, NS
     static const double delays[] = { 0.24, 0.32, 0.40, 0.55 };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[MIN(attempt, 3)] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (gen != gSeekGen || ![gAweme isEqualToString:aid] || !CLDSponsorOn()) return;
-        if (gActiveSlider.isTracking) { if (done) done(YES); return; }   // the user took over
+        if (gActiveSlider.isTracking) { gSeekBusyUntil = 0; if (done) done(NO); return; }   // user took over: do not claim auto-skip
         double now = CLDObservedTime();
-        if (now < 0 || now >= to - 0.9) { if (done) done(YES); return; }
+        if (now >= 0 && now >= to - 0.9) { if (done) done(YES); return; }
         if (attempt >= 3) {
             CLDLog(@"tiktokblock: seek to %.1f s did not land (still at %.1f s)", to, now);
             if (done) done(NO);
@@ -2049,7 +2070,7 @@ static void CLDSponsorPollTimerTick(void) {
     if (e && e != gLastSeenEngine) {
         gLastSeenEngine = e;
         @try {
-            UIView *pv = [e valueForKey:@"playerView"];
+            UIView *pv = CLDSafeKV(e, @"playerView");
             if ([pv isKindOfClass:UIView.class] && pv.window) {
                 Class dl = NSClassFromString(@"CLDDownloader");
                 SEL f = NSSelectorFromString(@"findAwemeFromView:");
@@ -2073,6 +2094,7 @@ static void CLDSponsorPollTimerTick(void) {
 #pragma mark - audio jingle & on-device speech triggers
 
 void CLDSponsorAudioRun(BOOL on, BOOL (^enabled)(NSString *sid), void (^onHit)(NSString *sid, double left, double into));
+void CLDSponsorAudioCancelPreScan(void);
 
 static void CLDSponsorHeard(NSString *sid, double left, double into) {
     if (!CLDSponsorOn() || gIsOfficialAd || !CLDSponsorEnabled(sid)) return;
@@ -2111,7 +2133,7 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
     }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
     if (CLDSponsorMode() == 1) {
-        CLDShowManualPill(anchor, round(start), to, saved, sid, nil);
+        if (!(gPill && gPill.manualSkip)) CLDShowManualPill(anchor, round(start), to, saved, sid, nil);
         return;
     }
     if (CACurrentMediaTime() < gSeekBusyUntil) return;
@@ -2148,7 +2170,7 @@ static void CLDSponsorPhraseHeard(NSString *phrase) {
     }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
     if (CLDSponsorMode() == 1) {
-        CLDShowManualPill(anchor, round(start), to, saved, @"generic", nil);
+        if (!(gPill && gPill.manualSkip)) CLDShowManualPill(anchor, round(start), to, saved, @"generic", nil);
         return;
     }
     if (CACurrentMediaTime() < gSeekBusyUntil) return;
@@ -2172,7 +2194,7 @@ static void CLDSponsorAudioSync(void) {
     if (d > 0) gDuration = d;
     if (CLDSponsorOn()) {
         @try {
-            UIView *pv = [gActiveEngine valueForKey:@"playerView"];
+            UIView *pv = CLDSafeKV(gActiveEngine, @"playerView");
             if ([pv isKindOfClass:UIView.class] && pv.window) {
                 Class dl = NSClassFromString(@"CLDDownloader");
                 SEL f = NSSelectorFromString(@"findAwemeFromView:");
@@ -2204,8 +2226,9 @@ static void CLDSponsorAudioSync(void) {
     if (!CLDSponsorOn()) return;
     @try {
         id me = (id)self;
-        UIView *v = [me respondsToSelector:@selector(view)] ? [me valueForKey:@"view"] : ([me isKindOfClass:UIView.class] ? (UIView *)me : nil);
-        id model = [[me valueForKey:@"viewModel"] valueForKey:@"model"];
+        UIView *v = [me respondsToSelector:@selector(view)] ? CLDSafeKV(me, @"view") : ([me isKindOfClass:UIView.class] ? (UIView *)me : nil);
+        id vm = CLDSafeKV(me, @"viewModel");
+        id model = CLDSafeKV(vm, @"model");
         if (!model) return;
         if ([v isKindOfClass:UIView.class] && !v.window) {
             // Cell may attach to window right after willDisplayCell — check once 120ms later only if actually on screen!
@@ -2226,10 +2249,12 @@ static void CLDSponsorAudioSync(void) {
 %hook AWEFeedPlayerBottomProgressBar
 - (void)setValue:(float)value {
     %orig;
+    if (!gSettingSlider) gSliderSynthetic = NO;
     CLDSponsorTickSlider((UISlider *)self);
 }
 - (void)setValue:(float)value animated:(BOOL)animated {
     %orig;
+    if (!gSettingSlider) gSliderSynthetic = NO;
     CLDSponsorTickSlider((UISlider *)self);
 }
 %end
@@ -2284,8 +2309,16 @@ BOOL CLDModDisabled(void);
             }
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                    usingBlock:^(__unused NSNotification *n) { CLDSponsorSyncPollTimer(YES); }];
+                    usingBlock:^(__unused NSNotification *n) {
+            CLDSponsorSyncPollTimer(YES);
+            if (CLDSponsorOn()) CLDSponsorAudioSync();
+        }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
-                    usingBlock:^(__unused NSNotification *n) { CLDSponsorSyncPollTimer(NO); }];
+                    usingBlock:^(__unused NSNotification *n) {
+            CLDSponsorSyncPollTimer(NO);
+            CLDSponsorAudioRun(NO, nil, nil);
+            CLDSponsorSpeechRun(NO, nil, nil);
+            CLDSponsorAudioCancelPreScan();
+        }];
     });
 }

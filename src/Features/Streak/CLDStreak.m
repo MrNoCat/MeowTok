@@ -378,13 +378,13 @@ static NSString *CLDStatusTitleForEnum(CLDStreakDialogStatus st) {
 static IMP gOrigAfterAllFetched;
 static IMP gOrigDidLoadAllConversations;
 
-static void cld_afterAllFetchedTrigger(id self, SEL _cmd, id arg) {
-    if (gOrigAfterAllFetched) ((void(*)(id, SEL, id))gOrigAfterAllFetched)(self, _cmd, arg);
+static void cld_afterAllFetchedTrigger(id self, SEL _cmd, uintptr_t arg) {
+    if (gOrigAfterAllFetched) ((void(*)(id, SEL, uintptr_t))gOrigAfterAllFetched)(self, _cmd, arg);
     [CLDStreak.shared handleInboxDidFetchChatList];
 }
 
-static void cld_didLoadAllTrigger(id self, SEL _cmd, id arg) {
-    if (gOrigDidLoadAllConversations) ((void(*)(id, SEL, id))gOrigDidLoadAllConversations)(self, _cmd, arg);
+static void cld_didLoadAllTrigger(id self, SEL _cmd, uintptr_t arg) {
+    if (gOrigDidLoadAllConversations) ((void(*)(id, SEL, uintptr_t))gOrigDidLoadAllConversations)(self, _cmd, arg);
     [CLDStreak.shared handleInboxDidFetchChatList];
 }
 
@@ -496,7 +496,7 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 
 - (BOOL)isEnabled {
     if ([CLDSettings.shared respondsToSelector:@selector(boolForKey:)]) {
-        return [CLDSettings.shared boolForKey:kFeatureEnabledKey] || [_db boolForKey:kFeatureEnabledKey];
+        return [CLDSettings.shared boolForKey:kFeatureEnabledKey];
     }
     return [_db boolForKey:kFeatureEnabledKey];
 }
@@ -747,8 +747,10 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 #pragma mark - Per-Account, Per-Dialog, Per-Streak-Day Atomic Ledger
 
 - (NSDictionary *)ledgerForAccount:(NSString *)accountUID {
-    NSDictionary *d = [_db dictionaryForKey:[self scopedKey:@"streak.ledger" forAccount:accountUID]];
-    return [d isKindOfClass:NSDictionary.class] ? d : @{};
+    @synchronized(self) {
+        NSDictionary *d = [_db dictionaryForKey:[self scopedKey:@"streak.ledger" forAccount:accountUID]];
+        return [d isKindOfClass:NSDictionary.class] ? [d copy] : @{};
+    }
 }
 
 - (NSDictionary * _Nullable)ledgerRecordForCID:(NSString *)cid
@@ -1301,38 +1303,55 @@ static NSString *CLDConfiguredText(NSString *raw) {
     }
 
     __block int pagesLoaded = 0;
+    __block BOOL finished = NO;
     __block void (^step)(void) = nil;
     __weak __typeof(self) weakSelf = self;
-    // The block re-schedules itself page by page; every way out sets `step` to nil, which breaks the
-    // self-reference (MeowTok 0.90: -Warc-retain-cycles is an error in this build).
+    void (^finishOnce)(void) = ^{
+        if (finished) return;
+        finished = YES;
+        step = nil;
+        if (completion) completion();
+    };
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-retain-cycles"
     step = ^{
         __strong __typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || pagesLoaded >= 8) {
-            if (completion) completion();
-            step = nil;
+        if (finished || !strongSelf || pagesLoaded >= 8) {
+            finishOnce();
             return;
         }
         BOOL hasMore = YES;
         NSNumber *hm = CLDNum(inbox, @"hasMore") ?: CLDNum(inbox, @"hasMoreConversations");
         if (hm != nil) hasMore = hm.boolValue;
         if (!hasMore) {
-            if (completion) completion();
-            step = nil;
+            finishOnce();
             return;
         }
         pagesLoaded++;
-        @try {
-            void (^blk)(void) = ^{
-                if (step) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                                         strongSelf->_workQueue, step);
-            };
-            ((void(*)(id, SEL, id))objc_msgSend)(inbox, loadMoreSel, blk);
-        } @catch (__unused NSException *e) {
-            if (completion) completion();
-            step = nil;
-        }
+        int thisPage = pagesLoaded;
+        __block BOOL pageCallbackFired = NO;
+        // 8s watchdog per page: prevents permanent _isPassRunning = YES deadlock if TikTok drops callback.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), strongSelf->_workQueue, ^{
+            if (!finished && !pageCallbackFired && pagesLoaded == thisPage) {
+                finishOnce();
+            }
+        });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (finished) return;
+            @try {
+                void (^blk)(void) = ^{
+                    dispatch_async(strongSelf->_workQueue, ^{
+                        if (finished || pageCallbackFired) return;
+                        pageCallbackFired = YES;
+                        if (step) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                                                 strongSelf->_workQueue, step);
+                    });
+                };
+                ((void(*)(id, SEL, id))objc_msgSend)(inbox, loadMoreSel, blk);
+            } @catch (__unused NSException *e) {
+                dispatch_async(strongSelf->_workQueue, ^{ finishOnce(); });
+            }
+        });
     };
 #pragma clang diagnostic pop
     dispatch_async(_workQueue, step);
@@ -1642,9 +1661,17 @@ static NSString *CLDConfiguredText(NSString *raw) {
         return entry;
     }
 
-    // Stable window key anchored to the streak's server-side deadline & days count
-    entry.streakWindowKey = [NSString stringWithFormat:@"%@:end_%.0f_days_%ld",
-                             cid, floor(endAt / 60.0), (long)days];
+    // Stable window key anchored to hourly bucket of server-side deadline & days count (immune to ±60s drift)
+    entry.streakWindowKey = [NSString stringWithFormat:@"%@:endH_%lld_days_%ld",
+                             cid, (long long)llround(endAt / 3600.0), (long)days];
+
+    // TikTok lights a streak flame starting on day 3; do not mark 1–2 day chats as NeedsMyMessage.
+    if (days < 3) {
+        entry.status = CLDStreakDialogStatusExpired;
+        entry.statusTitle = @"Огонька ещё нет (меньше 3 дней)";
+        entry.statusDetail = @"TikTok зажигает огонёк с третьего дня переписки";
+        return entry;
+    }
 
     // 2. Expired streak check (never auto-restore expired streaks)
     if (now >= endAt || [statusStr containsString:@"burn"] || [statusStr containsString:@"expire"]) {
@@ -1761,7 +1788,8 @@ static NSString *CLDConfiguredText(NSString *raw) {
     // grey flame (status 2) is sent to, once per streak day (the ledger above), whatever our reading of the message times
     // says. That reading only decides when TikTok gives no status.
     BOOL tikTokGrey = tkStatus && tkStatus.integerValue == 2;
-    if (selfWrote && !tikTokGrey) {
+    BOOL reliableWindow = (activeBefore > 0 && activeBefore <= now) || (expContinue > 0 && expContinue <= now);
+    if (selfWrote && (!tikTokGrey || reliableWindow)) {
         entry.status = CLDStreakDialogStatusAlreadyWroteToday;
         entry.statusTitle = @"Сегодня уже писал · Ожидается ответ";
         entry.statusDetail = @"Вы уже отправили сообщение в текущем дне серии. Ожидание ответа собеседника не вызывает повторных отправок";
@@ -2033,7 +2061,8 @@ static NSString *CLDConfiguredText(NSString *raw) {
                             @"name": entry.nickname,
                             @"windowKey": entry.streakWindowKey,
                             @"accountUID": accountUID,
-                            @"gen": @(passGen)
+                            @"gen": @(passGen),
+                            @"manual": @(manual)
                         }];
                     }
                     break;
@@ -2108,12 +2137,13 @@ static NSString *CLDConfiguredText(NSString *raw) {
     [_sendQueue removeObjectAtIndex:0];
 
     NSUInteger taskGen = [task[@"gen"] unsignedIntegerValue];
+    BOOL taskManual = [task[@"manual"] boolValue];
     NSString *taskAccount = task[@"accountUID"];
     NSString *cid = task[@"cid"];
     NSString *uid = task[@"uid"];
     NSString *name = task[@"name"] ?: uid;
 
-    if (!self.isEnabled || taskGen != _queueGeneration || ![taskAccount isEqualToString:[self currentAccountUID]]) {
+    if ((!taskManual && !self.isEnabled) || taskGen != _queueGeneration || ![taskAccount isEqualToString:[self currentAccountUID]]) {
         @synchronized(self) { [_queuedCIDs removeObject:cid]; }
         [self pumpSendQueue];
         return;
@@ -2133,7 +2163,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     dispatch_async(_workQueue, ^{
         CLDStreakContactEntry *fresh = [self evaluateConversationID:cid accountUID:taskAccount allowRefresh:YES];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!self.isEnabled || taskGen != self->_queueGeneration) {
+            if ((!taskManual && !self.isEnabled) || taskGen != self->_queueGeneration) {
                 if (taskGen == self->_queueGeneration) self->_isSendingQueueActive = NO;
                 @synchronized(self) { [self->_queuedCIDs removeObject:cid]; }
                 return;
@@ -2200,7 +2230,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
         CLDLoadConversation(cid);
         [self journal:@"%@: диалог не загружен TikTok — загружаю и пробую снова", name];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (gen != self->_queueGeneration || !self.isEnabled) { if (completion) completion(NO); return; }
+            if (gen != self->_queueGeneration) { [retried removeObject:cid]; if (completion) completion(NO); return; }
             [self performAtomicSendForEntry:entry accountUID:accountUID generation:gen completion:completion];
         });
         return;
@@ -2241,12 +2271,13 @@ static NSString *CLDConfiguredText(NSString *raw) {
     SEL sendSel = NSSelectorFromString(@"sendMessage:conversation:");
     SEL altSel = NSSelectorFromString(@"p_sendMessage:toConversation:sentMessageDict:");
     BOOL hasPrimary = ctrl && CLDSig(ctrl, sendSel, 0, "@@");
-    BOOL primaryReturnsVoid = NO;
+    char primaryRet = 0;
     if (hasPrimary) {
         Method pm = class_getInstanceMethod([ctrl class], sendSel);
         char rt[8] = {0};
         if (pm) method_getReturnType(pm, rt, sizeof rt);
-        primaryReturnsVoid = (rt[0] == 'v');
+        primaryRet = rt[0];
+        if (primaryRet != 'v' && primaryRet != '@' && primaryRet != 'B' && primaryRet != 'c') hasPrimary = NO;
     }
     BOOL hasAlt = ctrl && !hasPrimary && CLDSig(ctrl, altSel, 'v', "@@@");
 
@@ -2271,9 +2302,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
     BOOL sendAccepted = NO;
     @try {
         if (hasPrimary && msg) {
-            if (primaryReturnsVoid) {
+            if (primaryRet == 'v') {
                 ((void(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
                 sendAccepted = YES;
+            } else if (primaryRet == 'B' || primaryRet == 'c') {
+                sendAccepted = ((BOOL(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
             } else {
                 id ret = ((id(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
                 sendAccepted = (ret != nil);
@@ -2287,7 +2320,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
             NSString *shareWhy = nil;
             CLDStreakStickerCandidate *stk = self.contentType == CLDStreakContentTypeSticker ? [self resolvedActiveStickerCandidate] : nil;
             if (stk.rawEmoticonModel) sendAccepted = CLDShareSendSticker(cid, stk.rawEmoticonModel, &shareWhy);
-            if (!sendAccepted && self.contentType != CLDStreakContentTypeSticker) {
+            if (!sendAccepted) {
                 sendAccepted = CLDShareSendText(cid, CLDConfiguredText(self.customText), &shareWhy);
             }
             [self journal:@"%@: основной контроллер %@; через «Поделиться»: %@", name,
@@ -2312,6 +2345,18 @@ static NSString *CLDConfiguredText(NSString *raw) {
         entry.status = CLDStreakDialogStatusSentToday;
         entry.statusTitle = CLDStatusTitleForEnum(entry.status);
         entry.statusDetail = @"Отправлено (ожидается ответ собеседника для зажжения огонька)";
+        @synchronized(self) {
+            for (CLDStreakContactEntry *ce in self->_cachedEntries) {
+                if ([ce.conversationID isEqualToString:cid]) {
+                    ce.status = entry.status;
+                    ce.statusTitle = entry.statusTitle;
+                    ce.statusDetail = entry.statusDetail;
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSNotificationCenter.defaultCenter postNotificationName:@"CLDStreakEntriesChanged" object:self];
+        });
         [self journal:@"Отправлено сообщение для %@ (%@ · %ld дн.)",
          name, self.contentType == CLDStreakContentTypeSticker ? @"стикер" : @"текст", (long)entry.days];
 
@@ -2396,6 +2441,14 @@ static NSString *CLDConfiguredText(NSString *raw) {
     SEL sendSel = NSSelectorFromString(@"sendMessage:conversation:");
     SEL altSel = NSSelectorFromString(@"p_sendMessage:toConversation:sentMessageDict:");
     BOOL hasPrimary = CLDSig(ctrl, sendSel, 0, "@@");
+    char primaryRet = 0;
+    if (hasPrimary) {
+        Method pm = class_getInstanceMethod([ctrl class], sendSel);
+        char rt[8] = {0};
+        if (pm) method_getReturnType(pm, rt, sizeof rt);
+        primaryRet = rt[0];
+        if (primaryRet != 'v' && primaryRet != '@' && primaryRet != 'B' && primaryRet != 'c') hasPrimary = NO;
+    }
     BOOL hasAlt = !hasPrimary && CLDSig(ctrl, altSel, 'v', "@@@");
     if (!ctrl || (!hasPrimary && !hasAlt)) { if (why) *why = @"API отправки недоступен"; return NO; }
     id msg = [self plainTextMessage:text];
@@ -2403,7 +2456,16 @@ static NSString *CLDConfiguredText(NSString *raw) {
     [self setFirst:@[@"clientMessageID", @"identifier", @"localMessageID"] on:msg to:NSUUID.UUID.UUIDString];
     @try {
         if (hasPrimary) {
-            if (((id(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv) != nil) return YES;
+            BOOL ok = NO;
+            if (primaryRet == 'v') {
+                ((void(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
+                ok = YES;
+            } else if (primaryRet == 'B' || primaryRet == 'c') {
+                ok = ((BOOL(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv);
+            } else {
+                ok = (((id(*)(id, SEL, id, id))objc_msgSend)(ctrl, sendSel, msg, conv) != nil);
+            }
+            if (ok) return YES;
             // 0.105: TikTok's share-sheet sender (see CLDShareSendText).
             NSString *shareWhy = nil;
             if (CLDShareSendText(entry.conversationID, text, &shareWhy)) {
@@ -2459,7 +2521,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
             __weak typeof(self) ws = self;
             next = ^{
                 typeof(self) me = ws;
-                if (!me) { running = NO; return; }
+                if (!me) { running = NO; next = nil; return; }
                 if (idx >= to.count) {
                     running = NO;
                     [me journal:@"Тест: отправлено %lu из %lu", (unsigned long)ok, (unsigned long)to.count];
@@ -2598,9 +2660,20 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSDate *todayTarget = [self todayScheduledDate];
     if (!todayTarget) return;
 
-    // Only run if current local time is at or after today's scheduled HH:mm
+    // Run if at/after today's scheduled time OR if any cached grey streak expires before todayTarget (late-night catch-up)
     if ([now timeIntervalSinceDate:todayTarget] < 0) {
-        return;
+        BOOL urgentCatchUp = NO;
+        NSTimeInterval targetTS = todayTarget.timeIntervalSince1970;
+        NSTimeInterval nowTS = now.timeIntervalSince1970;
+        @synchronized(self) {
+            for (CLDStreakContactEntry *ce in self->_cachedEntries) {
+                if (ce.days >= 3 && ce.isGrey && !ce.isExcluded && ce.endAtTime > nowTS && ce.endAtTime < targetTS) {
+                    urgentCatchUp = YES;
+                    break;
+                }
+            }
+        }
+        if (!urgentCatchUp) return;
     }
 
     if (!self.isNetworkReachable) {
@@ -2609,13 +2682,19 @@ static NSString *CLDConfiguredText(NSString *raw) {
         return;
     }
 
-    static NSTimeInterval lastAutoPassTime = 0;
-    NSTimeInterval nowSec = now.timeIntervalSince1970;
-    // Rate-limit automatic checks to once per 60s so rapid hooks don't flood
-    if ([reason isEqualToString:@"таймер расписания"] && (nowSec - lastAutoPassTime < 60.0)) {
+    static CFTimeInterval lastAutoPassMono = 0;
+    static NSInteger lastAutoPassDay = -1;
+    NSInteger todayOrdinal = [NSCalendar.currentCalendar ordinalityOfUnit:NSCalendarUnitDay inUnit:NSCalendarUnitEra forDate:now];
+    CFTimeInterval nowMono = CACurrentMediaTime();
+    if (todayOrdinal != lastAutoPassDay) {
+        lastAutoPassMono = 0;
+        lastAutoPassDay = todayOrdinal;
+    }
+    // Rate-limit automatic checks to once per 60s using monotonic clock (immune to NTP/DST jumps & resets at 00:00)
+    if ([reason isEqualToString:@"таймер расписания"] && lastAutoPassMono > 0 && (nowMono - lastAutoPassMono < 60.0)) {
         return;
     }
-    lastAutoPassTime = nowSec;
+    lastAutoPassMono = nowMono;
 
     [self runScheduledPassIsManual:NO dryRun:self.dryRunTestMode completion:nil];
 }
@@ -3107,9 +3186,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
 
 - (void)markSentUID:(NSString *)uid {
     if (!uid.length) return;
-    NSMutableDictionary *m = [[_db dictionaryForKey:@"streak.lastSent"] mutableCopy] ?: [NSMutableDictionary dictionary];
-    m[uid] = NSDate.date;
-    [_db setObject:m forKey:@"streak.lastSent"];
+    @synchronized(self) {
+        NSMutableDictionary *m = [[_db dictionaryForKey:@"streak.lastSent"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        m[uid] = NSDate.date;
+        [_db setObject:m forKey:@"streak.lastSent"];
+    }
 }
 
 - (BOOL)senderAPIPresent {

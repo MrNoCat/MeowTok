@@ -84,11 +84,13 @@ static NSURL *CLDCommentBGURL(void) {
             NSDictionary *opts = @{ (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(MIN(maxSide, 1400)),
                                     (id)kCGImageSourceCreateThumbnailWithTransform: @YES };
             if (n > 1) {
+                NSDictionary *gifOpts = @{ (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(MIN(maxSide, 640)),
+                                           (id)kCGImageSourceCreateThumbnailWithTransform: @YES };
                 NSMutableArray *frames = [NSMutableArray array];
                 double total = 0;
-                size_t step = n > 150 ? (n + 149) / 150 : 1;   // at most ~150 frames in memory
+                size_t step = n > 45 ? (n + 44) / 45 : 1;   // bounded <= 45 frames @ <= 640 px to prevent jetsam OOM
                 for (size_t i = 0; i < n; i += step) {
-                    CGImageRef f = CGImageSourceCreateThumbnailAtIndex(src, i, (__bridge CFDictionaryRef)opts);
+                    CGImageRef f = CGImageSourceCreateThumbnailAtIndex(src, i, (__bridge CFDictionaryRef)gifOpts);
                     if (!f) continue;
                     [frames addObject:[UIImage imageWithCGImage:f]];
                     CGImageRelease(f);
@@ -138,7 +140,15 @@ static BOOL CLDBGActive(void) { return gBGActive; }
         UIView *arch = CLDFindArch(vc.view, 8);
         CLDCommentBGView *bg = objc_getAssociatedObject(self, kBGKey);
         NSURL *u = CLDCommentBGURL();
-        if (!u || !arch) { [bg removeFromSuperview]; return; }
+        if (!u || !arch) {
+            if (bg) {
+                [bg.player pause];
+                bg.image.image = nil;
+                [bg removeFromSuperview];
+                objc_setAssociatedObject(self, kBGKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            return;
+        }
         if (!bg) {
             bg = [[CLDCommentBGView alloc] initWithFrame:arch.bounds];
             bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

@@ -48,11 +48,16 @@ void CLDLogTailWrite(int fd) {
 + (NSDateFormatter *)stamp_ {
     static NSDateFormatter *f;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ f = [NSDateFormatter new]; f.dateFormat = @"HH:mm:ss.SSS"; });
+    dispatch_once(&once, ^{
+        f = [NSDateFormatter new];
+        f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        f.dateFormat = @"HH:mm:ss.SSS";
+    });
     return f;
 }
 
 + (void)log:(NSString *)format, ... {
+    if (!format) return;
     va_list args;
     va_start(args, format);
     NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];

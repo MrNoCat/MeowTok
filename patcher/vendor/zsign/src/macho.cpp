@@ -206,9 +206,14 @@ bool ZMachO::ReallocCodeSignSpace()
 	vector<uint32_t> arrMachOesSizes;
 	for (size_t i = 0; i < m_arrArchOes.size(); i++) {
 		string strNewArchOFile;
-		ZUtil::StringFormatV(strNewArchOFile, "%s.archo.%d", m_strFile.c_str(), i);
+		ZUtil::StringFormatV(strNewArchOFile, "%s.archo.%zu", m_strFile.c_str(), i);
 		uint32_t uNewLength = m_arrArchOes[i]->ReallocCodeSignSpace(strNewArchOFile);
 		if (uNewLength <= 0) {
+			for (size_t j = 0; j <= i; j++) {
+				string tmp;
+				ZUtil::StringFormatV(tmp, "%s.archo.%zu", m_strFile.c_str(), j);
+				ZFile::RemoveFile(tmp.c_str());
+			}
 			ZLog::Error(">>> Failed!\n");
 			return false;
 		}
@@ -218,11 +223,11 @@ bool ZMachO::ReallocCodeSignSpace()
 
 	if (1 == m_arrArchOes.size()) {
 		CloseFile();
-		ZFile::RemoveFile(m_strFile.c_str());
 		string strNewArchOFile = m_strFile + ".archo.0";
 		if (0 == rename(strNewArchOFile.c_str(), m_strFile.c_str())) {
 			return OpenFile(m_strFile.c_str());
 		}
+		ZFile::RemoveFile(strNewArchOFile.c_str());
 	} else { //fat
 		uint32_t uAlign = 16384;
 		vector<fat_arch> arrArches;
@@ -234,26 +239,40 @@ bool ZMachO::ReallocCodeSignSpace()
 		}
 		CloseFile();
 
+		auto cleanupSlices = [&]() {
+			for (size_t j = 0; j < arrMachOesSizes.size(); j++) {
+				string tmp = m_strFile + ".archo." + std::to_string(j);
+				ZFile::RemoveFile(tmp.c_str());
+			}
+		};
+
 		if (arrArches.size() != m_arrArchOes.size()) {
+			cleanupSlices();
 			return false;
 		}
 
-		uint32_t uFatHeaderSize = sizeof(fat_header) + (uint32_t)arrArches.size() * sizeof(fat_arch);
-		uint32_t uPadding1 = (uAlign - uFatHeaderSize % uAlign);
-		uint32_t uOffset = uFatHeaderSize + uPadding1;
+		uint64_t uFatHeaderSize = sizeof(fat_header) + (uint64_t)arrArches.size() * sizeof(fat_arch);
+		uint64_t uPadding1 = (uAlign - uFatHeaderSize % uAlign);
+		uint64_t uOffset = uFatHeaderSize + uPadding1;
 		for (size_t i = 0; i < arrArches.size(); i++) {
 			fat_arch& arch = arrArches[i];
 			uint32_t& uMachOSize = arrMachOesSizes[i];
+			uint64_t uEnd = uOffset + (uint64_t)uMachOSize;
+			uint64_t uPad = (uAlign - uEnd % uAlign);
+			if (uOffset > UINT32_MAX || uEnd > UINT32_MAX || uEnd + uPad > UINT32_MAX) {
+				cleanupSlices();
+				return false;
+			}
 
 			arch.align = (FAT_MAGIC == fath.magic) ? 14 : BE((uint32_t)14);
-			arch.offset = (FAT_MAGIC == fath.magic) ? uOffset : BE(uOffset);
+			arch.offset = (FAT_MAGIC == fath.magic) ? (uint32_t)uOffset : BE((uint32_t)uOffset);
 			arch.size = (FAT_MAGIC == fath.magic) ? uMachOSize : BE(uMachOSize);
 
-			uOffset += uMachOSize;
-			uOffset = uOffset + (uAlign - uOffset % uAlign);
+			uOffset = uEnd + uPad;
 		}
 
 		string strNewFatMachOFile = m_strFile + ".fato";
+		ZFile::RemoveFile(strNewFatMachOFile.c_str());
 
 		string strFatHeader;
 		strFatHeader.append((const char*)&fath, sizeof(fat_header));
@@ -263,10 +282,14 @@ bool ZMachO::ReallocCodeSignSpace()
 		}
 
 		string strPadding1;
-		strPadding1.append(uPadding1, 0);
+		strPadding1.append((size_t)uPadding1, 0);
 
-		ZFile::AppendFile(strNewFatMachOFile.c_str(), strFatHeader);
-		ZFile::AppendFile(strNewFatMachOFile.c_str(), strPadding1);
+		if (!ZFile::AppendFile(strNewFatMachOFile.c_str(), strFatHeader) ||
+			!ZFile::AppendFile(strNewFatMachOFile.c_str(), strPadding1)) {
+			ZFile::RemoveFile(strNewFatMachOFile.c_str());
+			cleanupSlices();
+			return false;
+		}
 
 		for (size_t i = 0; i < arrArches.size(); i++) {
 			size_t sSize = 0;
@@ -274,22 +297,28 @@ bool ZMachO::ReallocCodeSignSpace()
 			uint8_t* pData = (uint8_t*)ZFile::MapFile(strNewArchOFile.c_str(), 0, 0, &sSize, true);
 			if (NULL == pData) {
 				ZFile::RemoveFile(strNewFatMachOFile.c_str());
+				cleanupSlices();
 				return false;
 			}
 			string strPadding;
 			strPadding.append((uAlign - sSize % uAlign), 0);
 
-			ZFile::AppendFile(strNewFatMachOFile.c_str(), (const char*)pData, sSize);
-			ZFile::AppendFile(strNewFatMachOFile.c_str(), strPadding);
+			bool okW = ZFile::AppendFile(strNewFatMachOFile.c_str(), (const char*)pData, sSize) &&
+					   ZFile::AppendFile(strNewFatMachOFile.c_str(), strPadding);
 
 			ZFile::UnmapFile((void*)pData, sSize);
 			ZFile::RemoveFile(strNewArchOFile.c_str());
+			if (!okW) {
+				ZFile::RemoveFile(strNewFatMachOFile.c_str());
+				cleanupSlices();
+				return false;
+			}
 		}
 
-		ZFile::RemoveFile(m_strFile.c_str());
 		if (0 == rename(strNewFatMachOFile.c_str(), m_strFile.c_str())) {
 			return OpenFile(m_strFile.c_str());
 		}
+		ZFile::RemoveFile(strNewFatMachOFile.c_str());
 	}
 
 	return false;

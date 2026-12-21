@@ -921,6 +921,13 @@ static void CLDLayoutCapsules(UIView *header) {
     BOOL newLook = [CLDSettings.shared boolForKey:@"feature.m3Profile"];
     if (newLook && uid && CLDSocialRec(uid)) [kinds addObject:CLDSocialRecIsBad(CLDSocialRec(uid)) ? @"bad" : @"rec"];
     // 2.1.12 (owner: «не отображается капсула с названием твоей рамки»): every frame the account wears, not only «rays».
+    if (newLook && bioRow) {
+        NSArray<UIView *> *oldPlates = objc_getAssociatedObject(bioRow, kPlatesViewsKey);
+        if (oldPlates.count) {
+            for (UIView *op in oldPlates) [op removeFromSuperview];
+            objc_setAssociatedObject(bioRow, kPlatesViewsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     BOOL plated = !newLook && bioRow && CLDLayoutPlates(bioRow, uid);
     if (uid && !plated && [CLDRegistry.shared frameIDForUID:uid].length) [kinds addObject:@"frame"];
     if (uid && CLDTelegramFor(uid)) [kinds addObject:@"tg"];
@@ -930,7 +937,20 @@ static void CLDLayoutCapsules(UIView *header) {
     // 2.1.14 (owner: «кнопки «Изменить» и «Поделиться» часто пропадают»): they were laid out only after the plates, so a
     // profile with no plate yet (the list of recommendations and frames not loaded) had none.
     @try { CLDLayoutOwnButtons(header, bioRow); } @catch (__unused NSException *e) {}
-    if (!kinds.count) return;
+    static const void *kAdvInsetKey = &kAdvInsetKey;
+    if (!kinds.count) {
+        UIScrollView *adv = (UIScrollView *)CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8);
+        if ([adv isKindOfClass:UIScrollView.class]) {
+            CGFloat had = [objc_getAssociatedObject(adv, kAdvInsetKey) doubleValue];
+            if (had > 0.5) {
+                UIEdgeInsets in = adv.contentInset;
+                in.left = MAX(0, in.left - had);
+                adv.contentInset = in;
+                objc_setAssociatedObject(adv, kAdvInsetKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        return;
+    }
     while (caps.count < kinds.count) [caps addObject:[CLDProfileCapsule new]];
     UIColor *acc = CLDTheme.shared.accentBright;
     for (NSUInteger i = 0; i < kinds.count; i++) {
@@ -968,7 +988,6 @@ static void CLDLayoutCapsules(UIView *header) {
     // by their room (the list's left inset), so nothing overlaps and no height is needed.
     if ([CLDSettings.shared boolForKey:@"feature.m3Profile"]) {
         UIScrollView *adv = (UIScrollView *)CLDFindClassIn(header, @"TTKProfileAdvancedSectionView", 8);
-        static const void *kAdvInsetKey = &kAdvInsetKey;
         if ([adv isKindOfClass:UIScrollView.class] && !adv.hidden && adv.bounds.size.height >= 24) {
             CGFloat h = MIN(28, adv.bounds.size.height - 4), y = (adv.bounds.size.height - h) / 2, x = 16, gap = 8;
             NSMutableArray<CLDProfileCapsule *> *placed = [NSMutableArray array];
@@ -983,9 +1002,11 @@ static void CLDLayoutCapsules(UIView *header) {
             }
             CGFloat room = placed.count ? x - 16 : 0;
             CGFloat had = [objc_getAssociatedObject(adv, kAdvInsetKey) doubleValue];
-            if (fabs(room - had) > 0.5) {
+            // Also re-apply when TikTok pull-to-refresh resets adv.contentInset.left back to 0 while had == room!
+            if (fabs(room - had) > 0.5 || (room > 0.5 && adv.contentInset.left < room - 0.5)) {
                 UIEdgeInsets in = adv.contentInset;
-                in.left += room - had;
+                CGFloat base = (in.left >= had - 0.5) ? MAX(0, in.left - had) : in.left;
+                in.left = base + room;
                 adv.contentInset = in;
                 if (adv.contentOffset.x <= 0) adv.contentOffset = CGPointMake(-in.left, adv.contentOffset.y);
                 objc_setAssociatedObject(adv, kAdvInsetKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

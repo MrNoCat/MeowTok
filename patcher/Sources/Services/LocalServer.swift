@@ -34,10 +34,14 @@ final class LocalServer {
     func start(serving file: URL, onEvent: @escaping (Event) -> Void) throws {
         try queue.sync {
             stopLocked()
+            let sz = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+            guard sz > 0 else {
+                throw PatchError.failed(T("Файл IPA обрезан при отдаче установщику."))
+            }
             generation &+= 1
             let gen = generation
             self.file = file
-            self.fileSize = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+            self.fileSize = sz
             self.onEvent = onEvent
 
             let params = NWParameters.tcp
@@ -194,11 +198,11 @@ final class LocalServer {
                 self.closeConn(conn)
                 return
             }
-            self.pump(conn, gen: gen, handle: handle, remaining: length, sent: 0, total: length)
+            self.pump(conn, gen: gen, handle: handle, remaining: length, sent: 0, total: length, rangeEnd: end, lastProgressReport: 0)
         })
     }
 
-    private func pump(_ conn: NWConnection, gen: Int, handle: FileHandle, remaining: Int64, sent: Int64, total: Int64) {
+    private func pump(_ conn: NWConnection, gen: Int, handle: FileHandle, remaining: Int64, sent: Int64, total: Int64, rangeEnd: Int64, lastProgressReport: CFAbsoluteTime) {
         guard gen == generation else {
             try? handle.close()
             closeConn(conn)
@@ -206,7 +210,7 @@ final class LocalServer {
         }
         if remaining <= 0 {
             try? handle.close()
-            let finishedFull = total >= fileSize
+            let finishedFull = rangeEnd >= fileSize - 1
             let cb = onEvent
             conn.send(content: nil, contentContext: .finalMessage, isComplete: true,
                       completion: .contentProcessed { [weak self] _ in
@@ -239,8 +243,14 @@ final class LocalServer {
                 return
             }
             let s = sent + Int64(chunk.count)
-            self.onEvent?(.progress(sent: s, total: total))
-            self.pump(conn, gen: gen, handle: handle, remaining: remaining - Int64(chunk.count), sent: s, total: total)
+            let rem = remaining - Int64(chunk.count)
+            let now = CFAbsoluteTimeGetCurrent()
+            var nextReport = lastProgressReport
+            if rem <= 0 || now - lastProgressReport >= 0.1 {
+                nextReport = now
+                self.onEvent?(.progress(sent: s, total: total))
+            }
+            self.pump(conn, gen: gen, handle: handle, remaining: rem, sent: s, total: total, rangeEnd: rangeEnd, lastProgressReport: nextReport)
         })
     }
 

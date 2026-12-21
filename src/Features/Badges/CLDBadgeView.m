@@ -344,7 +344,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
 - (void)applyBadges:(NSArray<CLDBadgeDef *> *)defs {
     BOOL same = defs.count == _defs.count;
     for (NSUInteger i = 0; same && i < defs.count; i++)
-        same = [defs[i].bid isEqualToString:_defs[i].bid] && defs[i].c1 == _defs[i].c1 &&
+        same = [defs[i].bid isEqualToString:_defs[i].bid] && defs[i].c1 == _defs[i].c1 && defs[i].c2 == _defs[i].c2 &&
                (defs[i].imageURL == _defs[i].imageURL || [defs[i].imageURL isEqualToString:_defs[i].imageURL]);
     _defs = [defs copy];
     self.hidden = defs.count == 0;

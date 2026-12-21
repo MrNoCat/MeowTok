@@ -45,11 +45,17 @@ static NSString *CLDKCStr(CFDictionaryRef q, CFStringRef key) {
 // 2.0 (owner: «после переключения на один акк, а потом на второй — ошибка „слишком много попыток“»): the trace was
 // spent at launch; an account switch arms it again, so the log shows exactly what the switch asks of the keychain.
 void CLDKeychainTraceRearm(void) { atomic_store_explicit(&gTraceN, 0, memory_order_relaxed); CLDLog(@"kc: account switch — keychain trace on again"); }
+static NSString *CLDKCRedactGroup(NSString *g) {
+    if (!g.length || [g isEqualToString:@"-"]) return @"-";
+    if ([g hasPrefix:@"MJ797D8U6F."]) return @"bytedance.*";
+    NSRange dot = [g rangeOfString:@"."];
+    return dot.location != NSNotFound ? [@"<team>." stringByAppendingString:[g substringFromIndex:dot.location + 1]] : @"<redacted>";
+}
 static void CLDKCTrace(const char *fn, CFDictionaryRef q, OSStatus first, OSStatus final) {
     if (atomic_load_explicit(&gTraceN, memory_order_relaxed) >= 80) return;
     if (atomic_fetch_add_explicit(&gTraceN, 1, memory_order_relaxed) >= 80) return;
-    CLDLog(@"kc %s class=%@ svc=%@ group=%@ → %d%@", fn, CLDKCStr(q, kSecClass), CLDKCStr(q, kSecAttrService),
-           CLDKCStr(q, kSecAttrAccessGroup), (int)first, final != first ? [NSString stringWithFormat:@" → %d", (int)final] : @"");
+    CLDLog(@"kc %s class=%@ group=%@ → %d%@", fn, CLDKCStr(q, kSecClass),
+           CLDKCRedactGroup(CLDKCStr(q, kSecAttrAccessGroup)), (int)first, final != first ? [NSString stringWithFormat:@" → %d", (int)final] : @"");
 }
 static void CLDKCNote(const char *fn, OSStatus first, OSStatus second) {
     static _Atomic int n = 0;
@@ -93,6 +99,7 @@ static OSStatus CLDCopy(CFDictionaryRef query, CFTypeRef *result) {
     CFDictionaryRef q = CLDStripGroup(query);
     if (!q) { CLDKCTrace("Copy", query, s, s); return s; }
     OSStatus s2 = gCopy(q, result);
+    if (s2 == errSecSuccess || s2 == errSecItemNotFound) atomic_store_explicit(&gStripAlways, YES, memory_order_release);
     CLDKCNote("CopyMatching", s, s2);
     CFRelease(q);
     OSStatus out = (s2 == errSecSuccess || s2 == errSecItemNotFound) ? s2 : s;
@@ -109,6 +116,7 @@ static OSStatus CLDAdd(CFDictionaryRef attrs, CFTypeRef *result) {
     CFDictionaryRef q = CLDStripGroup(attrs);
     if (!q) { CLDKCTrace("Add", attrs, s, s); return s; }
     OSStatus s2 = gAdd(q, result);
+    if (s2 == errSecSuccess || s2 == errSecDuplicateItem) atomic_store_explicit(&gStripAlways, YES, memory_order_release);
     CLDKCNote("Add", s, s2);
     CFRelease(q);
     CLDKCTrace("Add", attrs, s, s2);
@@ -127,6 +135,7 @@ static OSStatus CLDUpdate(CFDictionaryRef query, CFDictionaryRef attrs) {
     CFDictionaryRef a = CLDStripGroup(attrs);
     if (!q && !a) { CLDKCTrace("Update", query, s, s); return s; }
     OSStatus s2 = gUpdate(q ? q : query, a ? a : attrs);
+    if (s2 == errSecSuccess || s2 == errSecItemNotFound) atomic_store_explicit(&gStripAlways, YES, memory_order_release);
     CLDKCNote("Update", s, s2);
     if (q) CFRelease(q);
     if (a) CFRelease(a);
@@ -143,6 +152,7 @@ static OSStatus CLDDelete(CFDictionaryRef query) {
     CFDictionaryRef q = CLDStripGroup(query);
     if (!q) { CLDKCTrace("Delete", query, s, s); return s; }
     OSStatus s2 = gDelete(q);
+    if (s2 == errSecSuccess || s2 == errSecItemNotFound) atomic_store_explicit(&gStripAlways, YES, memory_order_release);
     CLDKCNote("Delete", s, s2);
     CFRelease(q);
     CLDKCTrace("Delete", query, s, s2);
@@ -193,6 +203,6 @@ void CLDKeychainFixInit(void) {
     int n = CLDRebindSymbols(rb, sizeof rb / sizeof rb[0], app, "MeowTok.dylib");
     CLDLog(@"keychain fix: rebound %d SecItem slots (fallback on -34018, strips access group)", n);
     CLDLog(@"identity: bundle id %@, default keychain group %@ (probe %d)%@ — %@", CLDInstalledBundleID() ?: NSBundle.mainBundle.bundleIdentifier,
-           group ?: @"?", (int)ps, [group hasPrefix:@"MJ797D8U6F."] ? @" — original TikTok team" : @" — re-signed (another team)",
+           CLDKCRedactGroup(group), (int)ps, [group hasPrefix:@"MJ797D8U6F."] ? @" — original TikTok team" : @" — re-signed (another team)",
            stripAlways ? @"stripping ByteDance keychain group on all calls" : @"keeping original keychain group");
 }

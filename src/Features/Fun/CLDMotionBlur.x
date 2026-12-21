@@ -345,5 +345,9 @@ BOOL CLDModDisabled(void);
         CLDReadBlurSettings();
         if (!gOn) CLDDropActive();
     }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        CLDDropActive();
+    }];
     %init;
 }
