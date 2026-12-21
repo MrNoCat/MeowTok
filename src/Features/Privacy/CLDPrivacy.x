@@ -850,7 +850,8 @@ static const void *kChatLockCoverKey = &kChatLockCoverKey;
         if (![list isKindOfClass:NSArray.class] || ![list count] || !CLDLockIsSet()) return;
         NSString *h = CLDPeerHandleOfChatVC((UIViewController *)self);
         if (!h || ![list containsObject:h] || [gChatsOpened containsObject:h]) return;
-        UIView *host = self.parentViewController.view ?: self.view;
+        UIViewController *vc = (UIViewController *)self;
+        UIView *host = vc.parentViewController.view ?: vc.view;
         if (!objc_getAssociatedObject(self, kChatLockCoverKey) && host) {
             UIView *cover = [[UIView alloc] initWithFrame:host.bounds];
             cover.backgroundColor = UIColor.blackColor;
