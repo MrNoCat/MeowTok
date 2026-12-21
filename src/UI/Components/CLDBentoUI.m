@@ -522,8 +522,8 @@ static UIImage *CLDBentoCachedKonata(void) {
            actionHandler:^BOOL(__unused UIAccessibilityCustomAction *a) {
             CLDBentoQuickToggleTile *s = ws;
             if (!s) return NO;
-            [s setOn:!s.isOn animated:YES];
-            if (s.onToggle) s.onToggle(s.isOn);
+            [s setOn:!s.on animated:YES];
+            if (s.onToggle) s.onToggle(s.on);
             return YES;
         }];
         self.accessibilityCustomActions = @[toggleAct];
