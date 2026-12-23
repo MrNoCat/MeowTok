@@ -472,9 +472,6 @@ final class PatcherModel: ObservableObject {
         if resolvedTikTokAsset(for: selectedRelease) == nil && !hasLocalTikTok { return T("Сначала выбери расшифрованный TikTok.ipa") }
         guard let identity else { return T("Добавь сертификат во вкладке «Сертификат»") }
         if identity.isExpired { return T("Профиль истёк — импортируй новый") }
-        if !identity.provision.allows(bundleID: options.bundleID) {
-            return SigningError.bundleNotAllowed(identity.provision.appIDPattern, options.bundleID).localizedDescription
-        }
         return nil
     }
 
