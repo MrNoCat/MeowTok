@@ -13,7 +13,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-static NSString *const kCLDMobileUA = @"TikTok 48.1.0 rv:481032 (iPhone; iOS 18.0; en_US) Cronet";
+static NSString *const kCLDMobileUA = @"TikTok 48.3.0 rv:483034 (iPhone; iOS 18.0; en_US) Cronet";
 static const uint64_t kCLDMaxImagePixels = 64000000ULL;
 
 /// Multi-tier image decoder supporting JPEG, PNG, HEIC, WebP, AVIF, and TikTok's BDImage/YYImage formats.

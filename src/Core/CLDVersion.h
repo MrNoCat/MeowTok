@@ -2,13 +2,13 @@
 // Использует код SkyTok — © @nebeesny (небесный). См. LICENSE.
 // MeowTok version shown in the menu and the log. Keep CLD_VERSION equal to `Version:` in
 // src/control (the release tag comes from there); CLD_BUILD counts published releases.
-#define CLD_VERSION @"1.3.60"
-#define CLD_BUILD 90
+#define CLD_VERSION @"1.3.61"
+#define CLD_BUILD 91
 
 // Update display name (shown in Meow Patcher and the mod's menu footer), creator @m3owmeres.
 #define CLD_UPDATE_NAME @"Meow Edition"
 // Base TikTok version this build is adapted to.
-#define CLD_TIKTOK_VERSION @"48.1.0"
+#define CLD_TIKTOK_VERSION @"48.3.0"
 #define CLD_OWNER @"@m3owmeres"
 
 #import <Foundation/Foundation.h>

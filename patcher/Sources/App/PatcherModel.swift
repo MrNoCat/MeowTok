@@ -447,7 +447,7 @@ final class PatcherModel: ObservableObject {
 
     var keepsTikTokID: Bool { options.bundleID == tiktokBundleID }
 
-    /// Extracts version from a TikTok IPA asset filename like "TikTok-48.1.0.ipa".
+    /// Extracts version from a TikTok IPA asset filename like "TikTok-48.3.0.ipa".
     private func versionFromAssetName(_ name: String?) -> String? {
         guard let name else { return nil }
         let re = try? NSRegularExpression(pattern: "(\\d+\\.\\d+(?:\\.\\d+)?)")
@@ -458,7 +458,7 @@ final class PatcherModel: ObservableObject {
 
     /// TikTok version the selected mod / server IPA targets.
     var modTarget: String {
-        versionFromAssetName(tiktokAsset?.name) ?? selectedRelease?.tiktokVersion ?? "48.1.0"
+        versionFromAssetName(tiktokAsset?.name) ?? selectedRelease?.tiktokVersion ?? "48.3.0"
     }
 
     /// True when the user picked a local decrypted TikTok.ipa via Files.

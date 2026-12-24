@@ -534,7 +534,7 @@ static void CLDDownloadAudioFromURLList(NSArray<NSURL *> *urls, NSUInteger idx,
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:safeURL];
     req.timeoutInterval = 25.0;
-    [req setValue:@"TikTok 48.1.0 rv:481032 (iPhone; iOS 18.0; en_US) Cronet" forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"TikTok 48.3.0 rv:483034 (iPhone; iOS 18.0; en_US) Cronet" forHTTPHeaderField:@"User-Agent"];
     [[NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         unsigned long long sz = loc ? [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize] : 0;
