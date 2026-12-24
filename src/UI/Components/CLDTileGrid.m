@@ -2,6 +2,7 @@
 #import "CLDTileGrid.h"
 #import "CLDSettings.h"
 #import "CLDTheme.h"
+#import <objc/runtime.h>
 
 static NSString * const kOrderKey = @"menu.order";
 static NSString * const kSizesKey = @"menu.sizes";
@@ -292,6 +293,8 @@ static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 7
     return nil;
 }
 
+static const void * const kDragBorderKey = &kDragBorderKey;
+
 - (void)pressed:(UILongPressGestureRecognizer *)g {
     CGPoint p = [g locationInView:self];
     UIScrollView *scroll = nil;
@@ -313,6 +316,10 @@ static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 7
                 t.transform = CGAffineTransformMakeScale(1.06, 1.06);
                 t.alpha = 0.94;
             }];
+            objc_setAssociatedObject(t, kDragBorderKey, @[
+                @(t.layer.borderWidth),
+                t.layer.borderColor ? [UIColor colorWithCGColor:t.layer.borderColor] : (id)NSNull.null
+            ], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             t.layer.borderWidth = 1.5;
             t.layer.borderColor = [CLDTheme.shared.accentBright colorWithAlphaComponent:0.7].CGColor;
             UIButton *own = [self sizeButtonFor:k];
@@ -347,7 +354,11 @@ static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 7
                 if (dy) {
                     CGFloat maxY = MAX(0, scroll.contentSize.height - scroll.bounds.size.height + scroll.adjustedContentInset.bottom);
                     CGFloat ny = MIN(maxY, MAX(-scroll.adjustedContentInset.top, top + dy));
-                    if (ny != top) { scroll.contentOffset = CGPointMake(0, ny); t.center = CGPointMake(t.center.x, t.center.y + (ny - top)); _dragOffset.y += 0; }
+                    if (ny != top) {
+                        scroll.contentOffset = CGPointMake(0, ny);
+                        t.center = CGPointMake(t.center.x, t.center.y + (ny - top));
+                        own.center = CGPointMake(CGRectGetMaxX(t.frame) - 9, CGRectGetMinY(t.frame) + 7);
+                    }
                 }
             }
             break;
@@ -363,13 +374,20 @@ static CGFloat CLDTileH(NSInteger size) { return size == 0 ? 100 : size == 2 ? 7
             CGFloat h = 0;
             CGRect f = [self framesForWidth:self.bounds.size.width height:&h][k].CGRectValue;
             UIButton *own = [self sizeButtonFor:k];
+            NSArray *savedBorder = objc_getAssociatedObject(t, kDragBorderKey);
+            objc_setAssociatedObject(t, kDragBorderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.3 options:0 animations:^{
                 t.transform = CGAffineTransformIdentity;
                 t.frame = f;
                 t.alpha = 1;
                 own.frame = CGRectMake(CGRectGetMaxX(f) - 22, CGRectGetMinY(f) - 6, 26, 26);
             } completion:^(__unused BOOL done) {
-                t.layer.borderWidth = 0;
+                if (savedBorder.count == 2) {
+                    t.layer.borderWidth = [savedBorder[0] doubleValue];
+                    t.layer.borderColor = savedBorder[1] == NSNull.null ? NULL : ((UIColor *)savedBorder[1]).CGColor;
+                } else {
+                    t.layer.borderWidth = 0;
+                }
                 [self place:NO];
             }];
             break;

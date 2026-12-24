@@ -121,6 +121,19 @@ static NSURL *CLDCommentBGURL(void) {
 
 static const void *kBGKey = &kBGKey;
 static const void *kClearedKey = &kClearedKey;
+static const void *kClearedViewsKey = &kClearedViewsKey;
+
+static void CLDRestoreClearedViews(id owner) {
+    NSHashTable<UIView *> *set = objc_getAssociatedObject(owner, kClearedViewsKey);
+    for (UIView *v in set.allObjects) {
+        id orig = objc_getAssociatedObject(v, kClearedKey);
+        if (orig) {
+            v.backgroundColor = [orig isKindOfClass:UIColor.class] ? orig : nil;
+            objc_setAssociatedObject(v, kClearedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    [set removeAllObjects];
+}
 
 static UIView *CLDFindArch(UIView *root, int depth) {
     if ([NSStringFromClass(root.class) containsString:@"CommentArchContainer"]) return root;
@@ -147,6 +160,7 @@ static BOOL CLDBGActive(void) { return gBGActive; }
                 [bg removeFromSuperview];
                 objc_setAssociatedObject(self, kBGKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
+            CLDRestoreClearedViews(self);
             return;
         }
         if (!bg) {
@@ -157,13 +171,22 @@ static BOOL CLDBGActive(void) { return gBGActive; }
         if (bg.superview != arch) [arch insertSubview:bg atIndex:0];
         bg.frame = arch.bounds;
         [bg loadURL:u];
-        // TikTok's own fills between the sheet and the rows give way (once per view).
+        // TikTok's own fills between the sheet and the rows give way (once per view, saving original for restore).
+        NSHashTable<UIView *> *cleared = objc_getAssociatedObject(self, kClearedViewsKey);
+        if (!cleared) {
+            cleared = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(self, kClearedViewsKey, cleared, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:arch.subviews];
         for (int k = 0; q.count && k < 80; k++) {
             UIView *v = q.firstObject; [q removeObjectAtIndex:0];
             if (v == bg) continue;
             if ([v isKindOfClass:UIScrollView.class] || [NSStringFromClass(v.class) containsString:@"Passthrough"]) {
-                if (!objc_getAssociatedObject(v, kClearedKey)) { v.backgroundColor = UIColor.clearColor; objc_setAssociatedObject(v, kClearedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+                if (!objc_getAssociatedObject(v, kClearedKey)) {
+                    objc_setAssociatedObject(v, kClearedKey, v.backgroundColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    v.backgroundColor = UIColor.clearColor;
+                }
+                [cleared addObject:v];
                 if ([v isKindOfClass:UITableView.class]) continue;   // rows clear themselves below
             }
             [q addObjectsFromArray:v.subviews];
@@ -197,20 +220,26 @@ static BOOL CLDBGActive(void) { return gBGActive; }
 }
 %end
 
-// The menu: copy the picked file in (the old one goes), or clear it.
+// The menu: copy the picked file in BEFORE deleting the old one (atomic swap), or clear it.
 NSString *CLDCommentBGSet(NSURL *src) {
     NSURL *dir = CLDFilesDir(@"background");
-    for (NSURL *old in [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:0 error:nil])
-        [NSFileManager.defaultManager removeItemAtURL:old error:nil];
-    if (!src) { [CLDSettings.shared setObject:nil forKey:@"comments.bg"]; return nil; }
+    if (!src) {
+        for (NSURL *old in [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:0 error:nil])
+            [NSFileManager.defaultManager removeItemAtURL:old error:nil];
+        [CLDSettings.shared setObject:nil forKey:@"comments.bg"];
+        return nil;
+    }
     NSString *ext = src.pathExtension.lowercaseString.length ? src.pathExtension.lowercaseString : @"jpg";
-    NSString *name = [NSString stringWithFormat:@"comments-%.0f.%@", NSDate.date.timeIntervalSince1970, ext];
+    NSString *name = [NSString stringWithFormat:@"comments-%@.%@", NSUUID.UUID.UUIDString, ext];
     NSURL *dst = [dir URLByAppendingPathComponent:name];
     BOOL scoped = [src startAccessingSecurityScopedResource];
     NSError *err = nil;
-    [NSFileManager.defaultManager copyItemAtURL:src toURL:dst error:&err];
+    BOOL copied = [NSFileManager.defaultManager copyItemAtURL:src toURL:dst error:&err];
     if (scoped) [src stopAccessingSecurityScopedResource];
-    if (err) { CLDLog(@"comments bg: copy failed %@", err.localizedDescription); return nil; }
+    if (!copied || err) { CLDLog(@"comments bg: copy failed %@", err.localizedDescription); return nil; }
+    for (NSURL *old in [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:0 error:nil]) {
+        if (![old.lastPathComponent isEqualToString:name]) [NSFileManager.defaultManager removeItemAtURL:old error:nil];
+    }
     [CLDSettings.shared setObject:name forKey:@"comments.bg"];
     return name;
 }

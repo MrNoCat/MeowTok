@@ -40,6 +40,8 @@
         // row was made; a new accent (or the adaptive interface's live one) left it in the old colour. It follows now.
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onThemeNotice) name:@"CLDSettingsDidChangeNotification" object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onThemeNotice) name:@"CLDAdaptiveDidChangeNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onThemeNotice) name:CLDDesignDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onThemeNotice) name:CLDNewYearDidChangeNotification object:nil];
     }
     return self;
 }
@@ -122,6 +124,7 @@
         [_nyGloss removeFromSuperlayer]; _nyGloss = nil;
         [_nyCap removeFromSuperlayer]; _nyCap = nil;
     }
+    _lastBounds = CGRectZero;
     [self setNeedsLayout];
 }
 

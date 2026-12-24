@@ -47,6 +47,7 @@ typedef struct {
     const char *updateName;     // 1.2.0: NULL/"" = none; else Info.plist MeowTokUpdateName («Epic Style Update»)
     const char *betaTicket;     // 1.2.5: NULL/"" = none; else Info.plist MeowTokBetaTicket = hex SHA-256 of the tester's
                                 // beta token (never the token). The mod asks /beta/ticket/<hex> and stops if it is revoked.
+    int *cancelFlag;            // optional cooperative cancellation flag set via ct_set_cancel()
 } CTPatchConfig;
 
 typedef struct {
@@ -56,10 +57,12 @@ typedef struct {
     char warnings[1024];        // newline-separated, non-fatal
 } CTPatchReport;
 
-// Returns 0 on success; on failure fills errBuf with a readable reason plus zsign's error lines.
+// Returns 0 on success, -2 if cancelled via cfg->cancelFlag, -1 on failure.
 // Not reentrant: one call at a time (serialised internally).
 int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, void *ctx,
                  CTPatchReport *report, char *errBuf, int errBufLen);
+
+void ct_set_cancel(int *flag);
 
 // Reads CFBundleIdentifier / CFBundleShortVersionString of Payload/*.app/Info.plist without unpacking the IPA.
 // Returns 0 ok, -1 not a zip, -2 no app Info.plist, -3 unreadable plist.

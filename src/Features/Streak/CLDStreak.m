@@ -428,10 +428,15 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
     BOOL _monitorsStarted;
     BOOL _isPassRunning;
     BOOL _isSendingQueueActive;
+    BOOL _reloadInFlight;
+    BOOL _coldUrgentChecked;
     int _startupEmptyRetries;
+    NSInteger _lastPaginatedDay;
+    NSTimeInterval _nextRelevantCheckAt;
     NSUInteger _queueGeneration; // Incremented on disable or account switch to abort stale tasks
     NSString *_lastKnownAccountUID;
     NSMutableArray<CLDStreakContactEntry *> *_cachedEntries;
+    NSMutableArray<void (^)(NSArray<CLDStreakContactEntry *> *, BOOL)> *_reloadCompletions;
     NSMutableDictionary<NSString *, CLDStreakStickerCandidate *> *_runtimeStickers;
     NSMutableArray<NSDictionary *> *_sendQueue;
     NSMutableSet<NSString *> *_queuedCIDs;
@@ -455,6 +460,7 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
         _workQueue = dispatch_queue_create("com.meowtok.streak.work", DISPATCH_QUEUE_SERIAL);
         _networkReachable = CLDCheckInternetReachable();
         _cachedEntries = [NSMutableArray array];
+        _reloadCompletions = [NSMutableArray array];
         _modelMissLogged = [NSMutableSet set];
         _seenCIDs = [NSMutableOrderedSet orderedSet];
         _chatModels = [NSMapTable strongToWeakObjectsMapTable];
@@ -670,11 +676,20 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 #pragma mark - Exclusions & Recipient Selection (Scoped by Account, Priority Preserved)
 
 - (NSSet<NSString *> *)excludedUIDSetForAccount:(NSString *)accountUID {
-    NSArray *arr = [_db arrayForKey:[self scopedKey:@"streak.excluded" forAccount:accountUID]];
-    NSArray *legacy = [_db arrayForKey:@"streak.consent"];
+    NSString *scoped = [self scopedKey:@"streak.excluded" forAccount:accountUID];
+    NSArray *arr = [_db arrayForKey:scoped];
     NSMutableSet *set = [NSMutableSet set];
-    if ([arr isKindOfClass:NSArray.class]) [set addObjectsFromArray:arr];
-    if ([legacy isKindOfClass:NSArray.class]) [set addObjectsFromArray:legacy];
+    if ([arr isKindOfClass:NSArray.class]) {
+        [set addObjectsFromArray:arr];
+    } else if (![_db boolForKey:@"streak.consent.migrated"]) {
+        // One-time legacy migration into the first active account so exclusions never bleed across accounts.
+        NSArray *legacy = [_db arrayForKey:@"streak.consent"];
+        if ([legacy isKindOfClass:NSArray.class] && legacy.count) {
+            [set addObjectsFromArray:legacy];
+            [_db setObject:set.allObjects forKey:scoped];
+        }
+        [_db setBool:YES forKey:@"streak.consent.migrated"];
+    }
     return set;
 }
 
@@ -693,10 +708,12 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
         [set removeObject:uid];
     }
     [_db setObject:set.allObjects forKey:[self scopedKey:@"streak.excluded" forAccount:acc]];
-    [_db setObject:set.allObjects forKey:@"streak.consent"];
-    for (CLDStreakContactEntry *e in _cachedEntries) {
-        if ([e.uid isEqualToString:uid]) {
-            e.isExcluded = excluded;
+    [_db setBool:YES forKey:@"streak.consent.migrated"];
+    @synchronized(self) {
+        for (CLDStreakContactEntry *e in _cachedEntries) {
+            if ([e.uid isEqualToString:uid]) {
+                e.isExcluded = excluded;
+            }
         }
     }
     [self journal:@"Пользователь %@ (%@): %@", [self nameForUID:uid], uid,
@@ -724,9 +741,11 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
         [set removeObject:uid];
     }
     [_db setObject:set.allObjects forKey:[self scopedKey:@"streak.selected" forAccount:acc]];
-    for (CLDStreakContactEntry *e in _cachedEntries) {
-        if ([e.uid isEqualToString:uid]) {
-            e.isExplicitlySelected = selected;
+    @synchronized(self) {
+        for (CLDStreakContactEntry *e in _cachedEntries) {
+            if ([e.uid isEqualToString:uid]) {
+                e.isExplicitlySelected = selected;
+            }
         }
     }
     [self markSettingsModifiedForServerSync];
@@ -755,12 +774,20 @@ static BOOL CLDInstallTrigger(NSString *selName, IMP newImp, IMP *origOut) {
 
 - (NSDictionary * _Nullable)ledgerRecordForCID:(NSString *)cid
                                     windowKey:(NSString *)windowKey
+                                      endAt:(NSTimeInterval)endAt
+                                       days:(NSInteger)days
                                       account:(NSString *)accountUID {
     if (!cid.length || !windowKey.length) return nil;
     NSDictionary *rec = [self ledgerForAccount:accountUID][cid];
     if (![rec isKindOfClass:NSDictionary.class]) return nil;
-    if (![rec[@"windowKey"] isEqualToString:windowKey]) return nil;
-    return rec;
+    if ([rec[@"windowKey"] isEqualToString:windowKey]) return rec;
+    // Immune to ±1h endAt rounding jitter across hourly bucket boundaries.
+    double recEndAt = [rec[@"endAt"] respondsToSelector:@selector(doubleValue)] ? [rec[@"endAt"] doubleValue] : 0;
+    if (recEndAt > 0 && endAt > 0 && fabs(recEndAt - endAt) < 4.0 * 3600.0) return rec;
+    double recTS = [rec[@"ts"] respondsToSelector:@selector(doubleValue)] ? [rec[@"ts"] doubleValue] : 0;
+    NSInteger recDays = [rec[@"daysAtSend"] respondsToSelector:@selector(integerValue)] ? [rec[@"daysAtSend"] integerValue] : -1;
+    if (days >= 3 && recDays == days && recTS > 0 && (NSDate.date.timeIntervalSince1970 - recTS) < 16.0 * 3600.0) return rec;
+    return nil;
 }
 
 - (void)saveLedgerRecord:(NSDictionary *)record
@@ -1071,9 +1098,11 @@ __weak id gCLDFavPresenter;
 }
 
 - (BOOL)isSelectedStickerAvailable {
-    Class stickerMsgCls = NSClassFromString(@"AWEIMStickerMessage") ?: NSClassFromString(@"TTKIMStickerMessage");
-    if (!stickerMsgCls) return NO;
-    return ([self resolvedActiveStickerCandidate] != nil);
+    CLDStreakStickerCandidate *cand = [self resolvedActiveStickerCandidate];
+    if (!cand) return NO;
+    BOOL hasShareFactory = NSClassFromString(@"AWEIMShareMessageCreater") != Nil && cand.rawEmoticonModel != nil;
+    BOOL hasLegacyMsg = (NSClassFromString(@"AWEIMStickerMessage") ?: NSClassFromString(@"TTKIMStickerMessage")) != Nil;
+    return hasShareFactory || hasLegacyMsg;
 }
 
 // 0.100 (owner's log: «Тест → небесная: ошибка: ?»). TikTok 47.7's -[AWEIMSendMessageController sendMessage:conversation:]
@@ -1536,6 +1565,9 @@ static NSString *CLDConfiguredText(NSString *raw) {
 
         NSNumber *msgState = CLDNum(msg, @"messageState") ?: CLDNum(msg, @"status");
         if (msgState && (msgState.integerValue < 0 || msgState.integerValue == 3)) continue;
+        if (CLDNum(msg, @"isRecalled").boolValue || CLDNum(msg, @"recalled").boolValue) continue;
+        id keptRaw = [CLDSettings.shared objectForKey:@"deleted.kept"];
+        if (cMsgID.length && [keptRaw isKindOfClass:NSArray.class] && [(NSArray *)keptRaw containsObject:cMsgID]) continue;
 
         BOOL isSelf = NO;
         NSNumber *selfFlag = CLDNum(msg, @"isSelf") ?: CLDNum(msg, @"fromSelf");
@@ -1688,7 +1720,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     BOOL peerWrote = (peerTS > 0 && activeStart > 0 && peerTS >= activeStart);
     BOOL matchedClientMsg = NO;
 
-    NSDictionary *ledger = [self ledgerRecordForCID:cid windowKey:entry.streakWindowKey account:accountUID];
+    NSDictionary *ledger = [self ledgerRecordForCID:cid windowKey:entry.streakWindowKey endAt:endAt days:days account:accountUID];
     NSString *ledgerState = ledger[@"state"];
     NSString *ledgerClientMsgID = ledger[@"clientMsgID"];
 
@@ -1818,6 +1850,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
                             completion:(void (^ _Nullable)(NSArray<CLDStreakContactEntry *> *entries, BOOL success))completion {
     [self handleAccountSwitchIfNeeded];
     NSString *accountUID = [self currentAccountUID];
+    @synchronized(self) {
+        if (completion) [_reloadCompletions addObject:[completion copy]];
+        if (_reloadInFlight) return;
+        _reloadInFlight = YES;
+    }
 
     void (^scanBlock)(void) = ^{
         dispatch_async(self->_workQueue, ^{
@@ -1846,14 +1883,22 @@ static NSString *CLDConfiguredText(NSString *raw) {
             }];
 
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self->_cachedEntries removeAllObjects];
-                [self->_cachedEntries addObjectsFromArray:results];
+                NSArray *cbs = nil;
+                @synchronized(self) {
+                    [self->_cachedEntries removeAllObjects];
+                    [self->_cachedEntries addObjectsFromArray:results];
+                    self->_reloadInFlight = NO;
+                    cbs = [self->_reloadCompletions copy];
+                    [self->_reloadCompletions removeAllObjects];
+                }
                 NSUInteger live = 0;
                 for (CLDStreakContactEntry *e in results) if (e.days > 0 && e.status != CLDStreakDialogStatusExpired) live++;
                 [self journal:@"Обновлён список серий (%@): активных серий %lu (всего чатов с серией %lu)",
                  sources ?: @"кеш", (unsigned long)live, (unsigned long)results.count];
-                [NSNotificationCenter.defaultCenter postNotificationName:@"CLDStreakEntriesChanged" object:nil];
-                if (completion) completion([results copy], tiktokRead || results.count > 0);
+                [NSNotificationCenter.defaultCenter postNotificationName:@"CLDStreakEntriesChanged" object:self];
+                NSArray<CLDStreakContactEntry *> *snap = [results copy];
+                BOOL ok = tiktokRead || results.count > 0;
+                for (void (^cb)(NSArray<CLDStreakContactEntry *> *, BOOL) in cbs) cb(snap, ok);
             });
         });
     };
@@ -1866,7 +1911,28 @@ static NSString *CLDConfiguredText(NSString *raw) {
 }
 
 - (NSArray<CLDStreakContactEntry *> *)currentEntries {
-    return [_cachedEntries copy];
+    @synchronized(self) {
+        return [_cachedEntries copy];
+    }
+}
+
+- (void)updateCachedEntryForCID:(NSString *)cid
+                         status:(CLDStreakDialogStatus)status
+                          title:(NSString *)title
+                         detail:(NSString * _Nullable)detail {
+    if (!cid.length) return;
+    @synchronized(self) {
+        for (CLDStreakContactEntry *ce in self->_cachedEntries) {
+            if ([ce.conversationID isEqualToString:cid]) {
+                ce.status = status;
+                if (title) ce.statusTitle = title;
+                if (detail) ce.statusDetail = detail;
+            }
+        }
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:@"CLDStreakEntriesChanged" object:self];
+    });
 }
 
 - (NSArray<NSString *> *)streakCandidates:(id)svc
@@ -2027,13 +2093,26 @@ static NSString *CLDConfiguredText(NSString *raw) {
     _isPassRunning = YES;
     NSUInteger passGen = _queueGeneration;
     NSString *accountUID = [self currentAccountUID];
+    NSInteger todayOrdinal = [NSCalendar.currentCalendar ordinalityOfUnit:NSCalendarUnitDay inUnit:NSCalendarUnitEra forDate:NSDate.date];
+    BOOL isActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    BOOL shouldPaginate = isActive && (manual || _lastPaginatedDay != todayOrdinal);
+    if (shouldPaginate) _lastPaginatedDay = todayOrdinal;
 
-    [self reloadAllStreaksWithPagination:YES completion:^(NSArray<CLDStreakContactEntry *> *entries, BOOL readSuccess) {
+    [self reloadAllStreaksWithPagination:shouldPaginate completion:^(NSArray<CLDStreakContactEntry *> *entries, BOOL readSuccess) {
         self->_isPassRunning = NO;
         if (passGen != self->_queueGeneration || (!manual && !self.isEnabled)) {
             if (completion) completion(@{ @"status": @"cancelled" });
             return;
         }
+        // Compute idle backoff so routine timer heartbeats don't paginate TikTok every 60s all day.
+        NSTimeInterval nowTS = NSDate.date.timeIntervalSince1970;
+        NSTimeInterval earliest = nowTS + 900.0;
+        BOOL hasPending = NO;
+        for (CLDStreakContactEntry *e in entries) {
+            if (e.status == CLDStreakDialogStatusNeedsMyMessage) { hasPending = YES; break; }
+            if (e.days >= 3 && e.endAtTime > nowTS && e.endAtTime < earliest) earliest = e.endAtTime;
+        }
+        self->_nextRelevantCheckAt = hasPending ? (nowTS + 180.0) : MAX(nowTS + 300.0, earliest);
 
         // If TikTok's IM data hasn't finished loading at app startup yet, retry shortly
         if (!readSuccess && entries.count == 0 && self->_startupEmptyRetries < 4) {
@@ -2335,6 +2414,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
     if (sendAccepted) {
         NSDictionary *sentRecord = @{
             @"windowKey": windowKey,
+            @"endAt": @(entry.endAtTime),
             @"state": @"sent",
             @"clientMsgID": clientMsgID,
             @"ts": @(NSDate.date.timeIntervalSince1970),
@@ -2345,18 +2425,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
         entry.status = CLDStreakDialogStatusSentToday;
         entry.statusTitle = CLDStatusTitleForEnum(entry.status);
         entry.statusDetail = @"Отправлено (ожидается ответ собеседника для зажжения огонька)";
-        @synchronized(self) {
-            for (CLDStreakContactEntry *ce in self->_cachedEntries) {
-                if ([ce.conversationID isEqualToString:cid]) {
-                    ce.status = entry.status;
-                    ce.statusTitle = entry.statusTitle;
-                    ce.statusDetail = entry.statusDetail;
-                }
-            }
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [NSNotificationCenter.defaultCenter postNotificationName:@"CLDStreakEntriesChanged" object:self];
-        });
+        [self updateCachedEntryForCID:cid status:entry.status title:entry.statusTitle detail:entry.statusDetail];
         [self journal:@"Отправлено сообщение для %@ (%@ · %ld дн.)",
          name, self.contentType == CLDStreakContentTypeSticker ? @"стикер" : @"текст", (long)entry.days];
 
@@ -2367,6 +2436,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
                     entry.status = CLDStreakDialogStatusConfirmedExtended;
                     entry.statusTitle = CLDStatusTitleForEnum(entry.status);
                     entry.statusDetail = @"Серия подтверждённо продлена за сегодняшний день!";
+                    [self updateCachedEntryForCID:cid status:entry.status title:entry.statusTitle detail:entry.statusDetail];
                     [self journal:@"%@: серия подтверждённо продлена (огонёк активен)!", name];
                 });
             }
@@ -2387,23 +2457,29 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 if (selfWrote || matched) {
                     [self saveLedgerRecord:@{
                         @"windowKey": windowKey,
+                        @"endAt": @(entry.endAtTime),
                         @"state": @"sent",
                         @"clientMsgID": clientMsgID,
-                        @"ts": @(NSDate.date.timeIntervalSince1970)
+                        @"ts": @(NSDate.date.timeIntervalSince1970),
+                        @"daysAtSend": @(entry.days)
                     } forCID:cid account:accountUID];
                     entry.status = CLDStreakDialogStatusSentToday;
                     entry.statusTitle = CLDStatusTitleForEnum(entry.status);
+                    [self updateCachedEntryForCID:cid status:entry.status title:entry.statusTitle detail:nil];
                     [self journal:@"%@: доставка подтверждена после проверки диалога", name];
                 } else {
                     [self saveLedgerRecord:@{
                         @"windowKey": windowKey,
+                        @"endAt": @(entry.endAtTime),
                         @"state": @"uncertain",
                         @"clientMsgID": clientMsgID,
                         @"ts": @(NSDate.date.timeIntervalSince1970),
+                        @"daysAtSend": @(entry.days),
                         @"attempts": @(prevAttempts + 1)
                     } forCID:cid account:accountUID];
                     entry.status = CLDStreakDialogStatusUncertainTimeout;
                     entry.statusTitle = CLDStatusTitleForEnum(entry.status);
+                    [self updateCachedEntryForCID:cid status:entry.status title:entry.statusTitle detail:nil];
                     [self journal:@"%@: результат отправки не определён — повторная отправка заблокирована во избежание дубля", name];
                 }
             });
@@ -2450,7 +2526,15 @@ static NSString *CLDConfiguredText(NSString *raw) {
         if (primaryRet != 'v' && primaryRet != '@' && primaryRet != 'B' && primaryRet != 'c') hasPrimary = NO;
     }
     BOOL hasAlt = !hasPrimary && CLDSig(ctrl, altSel, 'v', "@@@");
-    if (!ctrl || (!hasPrimary && !hasAlt)) { if (why) *why = @"API отправки недоступен"; return NO; }
+    if (!ctrl || (!hasPrimary && !hasAlt)) {
+        NSString *shareWhy = nil;
+        if (CLDShareSendText(entry.conversationID, text, &shareWhy)) {
+            [self journal:@"Тест: основной контроллер недоступен — отправлено через «Поделиться»"];
+            return YES;
+        }
+        if (why) *why = shareWhy ?: @"API отправки недоступен";
+        return NO;
+    }
     id msg = [self plainTextMessage:text];
     if (!msg) { if (why) *why = @"не собралось текстовое сообщение"; return NO; }
     [self setFirst:@[@"clientMessageID", @"identifier", @"localMessageID"] on:msg to:NSUUID.UUID.UUIDString];
@@ -2660,12 +2744,15 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSDate *todayTarget = [self todayScheduledDate];
     if (!todayTarget) return;
 
-    // Run if at/after today's scheduled time OR if any cached grey streak expires before todayTarget (late-night catch-up)
+    // Run if at/after today's scheduled time OR if any cached grey streak expires before todayTarget (late-night catch-up).
+    // On cold launch or right after midnight, perform one lightweight scan first so urgent grey streaks are discovered!
     if ([now timeIntervalSinceDate:todayTarget] < 0) {
         BOOL urgentCatchUp = NO;
+        BOOL cacheEmpty = NO;
         NSTimeInterval targetTS = todayTarget.timeIntervalSince1970;
         NSTimeInterval nowTS = now.timeIntervalSince1970;
         @synchronized(self) {
+            cacheEmpty = (self->_cachedEntries.count == 0);
             for (CLDStreakContactEntry *ce in self->_cachedEntries) {
                 if (ce.days >= 3 && ce.isGrey && !ce.isExcluded && ce.endAtTime > nowTS && ce.endAtTime < targetTS) {
                     urgentCatchUp = YES;
@@ -2673,7 +2760,24 @@ static NSString *CLDConfiguredText(NSString *raw) {
                 }
             }
         }
-        if (!urgentCatchUp) return;
+        if (!urgentCatchUp) {
+            if ((cacheEmpty || !_coldUrgentChecked) && self.isNetworkReachable) {
+                _coldUrgentChecked = YES;
+                __weak typeof(self) ws = self;
+                [self reloadAllStreaksWithPagination:NO completion:^(NSArray<CLDStreakContactEntry *> *entries, __unused BOOL ok) {
+                    typeof(self) me = ws;
+                    if (!me || !me.isEnabled) return;
+                    NSTimeInterval tNow = NSDate.date.timeIntervalSince1970;
+                    for (CLDStreakContactEntry *ce in entries) {
+                        if (ce.days >= 3 && ce.isGrey && !ce.isExcluded && ce.endAtTime > tNow && ce.endAtTime < targetTS) {
+                            [me runScheduledPassIsManual:NO dryRun:me.dryRunTestMode completion:nil];
+                            return;
+                        }
+                    }
+                }];
+            }
+            return;
+        }
     }
 
     if (!self.isNetworkReachable) {
@@ -2690,8 +2794,13 @@ static NSString *CLDConfiguredText(NSString *raw) {
         lastAutoPassMono = 0;
         lastAutoPassDay = todayOrdinal;
     }
-    // Rate-limit automatic checks to once per 60s using monotonic clock (immune to NTP/DST jumps & resets at 00:00)
-    if ([reason isEqualToString:@"таймер расписания"] && lastAutoPassMono > 0 && (nowMono - lastAutoPassMono < 60.0)) {
+    BOOL isTimer = [reason isEqualToString:@"таймер расписания"];
+    if (isTimer && _nextRelevantCheckAt > 0 && now.timeIntervalSince1970 < _nextRelevantCheckAt) {
+        return;
+    }
+    // Debounce all automatic triggers (25s for event triggers, 60s for timer heartbeat) to prevent storms.
+    NSTimeInterval minGap = isTimer ? 60.0 : 25.0;
+    if (lastAutoPassMono > 0 && (nowMono - lastAutoPassMono < minGap)) {
         return;
     }
     lastAutoPassMono = nowMono;
@@ -2726,9 +2835,13 @@ static NSString *CLDConfiguredText(NSString *raw) {
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
-        [weakSelf journal:@"Смена календарной даты — пересчёт расписания"];
-        [weakSelf rearmScheduleTimer];
-        [weakSelf evaluateScheduleTriggerWithReason:@"смена даты"];
+        __strong __typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s->_coldUrgentChecked = NO;
+        s->_nextRelevantCheckAt = 0;
+        [s journal:@"Смена календарной даты — пересчёт расписания"];
+        [s rearmScheduleTimer];
+        [s evaluateScheduleTriggerWithReason:@"смена даты"];
     }];
 
     [NSNotificationCenter.defaultCenter addObserverForName:NSSystemTimeZoneDidChangeNotification
@@ -2972,13 +3085,20 @@ static NSString *CLDConfiguredText(NSString *raw) {
 #pragma mark - Legacy Contact Dictionary & Journal
 
 - (NSDictionary *)contacts {
-    NSDictionary *d = [_db dictionaryForKey:[self scopedKey:@"streak.contacts" forAccount:[self currentAccountUID]]];
+    NSString *scoped = [self scopedKey:@"streak.contacts" forAccount:[self currentAccountUID]];
+    NSDictionary *d = [_db dictionaryForKey:scoped];
     if (d.count) return d;
-    d = [_db dictionaryForKey:@"streak.contacts"];
-    if (d.count) return d;
-    // 0.92: the people the old module (≤0.89) already knew, kept in the mod's own settings.
-    id legacy = [CLDSettings.shared objectForKey:@"streak.contacts"];
-    return [legacy isKindOfClass:NSDictionary.class] ? legacy : @{};
+    if (![_db boolForKey:@"streak.contacts.migrated"]) {
+        d = [_db dictionaryForKey:@"streak.contacts"];
+        if (!d.count) {
+            id legacy = [CLDSettings.shared objectForKey:@"streak.contacts"];
+            if ([legacy isKindOfClass:NSDictionary.class]) d = legacy;
+        }
+        if (d.count) [_db setObject:d forKey:scoped];
+        [_db setBool:YES forKey:@"streak.contacts.migrated"];
+        return d ?: @{};
+    }
+    return @{};
 }
 
 - (void)noteConversationID:(NSString *)cid model:(id)model {
@@ -3017,7 +3137,7 @@ static NSString *CLDConfiguredText(NSString *raw) {
             @"seen": NSDate.date
         };
         [_db setObject:all forKey:key];
-        [_db setObject:all forKey:@"streak.contacts"];
+        [_db setBool:YES forKey:@"streak.contacts.migrated"];
     }
 }
 
@@ -3186,10 +3306,11 @@ static NSString *CLDConfiguredText(NSString *raw) {
 
 - (void)markSentUID:(NSString *)uid {
     if (!uid.length) return;
+    NSString *key = [self scopedKey:@"streak.lastSent" forAccount:[self currentAccountUID]];
     @synchronized(self) {
-        NSMutableDictionary *m = [[_db dictionaryForKey:@"streak.lastSent"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *m = [[_db dictionaryForKey:key] mutableCopy] ?: [NSMutableDictionary dictionary];
         m[uid] = NSDate.date;
-        [_db setObject:m forKey:@"streak.lastSent"];
+        [_db setObject:m forKey:key];
     }
 }
 
@@ -3305,7 +3426,19 @@ static NSString *CLDConfiguredText(NSString *raw) {
     [self.view addSubview:_tableView];
 
     _entries = [CLDStreak.shared currentEntries];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onStreakEntriesChanged) name:@"CLDStreakEntriesChanged" object:nil];
     [self refreshTapped];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)onStreakEntriesChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_entries = [CLDStreak.shared currentEntries];
+        [self->_tableView reloadData];
+    });
 }
 
 - (void)dismissSelf {

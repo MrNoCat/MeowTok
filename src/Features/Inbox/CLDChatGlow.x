@@ -26,8 +26,7 @@ static BOOL CLDIsOnlineDot(UIView *v) {
 }
 
 static void CLDFreeDot(UIView *dot, UIView *stop) {
-    UIView *child = dot;
-    for (UIView *up = dot.superview; up && up != stop; child = up, up = up.superview) {
+    for (UIView *up = dot.superview; up && up != stop; up = up.superview) {
         CGRect r = [dot convertRect:dot.bounds toView:up];
         // Our avatar-shape mask on a wrapper (the picture inside keeps its own) — off.
         if ([up.layer.mask.name isEqualToString:@"cld.mask"] && !CGRectContainsRect(CGRectInset(up.bounds, 2, 2), r) &&

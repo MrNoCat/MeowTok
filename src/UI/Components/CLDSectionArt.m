@@ -110,7 +110,7 @@ static void CLDDrawArt(NSString *k, CLDArtInk c) {
         Fill(rb, c.ink);
         Fill(O(24, 30, 12), c.soft);
         Fill(O(24, 30, 6), c.ink);
-    } else if ([k isEqualToString:@"Смифно"]) {          // a face laughing with its eyes shut
+    } else if ([k isEqualToString:@"Смифно"] || [k isEqualToString:@"Приколы"]) {          // a face laughing with its eyes shut
         Fill(O(24, 24, 18), c.soft);
         UIBezierPath *e = [UIBezierPath bezierPath];
         [e moveToPoint:CGPointMake(14, 21)]; [e addQuadCurveToPoint:CGPointMake(21, 21) controlPoint:CGPointMake(17.5, 16)];

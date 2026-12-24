@@ -255,11 +255,11 @@ static void CLDAddStoryTile(UIViewController *vc) {
         if ([c isKindOfClass:UICollectionViewCell.class] && !c.hidden && (!last || CGRectGetMaxX(c.frame) > CGRectGetMaxX(last.frame))) last = (UICollectionViewCell *)c;
     if (!last) return;
     CLDStoryTile *tile = objc_getAssociatedObject(vc, kStoryTileKey);
+    AWEAwemeModel *freshAweme = CLDPanelAweme(rows);
     if (!tile) {
-        AWEAwemeModel *aweme = CLDPanelAweme(rows);
-        if (!aweme) { CLDLog(@"story download: no post behind the share panel"); return; }
+        if (!freshAweme) { CLDLog(@"story download: no post behind the share panel"); return; }
         tile = [CLDStoryTile new];
-        tile.aweme = aweme;
+        tile.aweme = freshAweme;
         tile.panel = vc;
         [tile addTarget:tile action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
         UIImageView *ownIcon = nil;
@@ -285,6 +285,8 @@ static void CLDAddStoryTile(UIViewController *vc) {
         [tile addSubview:title];
         objc_setAssociatedObject(vc, kStoryTileKey, tile, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CLDLog(@"story download: tile added");
+    } else if (freshAweme) {
+        tile.aweme = freshAweme;
     }
     if ((UIView *)tile == (UIView *)last) return;
     CGFloat gap = 4;
@@ -618,9 +620,7 @@ static NSArray<UIImage *> *CLDPanelFrames(UIView *root, NSArray<NSNumber *> **de
             CGFloat area = v.bounds.size.width * v.bounds.size.height;
             if (area < 40 * 40 || area <= bestArea) continue;
             for (NSString *k in @[@"animateImage", @"animatedImage", @"image"]) {
-                SEL sel = NSSelectorFromString(k);
-                if (![v respondsToSelector:sel]) continue;
-                id img = ((id (*)(id, SEL))objc_msgSend)(v, sel);
+                id img = CLDSafeKV(v, k);
                 NSArray *ds = nil;
                 NSArray *f = CLDFramesOfImage(img, &ds);
                 if (f.count > 1) { best = f; bestDelays = ds; bestArea = area; if (where) *where = NSStringFromClass(v.class); break; }

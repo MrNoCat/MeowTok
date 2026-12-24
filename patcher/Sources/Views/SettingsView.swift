@@ -115,6 +115,9 @@ struct SettingsView: View {
         )
         .onAppear { used = model.downloadedSize() }
         .onChange(of: model.phase.kind) { _ in used = model.downloadedSize() }
+        .onChange(of: model.betaRole) { role in
+            if role == nil && open == .beta { open = nil }
+        }
         .sheet(isPresented: $sharingLog) { ShareSheet(items: [BuildLog.url]) }
         .confirmationDialog(T("Удалить скачанный TikTok и мод?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(T("Очистить"), role: .destructive) {
@@ -375,6 +378,8 @@ struct AccountView: View {
                         ProgressView().tint(Palette.sky).frame(width: 44, height: 44)
                         Text(T("Подтверди привязку в боте")).font(Font2.rounded(16)).foregroundColor(Palette.muted)
                         Spacer()
+                        Button(T("Отмена")) { account.linkingTelegram = false }
+                            .buttonStyle(SecondaryButtonStyle(tint: Palette.muted))
                     }
                     .settingsRowBackground(first: true, last: true)
                 } else {

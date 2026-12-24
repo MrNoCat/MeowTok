@@ -116,6 +116,10 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
         [_timer invalidate];
         _timer = nil;
     }
+    if (!CGPointEqualToPoint(_offset, CGPointZero)) {
+        _offset = CGPointZero;
+        [self applyAnimated:NO];
+    }
 }
 
 // New window, or back from background: put it at the current offset at once.
@@ -132,24 +136,18 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
     // left by dx while the right edge stays exactly where it was (nothing leaves the screen,
     // no sliver). Up / down: a vertical stretch of 2×amplitude covers both edges while
     // shifting (≤ 1 %, not visible on text).
-    CGSize scr = UIScreen.mainScreen.bounds.size;
-    CGFloat W = MAX(1.0, scr.width), H = MAX(1.0, scr.height);
     CGFloat dx = fabs(MIN(0, _offset.x));
-    CGFloat sx = reset ? 1.0 : 1.0 + dx / W;
-    CGFloat sy = reset || _offset.y == 0 ? 1.0 : 1.0 + 2.0 * fabs(_offset.y) / H;
-    CGAffineTransform target = CGAffineTransformConcat(CGAffineTransformMakeScale(sx, sy),
-                                                       CGAffineTransformMakeTranslation(-dx / 2.0, _offset.y));
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if (![s isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)s).windows) {
             NSString *cls = NSStringFromClass(w.class);
             NSString *ln = w.layer.name ?: @"";
-            // Never pixel-shift hardware-cutout aligned windows (CLDNotchLogoWindow), splash, lock, or snow overlay windows!
+            // Never pixel-shift hardware-cutout aligned windows (CLDNotchLogoWindow), splash, lock, prank, or snow overlay windows!
             if ([cls containsString:@"Keyboard"] || [cls containsString:@"TextEffects"] ||
                 [cls containsString:@"CLDLock"] || [cls containsString:@"CLDNotchLogo"] ||
                 [cls containsString:@"CLDNewYear"] || [ln isEqualToString:@"cld.notch.win"] ||
-                [ln isEqualToString:@"cld.splash.win"]) continue;
+                [ln isEqualToString:@"cld.splash.win"] || [ln isEqualToString:@"cld.prank.win"]) continue;
             BOOL ours = objc_getAssociatedObject(w, kShiftedKey) != nil;
             if (!ours && !CGAffineTransformIsIdentity(w.transform)) continue;
             if (!ours && reset) continue;
@@ -157,7 +155,20 @@ static const void *kShiftedKey = &kShiftedKey;            // marks windows whose
             [wins addObject:w];
         }
     }
-    void (^move)(void) = ^{ for (UIWindow *w in wins) w.transform = target; };
+    void (^move)(void) = ^{
+        for (UIWindow *w in wins) {
+            if (reset) {
+                w.transform = CGAffineTransformIdentity;
+            } else {
+                CGSize sz = w.bounds.size;
+                CGFloat W = MAX(1.0, sz.width), H = MAX(1.0, sz.height);
+                CGFloat sx = 1.0 + dx / W;
+                CGFloat sy = self->_offset.y == 0 ? 1.0 : 1.0 + 2.0 * fabs(self->_offset.y) / H;
+                w.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(sx, sy),
+                                                      CGAffineTransformMakeTranslation(-dx / 2.0, self->_offset.y));
+            }
+        }
+    };
     if (!animated) { move(); return; }
     [UIView animateWithDuration:2.5 delay:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction |

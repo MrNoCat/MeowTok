@@ -1,6 +1,7 @@
 // MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 #import "CLDMorphLoader.h"
 #import "CLDTheme.h"
+#import "CLDRate.h"
 
 // Every shape is a closed polar curve r(θ) sampled at the same N angles, so Core
 // Animation can morph between them point by point (same point count = smooth path
@@ -48,6 +49,7 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
         self.backgroundColor = UIColor.clearColor;
         _shape = [CAShapeLayer layer];
         _shape.lineWidth = 0;
+        _shape.hidden = YES;
         [self.layer addSublayer:_shape];
     }
     return self;
@@ -56,13 +58,25 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize s = self.bounds.size;
+    if (MIN(s.width, s.height) < 1.0) {
+        _shape.hidden = YES;
+        if (_animating) {
+            _animating = NO;
+            [_shape removeAllAnimations];
+        }
+        return;
+    }
     CGFloat radius = floor(MAX(8.0, MIN(s.width, s.height)) / 2.0);
     _shape.frame = CGRectMake(s.width / 2.0, s.height / 2.0, 0, 0);   // path is centred on the layer origin
     if (fabs(radius - _builtRadius) > 0.5) {
         _builtRadius = radius;
         _shape.path = CLDShapePath(CLDPentagon, radius).CGPath;
-        if (_animating) { [self stopAnimating]; [self startAnimating]; }
+        if (_animating) {
+            _animating = NO;
+            [_shape removeAllAnimations];
+        }
     }
+    if (_wantsAnimating && !_animating && self.window) [self startAnimating];
     [self refreshColor];
 }
 
@@ -109,9 +123,12 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
 
 - (void)startAnimating {
     _wantsAnimating = YES;
-    if (_animating && [_shape animationForKey:@"morph"]) return;
-    _animating = YES;
+    if (_animating && [_shape animationForKey:@"morph"]) {
+        _shape.hidden = NO;
+        return;
+    }
     if (_builtRadius <= 0 || !self.window) return;   // layoutSubviews / didMoveToWindow starts it once sized & attached
+    _animating = YES;
     CLDRadiusFn seq[] = { CLDPentagon, CLDOval, CLDBurst, CLDRoundSquare, CLDCookie };
     int n = sizeof seq / sizeof seq[0];
     NSMutableArray *values = [NSMutableArray array], *times = [NSMutableArray array], *timing = [NSMutableArray array];
@@ -133,6 +150,7 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
     morph.duration = kPerShape * n;
     morph.repeatCount = HUGE_VALF;
     morph.removedOnCompletion = NO;
+    CLDCapRate(morph, 60);
     [_shape addAnimation:morph forKey:@"morph"];
 
     CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
@@ -141,6 +159,7 @@ static UIBezierPath *CLDShapePath(CLDRadiusFn fn, CGFloat radius) {
     spin.duration = kSpin;
     spin.repeatCount = HUGE_VALF;
     spin.removedOnCompletion = NO;
+    CLDCapRate(spin, 60);
     _shape.hidden = NO;
     [_shape addAnimation:spin forKey:@"spin"];
 }

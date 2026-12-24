@@ -83,11 +83,12 @@ struct RootView: View {
         .alert(T("Другая команда подписи"),
                isPresented: Binding(get: { model.pendingTeamWarning != nil },
                                     set: { if !$0 { model.pendingTeamWarning = nil } }),
-               actions: {
+               presenting: model.pendingTeamWarning,
+               actions: { r in
                    Button(T("Отмена"), role: .cancel) { model.pendingTeamWarning = nil }
-                   Button(T("Всё равно установить")) { model.confirmTeamChange() }
+                   Button(T("Всё равно установить")) { model.confirmTeamChange(r) }
                },
-               message: {
+               message: { _ in
                    Text(T("Прошлую версию подписывала команда %@, сейчас %@. Поверх она не встанет: придётся удалить старое приложение, и данные TikTok пропадут. Чтобы их сохранить, подпиши прежним сертификатом.", model.lastInstall?.teamID ?? "?", model.identity?.provision.teamID ?? "?"))
                })
     }

@@ -344,6 +344,7 @@ static UIButton *CLDFindExpandButton(UIView *root, int depth) {
 
 static NSMutableSet<NSString *> *gAutoExpandedCIDs;
 static const void *kAutoExpandedObjKey = &kAutoExpandedObjKey;
+static const void *kAutoExpandPendingKey = &kAutoExpandPendingKey;
 
 static void CLDAutoExpandRowIfNeeded(UIView *row, id comment) {
     if (!CLDExpandAllCommentsOn() || !row) return;
@@ -355,6 +356,9 @@ static void CLDAutoExpandRowIfNeeded(UIView *row, id comment) {
 
     UIButton *btn = CLDFindExpandButton(row, 6);
     if (!btn) return;
+    if (!comment && objc_getAssociatedObject(btn, kAutoExpandedObjKey)) return;
+    if (objc_getAssociatedObject(btn, kAutoExpandPendingKey)) return;
+    objc_setAssociatedObject(btn, kAutoExpandPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     __weak UIButton *wbtn = btn;
     __weak UIView *wrow = row;
@@ -363,16 +367,22 @@ static void CLDAutoExpandRowIfNeeded(UIView *row, id comment) {
         UIButton *sb = wbtn;
         UIView *sr = wrow;
         id sc = wComment;
+        if (sb) objc_setAssociatedObject(sb, kAutoExpandPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (!sb || !sr || !sb.window || sb.hidden || sb.alpha < 0.05 || ![sb isDescendantOfView:sr]) return;
-        // Verify cell wasn't recycled to a different comment before tapping
-        if (cid.length && sc) {
-            NSString *curCID = [CLDKV(sc, @"commentID") description] ?: [CLDKV(sc, @"cid") description];
-            if (curCID.length && ![curCID isEqualToString:cid]) return;
+        // Re-read the row's current comment to verify the cell wasn't recycled before tapping.
+        id liveComment = CLDCommentOfRow(sr);
+        if (liveComment == NSNull.null) liveComment = nil;
+        if (sc && liveComment && liveComment != sc) {
+            NSString *liveCID = [CLDKV(liveComment, @"commentID") description] ?: [CLDKV(liveComment, @"cid") description];
+            if (!cid.length || ![liveCID isEqualToString:cid]) return;
         }
+        if (cid.length && [gAutoExpandedCIDs containsObject:cid]) return;
+        if (sc && objc_getAssociatedObject(sc, kAutoExpandedObjKey)) return;
         if (!gAutoExpandedCIDs) gAutoExpandedCIDs = [NSMutableSet set];
         if (gAutoExpandedCIDs.count > 500) [gAutoExpandedCIDs removeAllObjects];
         if (cid.length) [gAutoExpandedCIDs addObject:cid];
         if (sc) objc_setAssociatedObject(sc, kAutoExpandedObjKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        else objc_setAssociatedObject(sb, kAutoExpandedObjKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         @try { [sb sendActionsForControlEvents:UIControlEventTouchUpInside]; } @catch (__unused NSException *e) {}
     });
 }
@@ -386,7 +396,7 @@ static void CLDAutoExpandRowIfNeeded(UIView *row, id comment) {
         id cm = CLDKV(self, @"commentModel");
         CLDNoteAuthor(cm);
         if (gTranslateAll) CLDQueueComment(cm);
-        CLDAutoExpandRowIfNeeded(((UITableViewCell *)self).contentView, cm);
+        CLDAutoExpandRowIfNeeded((UIView *)self, cm);
     } @catch (__unused NSException *e) {}
     @try { CLDAttachSavers(((UITableViewCell *)self).contentView); } @catch (__unused NSException *e) {}
 }
@@ -503,8 +513,7 @@ static NSArray<UIImage *> *CLDFramesOf(UIView *v, NSArray<NSNumber *> **delays) 
     // TikTok's BDImageView (animateImage / image), YYAnimatedImageView / SDAnimatedImageView (image),
     // a plain UIImageView with an animated image.
     for (NSString *k in @[@"animateImage", @"animatedImage", @"image"]) {
-        id img = nil;
-        @try { if ([v respondsToSelector:NSSelectorFromString(k)]) img = [v valueForKey:k]; } @catch (__unused NSException *e) {}
+        id img = CLDSafeKV(v, k);
         NSArray *f = CLDFramesOfImage(img, delays);
         if (f.count > 1) return f;
     }
@@ -599,9 +608,16 @@ static NSArray<UIImage *> *CLDFramesNear(UIView *v, NSArray<NSNumber *> **delays
 - (void)saveFrom:(UIImageView *)iv {
     NSURL *url = CLDImageURLOf(iv);   // 2.1.38
     UIImage *shown = iv.image;
-    if (![url isKindOfClass:NSURL.class]) { [self saveImage:shown]; return; }
-    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
-        UIImage *img = data ? [UIImage imageWithData:data] : nil;
+    if ([url isKindOfClass:NSURL.class] && [url.scheme.lowercaseString isEqualToString:@"http"]) {
+        NSURLComponents *c = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+        c.scheme = @"https";
+        url = c.URL;
+    }
+    if (!CLDIsSafeHTTPSURL(url)) { [self saveImage:shown]; return; }
+    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:20.0];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        UIImage *img = (!e && code >= 200 && code < 300 && data.length && data.length <= 25U * 1024 * 1024) ? [UIImage imageWithData:data] : nil;
         [self saveImage:img ?: shown];
     }] resume];
 }
@@ -621,28 +637,38 @@ static NSCharacterSet *CLDSepSet(void) {
     return set;
 }
 
+static __thread int tCopyDepth = 0;            // current thread: inside TikTok's comment copy
+static __thread BOOL tCopyAlreadyStripped = NO;
+
 static NSString *CLDStripAuthorPrefix(NSString *s) {
     if (![s isKindOfClass:NSString.class] || !s.length || ![CLDSettings.shared boolForKey:@"comments.copyNoAt"]) return s;
     NSUInteger i = 0;
     while (i < s.length && [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[s characterAtIndex:i]]) i++;
     BOOL at = i < s.length && ([s characterAtIndex:i] == '@' || [s characterAtIndex:i] == 0xFF20);
     NSString *body = [s substringFromIndex:i + (at ? 1 : 0)];
+    NSArray<NSString *> *authors = CLDRecentAuthorsSnapshot();
     // "@Лобанов лобовой: text" — a display name may hold spaces, so after "@" the first ": "
-    // on the first line ends the name (0.19 cut at the first space and kept "лобовой: …").
+    // on the first line ends the name ONLY if it is a known author, a single handle (no spaces),
+    // or we are inside TikTok's own comment-copy op (avoids stripping "@friend check this: cool").
     if (at) {
         NSRange line = [body rangeOfString:@"\n"];
         NSUInteger lim = MIN(line.location == NSNotFound ? body.length : line.location, (NSUInteger)64);
         for (NSUInteger k = 1; k < lim; k++) {
             unichar c = [body characterAtIndex:k];
             if (c != ':' && c != 0xFF1A) continue;
-            NSUInteger j = k + 1;
-            while (j < body.length && [CLDSepSet() characterIsMember:[body characterAtIndex:j]]) j++;
-            if (j < body.length && j > k + 1) return [body substringFromIndex:j];
+            NSString *cand = [body substringToIndex:k];
+            BOOL okCand = [authors containsObject:cand]
+                       || ([cand rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location == NSNotFound)
+                       || (tCopyDepth > 0 && [cand componentsSeparatedByString:@" "].count <= 3);
+            if (okCand) {
+                NSUInteger j = k + 1;
+                while (j < body.length && [CLDSepSet() characterIsMember:[body characterAtIndex:j]]) j++;
+                if (j < body.length && j > k + 1) return [body substringFromIndex:j];
+            }
             break;
         }
     }
     NSUInteger cut = NSNotFound;
-    NSArray<NSString *> *authors = CLDRecentAuthorsSnapshot();
     for (NSString *n in authors)   // longest author name the text starts with
         if ([body hasPrefix:n] && (cut == NSNotFound || n.length > cut)) cut = n.length;
     BOOL known = cut != NSNotFound;
@@ -674,9 +700,6 @@ static id CLDStripAny(id v) {
     return [a attributedSubstringFromRange:NSMakeRange(a.length - t.length, t.length)];
 }
 
-static BOOL gInCommentCopy = NO;     // main thread: inside TikTok's comment copy
-static BOOL gCopyAlreadyStripped = NO;
-
 // Outside the copy operation (another copy path): "@Name: text" where Name is the author of a
 // comment row seen lately.
 static BOOL CLDLooksLikeCommentCopy(NSString *s) {
@@ -697,16 +720,16 @@ static void CLDCopyNote(NSString *how, id in, id out) {
 - (void)setString:(NSString *)string {
     NSString *use = string;
     @try {
-        if (!gCopyAlreadyStripped && (gInCommentCopy || (NSThread.isMainThread && CLDLooksLikeCommentCopy(string)))) {
+        if (!tCopyAlreadyStripped && (tCopyDepth > 0 || (NSThread.isMainThread && CLDLooksLikeCommentCopy(string)))) {
             use = CLDStripAuthorPrefix(string);
-            CLDCopyNote(gInCommentCopy ? @"pasteboard (op)" : @"pasteboard", string, use);
+            CLDCopyNote(tCopyDepth > 0 ? @"pasteboard (op)" : @"pasteboard", string, use);
         }
     } @catch (__unused NSException *e) {}
     %orig(use);
 }
 - (void)setItems:(NSArray *)items {
     NSArray *use = items;
-    if (!gCopyAlreadyStripped && gInCommentCopy && [items isKindOfClass:NSArray.class]) {
+    if (!tCopyAlreadyStripped && tCopyDepth > 0 && [items isKindOfClass:NSArray.class]) {
         NSMutableArray *out = [NSMutableArray array];
         for (id item in items) {
             if (![item isKindOfClass:NSDictionary.class]) { [out addObject:item]; continue; }
@@ -738,25 +761,27 @@ static void CLDInstallCopyHooks(void) {
     };
     if (ok(m2, 4)) {
         gCopy2 = method_setImplementation(m2, imp_implementationWithBlock(^(id cls, id content, id ident) {
-            id stripped = CLDStripAny(content);
-            gInCommentCopy = NSThread.isMainThread;
-            gCopyAlreadyStripped = (stripped != content);
+            BOOL prevStripped = tCopyAlreadyStripped;
+            tCopyDepth++;
+            id stripped = prevStripped ? content : CLDStripAny(content);
+            tCopyAlreadyStripped = prevStripped || (stripped != content);
             @try {
                 CLDCopyNote(@"op", content, stripped);
                 ((void (*)(id, SEL, id, id))gCopy2)(cls, NSSelectorFromString(@"copyContent:identifier:"), stripped, ident);
-            } @finally { gInCommentCopy = NO; gCopyAlreadyStripped = NO; }
+            } @finally { tCopyDepth--; tCopyAlreadyStripped = prevStripped; }
         }));
     }
     if (ok(m3, 5)) {
         gCopy3 = method_setImplementation(m3, imp_implementationWithBlock(^(id cls, id content, id token, id ident) {
-            id c = CLDStripAny(content);
-            id tk = c == content ? token : CLDStripAny(token);
+            BOOL prevStripped = tCopyAlreadyStripped;
+            tCopyDepth++;
+            id c = prevStripped ? content : CLDStripAny(content);
+            id tk = (prevStripped || c == content) ? token : CLDStripAny(token);
             CLDCopyNote(@"op+token", content, c);
-            gInCommentCopy = NSThread.isMainThread;
-            gCopyAlreadyStripped = (c != content);
+            tCopyAlreadyStripped = prevStripped || (c != content);
             @try {
                 ((void (*)(id, SEL, id, id, id))gCopy3)(cls, NSSelectorFromString(@"copyContent:tokenText:identifier:"), c, tk, ident);
-            } @finally { gInCommentCopy = NO; gCopyAlreadyStripped = NO; }
+            } @finally { tCopyDepth--; tCopyAlreadyStripped = prevStripped; }
         }));
     }
     CLDLog(@"copy-no-at: hooks %d/%d", gCopy2 != NULL, gCopy3 != NULL);
@@ -803,7 +828,7 @@ static NSArray *CLDABClasses(void) {
 // This %ctor may run before Tweak.x registers defaults: never set = on.
 static BOOL CLDOnByDefault(NSString *key) {
     id v = [CLDSettings.shared objectForKey:key];
-    return !v || [v boolValue];
+    return !v || ([v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES);
 }
 
 BOOL CLDModDisabled(void);

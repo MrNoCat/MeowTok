@@ -23,8 +23,9 @@ public:
 	bool IsExecute();
 	bool IsSigned() const;
 	bool InjectDylib(bool bWeakInject, const char* szDylibFile);
+	bool EnsureRPath(const char* szRPath);
 	void RemoveDylibs(const set<string>& setDylibs);
-	uint32_t ReallocCodeSignSpace(const string& strNewFile);
+	uint32_t ReallocCodeSignSpace(const string& strNewFile, uint32_t uMinSignSize = 0);
 
 private:
 	uint32_t	BO(uint32_t uVal);
@@ -57,6 +58,7 @@ public:
 	uint32_t		m_uFileType;
 	mach_header*	m_pHeader;
 	uint32_t		m_uHeaderSize;
+	uint32_t		m_uNeededSignLength;
 
 private:
 	uint64_t m_uExecSegLimit;

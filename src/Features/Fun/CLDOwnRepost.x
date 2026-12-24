@@ -8,19 +8,20 @@
 // TikTok's answer.
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDRegistry.h"
 #import "CLDLogger.h"
 
 static BOOL CLDOwnRepostOn(void) {
     id v = [CLDSettings.shared objectForKey:@"repost.own"];
-    return !v || [v boolValue];
+    return !v || ([v respondsToSelector:@selector(boolValue)] ? [v boolValue] : YES);
 }
 
 static BOOL CLDIsOwnAweme(id aweme) {
     if (!aweme) return NO;
     @try {
-        id author = [aweme valueForKey:@"author"];
+        id author = CLDSafeKV(aweme, @"author");
         NSString *uid = author ? [CLDRegistry.shared uidFromUser:author] : nil;
         NSString *me = CLDRegistry.shared.currentUID;
         return uid.length && me.length && [uid isEqualToString:me];
@@ -32,7 +33,7 @@ static BOOL CLDIsOwnAweme(id aweme) {
     BOOL r = %orig;
     if (r || !CLDOwnRepostOn()) return r;
     id aweme = nil;
-    @try { aweme = [model valueForKey:@"awemeModel"]; } @catch (__unused NSException *e) {}
+    @try { aweme = CLDSafeKV(model, @"awemeModel"); } @catch (__unused NSException *e) {}
     if (!CLDIsOwnAweme(aweme)) return r;
     static int n; if (n++ < 3) CLDLog(@"own repost: «Репост» allowed for your own video");
     return YES;

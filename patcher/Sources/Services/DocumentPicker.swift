@@ -6,48 +6,78 @@ import UniformTypeIdentifiers
 /// SwiftUI's .fileImporter dropped the selection on device (tapping a file did nothing), so the patcher
 /// uses UIDocumentPickerViewController directly. `asCopy: true` hands back a private copy inside the
 /// app's tmp folder: no security-scoped access to keep alive and the file can simply be moved.
+@MainActor
 final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
     private var onPick: ((URL) -> Void)?
     private var onCancel: (() -> Void)?
+    private weak var activePicker: UIDocumentPickerViewController?
 
     func present(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        guard activePicker == nil else {
+            onCancel()
+            return
+        }
+        clear()
         self.onPick = onPick
         self.onCancel = onCancel
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.allowsMultipleSelection = false
         picker.delegate = self
+        activePicker = picker
         presentReliably(picker)
     }
 
     /// "Сохранить в…": the user picks a folder (Files, iCloud Drive, another app's folder) and iOS copies the
     /// file there; `onPick` gets the destination URL.
     func export(_ file: URL, onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+        guard activePicker == nil else {
+            onCancel()
+            return
+        }
+        clear()
         self.onPick = onPick
         self.onCancel = onCancel
         let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
         picker.delegate = self
+        activePicker = picker
         presentReliably(picker)
     }
 
     private func presentReliably(_ picker: UIViewController, attempt: Int = 0) {
-        guard let top = Self.topViewController() else { return }
-        if top.isBeingDismissed || top.isBeingPresented {
-            guard attempt < 6 else { return }
+        guard let top = Self.topViewController() else {
+            finishCancelled()
+            return
+        }
+        if top.isBeingDismissed || top.isBeingPresented || top.presentedViewController != nil {
+            guard attempt < 8 else {
+                finishCancelled()
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                self?.presentReliably(picker, attempt: attempt + 1)
+                Task { @MainActor in self?.presentReliably(picker, attempt: attempt + 1) }
             }
             return
         }
         top.present(picker, animated: true)
     }
 
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        let pick = onPick
-        clear()
-        if let url = urls.first { pick?(url) }
+    nonisolated func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let pick = self.onPick
+            let cancel = self.onCancel
+            self.clear()
+            if let url = urls.first { pick?(url) } else { cancel?() }
+        }
     }
 
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    nonisolated func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        Task { @MainActor [weak self] in
+            self?.finishCancelled()
+        }
+    }
+
+    private func finishCancelled() {
         let cancel = onCancel
         clear()
         cancel?()
@@ -56,6 +86,7 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
     private func clear() {
         onPick = nil
         onCancel = nil
+        activePicker = nil
     }
 
     private static func topViewController() -> UIViewController? {

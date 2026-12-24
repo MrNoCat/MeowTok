@@ -567,17 +567,27 @@ static BOOL CLDTopAreaHasConflictingUI(UIWindowScene *scene, UIWindow *ignoreWin
             [wCls containsString:@"CLDNewYear"] || [wCls containsString:@"Keyboard"]) continue;
         if ([w.layer.name hasPrefix:@"cld."]) continue;
 
+        // Fast check on the active navigation bar before walking subviews.
+        UIViewController *topVC = w.rootViewController;
+        while (topVC.presentedViewController && !topVC.presentedViewController.isBeingDismissed) {
+            topVC = topVC.presentedViewController;
+        }
+        UINavigationBar *nb = [topVC isKindOfClass:UINavigationController.class]
+            ? ((UINavigationController *)topVC).navigationBar
+            : topVC.navigationController.navigationBar;
+        if (nb && nb.window == w && !nb.hidden && nb.alpha >= 0.05) {
+            CGRect nf = [nb convertRect:nb.bounds toCoordinateSpace:scene.coordinateSpace];
+            if (CGRectIntersectsRect(nf, probe)) return YES;
+        }
+
         NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:w];
-        NSInteger visited = 0;
-        while (queue.count > 0 && visited < 110) {
-            UIView *v = queue.firstObject;
-            [queue removeObjectAtIndex:0];
-            visited++;
+        NSUInteger head = 0;
+        while (head < queue.count && head < 110) {
+            UIView *v = queue[head++];
             if (v.hidden || v.alpha < 0.05) continue;
             CGRect vf = [v convertRect:v.bounds toCoordinateSpace:scene.coordinateSpace];
             if (vf.origin.y > CGRectGetMaxY(probe) + 12.0 || CGRectGetMaxY(vf) < probe.origin.y - 4.0) continue;
             if (!CGRectIntersectsRect(vf, probe) && v != w) {
-                // Container might still hold children if it spans top; skip branches far left/right
                 if (CGRectGetMaxX(vf) < probe.origin.x || vf.origin.x > CGRectGetMaxX(probe)) continue;
             }
             if ([v isKindOfClass:UILabel.class]) {
@@ -591,12 +601,34 @@ static BOOL CLDTopAreaHasConflictingUI(UIWindowScene *scene, UIWindow *ignoreWin
                 if (CGRectIntersectsRect(vf, probe)) return YES;
             }
             for (UIView *sub in v.subviews) {
+                if (queue.count >= 220) break;
                 [queue addObject:sub];
             }
         }
     }
     return NO;
 }
+
+@interface CLDNotchLogoRootVC : UIViewController
+@end
+@implementation CLDNotchLogoRootVC
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    for (UIWindow *w in self.view.window.windowScene.windows) {
+        if (w != self.view.window && w.isKeyWindow && w.rootViewController) {
+            return w.rootViewController.supportedInterfaceOrientations;
+        }
+    }
+    return UIInterfaceOrientationMaskAll;
+}
+- (BOOL)prefersStatusBarHidden {
+    for (UIWindow *w in self.view.window.windowScene.windows) {
+        if (w != self.view.window && w.isKeyWindow && w.rootViewController) {
+            return w.rootViewController.prefersStatusBarHidden;
+        }
+    }
+    return NO;
+}
+@end
 
 @interface CLDNotchLogoWindow : UIWindow
 @property (nonatomic, strong) UIView *pill;
@@ -634,7 +666,7 @@ static BOOL CLDTopAreaHasConflictingUI(UIWindowScene *scene, UIWindow *ignoreWin
     BOOL enabled = [CLDSettings.shared boolForKey:@"ui.notchLogo"] && !CLDModDisabled();
     NSInteger mode = [CLDSettings.shared integerForKey:@"ui.notchLogoMode"];
     BOOL active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    BOOL needMonitor = enabled && (mode == 1) && active && !self.hidden;
+    BOOL needMonitor = enabled && (mode == 1) && active && !self.hidden && !self.pill.hidden;
     if (needMonitor && !self.conflictTimer) {
         __weak typeof(self) ws = self;
         self.conflictTimer = [NSTimer scheduledTimerWithTimeInterval:0.45 repeats:YES block:^(__unused NSTimer *t) {
@@ -705,7 +737,7 @@ static BOOL CLDTopAreaHasConflictingUI(UIWindowScene *scene, UIWindow *ignoreWin
     CGRect b = hostView.bounds.size.width > 0 ? hostView.bounds : self.bounds;
     if (b.size.width <= 0 || b.size.height <= 0) return;
     // Hide in landscape so it never floats over fullscreen horizontal video or side cutouts.
-    BOOL landscape = b.size.width > b.size.height;
+    BOOL landscape = (b.size.width > b.size.height) || UIInterfaceOrientationIsLandscape(self.windowScene.interfaceOrientation);
     BOOL enabled = [CLDSettings.shared boolForKey:@"ui.notchLogo"] && !CLDModDisabled();
     CGFloat safeTop = MAX(hostView.safeAreaInsets.top, self.safeAreaInsets.top);
     UIStatusBarManager *sbm = self.windowScene.statusBarManager;
@@ -854,7 +886,7 @@ static void CLDRefreshNotchLogo(void) {
         w.backgroundColor = UIColor.clearColor;
         w.userInteractionEnabled = NO;
 
-        UIViewController *vc = [UIViewController new];
+        CLDNotchLogoRootVC *vc = [CLDNotchLogoRootVC new];
         vc.view.layer.name = @"cld.notch.root";
         vc.view.backgroundColor = UIColor.clearColor;
         vc.view.userInteractionEnabled = NO;
@@ -929,6 +961,10 @@ static void CLDRefreshNotchLogo(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:trigger];
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
         [gNotchWindow syncConflictMonitor];
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        [gNotchWindow.conflictTimer invalidate];
+        gNotchWindow.conflictTimer = nil;
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
         CLDRefreshNotchLogo();

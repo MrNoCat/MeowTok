@@ -226,7 +226,10 @@ void CLDKonataPlaySound(void) {
     [p play];
     if (!gPlayers) gPlayers = [NSMutableArray array];
     [gPlayers addObject:p];
-    if (gPlayers.count > 6) [gPlayers removeObjectAtIndex:0];
+    if (gPlayers.count > 6) {
+        [gPlayers[0] stop];
+        [gPlayers removeObjectAtIndex:0];
+    }
     __weak AVAudioPlayer *wp = p;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((p.duration + 0.5) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         AVAudioPlayer *sp = wp;
@@ -275,7 +278,20 @@ static void CLDKonataEngineRest(void) {
 static BOOL CLDKonataPlayPitched(float vol, float rate) {
     AVAudioPCMBuffer *buf = CLDKonataBuffer();
     if (!buf) return NO;
-    if (!gKEngine) gKEngine = [AVAudioEngine new];
+    if (!gKEngine) {
+        gKEngine = [AVAudioEngine new];
+        AVAudioEngine *created = gKEngine;
+        [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification
+                                                        object:created
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *n) {
+            if (gKEngine == created) {
+                [created stop];
+                gKEngine = nil;
+                gKLive = 0;
+            }
+        }];
+    }
     AVAudioEngine *eng = gKEngine;
     AVAudioPlayerNode *pn = [AVAudioPlayerNode new];
     AVAudioUnitVarispeed *vs = [AVAudioUnitVarispeed new];
@@ -385,6 +401,8 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
     [self.watch invalidate];
     self.watch = nil;
     [self show:NO];
+    for (AVAudioPlayer *p in gPlayers) [p stop];
+    [gPlayers removeAllObjects];
     if (gKEngine.isRunning) [gKEngine stop];
 }
 
@@ -557,6 +575,8 @@ static CGFloat CLDRand(CGFloat a, CGFloat b) { return a + (b - a) * (arc4random_
 - (void)show:(BOOL)on {
     if (self.shown == on) return;
     self.shown = on;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+    if (self.stage.wave) self.stage.wave.speed = (on && !reduce) ? 1.0f : 0.0f;
     if (on) {
         if (!self.link) {
             self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
@@ -958,14 +978,19 @@ static void CLDKonataExportSound(AVAsset *asset, CMTimeRange range, void (^done)
     CLDTheme *t = CLDTheme.shared;
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
-    [b setTitleColor:filled ? t.bg : t.textPrimary forState:UIControlStateNormal];
+    [b setTitleColor:filled ? t.controlOnFg : t.textPrimary forState:UIControlStateNormal];
     b.titleLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
-    b.backgroundColor = filled ? t.accentBright : [t.textMuted colorWithAlphaComponent:0.14];
+    b.backgroundColor = filled ? t.controlOn : [t.textMuted colorWithAlphaComponent:0.14];
     b.layer.cornerRadius = 16;
     b.layer.cornerCurve = kCACornerCurveContinuous;
     [b.heightAnchor constraintEqualToConstant:50].active = YES;
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [_player pause];
 }
 
 - (void)viewDidLoad {
@@ -984,7 +1009,7 @@ static void CLDKonataExportSound(AVAsset *asset, CMTimeRange range, void (^done)
     _length.maximumValue = MIN(4.0, self.total);
     _length.value = _length.maximumValue;
     for (UISlider *s in @[_start, _length]) {
-        s.minimumTrackTintColor = t.accentBright;
+        s.minimumTrackTintColor = t.controlOn;
         [s addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
     }
     _info = [UILabel new];
@@ -1706,10 +1731,10 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
 
     UISegmentedControl *count = [[UISegmentedControl alloc] initWithItems:@[@"1", @"2", @"3", @"4", @"5"]];
     count.selectedSegmentIndex = CLDKonataCount() - 1;
-    count.selectedSegmentTintColor = t.accentBright;
+    count.selectedSegmentTintColor = t.controlOn;
     [count setTitleTextAttributes:@{NSForegroundColorAttributeName: t.textPrimary,
                                     NSFontAttributeName: [t bodyFontOfSize:16 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
-    [count setTitleTextAttributes:@{NSForegroundColorAttributeName: t.bg,
+    [count setTitleTextAttributes:@{NSForegroundColorAttributeName: t.controlOnFg,
                                     NSFontAttributeName: [t bodyFontOfSize:16 weight:UIFontWeightBold]} forState:UIControlStateSelected];
     [count addTarget:self action:@selector(countChanged:) forControlEvents:UIControlEventValueChanged];
     [count.heightAnchor constraintEqualToConstant:40].active = YES;
@@ -1717,10 +1742,10 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
     // What a touch does (owner 0.35): everything / tap only / drag only / nothing.
     UISegmentedControl *touch = [[UISegmentedControl alloc] initWithItems:@[CLDL(@"Всё"), CLDL(@"Нажатие"), CLDL(@"Перенос"), CLDL(@"Нет")]];
     touch.selectedSegmentIndex = CLDKonataTouch();
-    touch.selectedSegmentTintColor = t.accentBright;
+    touch.selectedSegmentTintColor = t.controlOn;
     [touch setTitleTextAttributes:@{NSForegroundColorAttributeName: t.textPrimary,
                                     NSFontAttributeName: [t bodyFontOfSize:14 weight:UIFontWeightSemibold]} forState:UIControlStateNormal];
-    [touch setTitleTextAttributes:@{NSForegroundColorAttributeName: t.bg,
+    [touch setTitleTextAttributes:@{NSForegroundColorAttributeName: t.controlOnFg,
                                     NSFontAttributeName: [t bodyFontOfSize:14 weight:UIFontWeightBold]} forState:UIControlStateSelected];
     [touch addTarget:self action:@selector(touchChanged:) forControlEvents:UIControlEventValueChanged];
     [touch.heightAnchor constraintEqualToConstant:40].active = YES;
@@ -1730,7 +1755,7 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
     volume.minimumValue = 0;
     volume.maximumValue = 1;
     volume.value = CLDKonataVolume();
-    volume.minimumTrackTintColor = t.accentBright;
+    volume.minimumTrackTintColor = t.controlOn;
     volume.minimumValueImage = [UIImage systemImageNamed:@"speaker.fill"];
     volume.maximumValueImage = [UIImage systemImageNamed:@"speaker.wave.3.fill"];
     volume.tintColor = t.textMuted;
@@ -1739,7 +1764,7 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
     size.minimumValue = 0.6;
     size.maximumValue = 1.8;
     size.value = CLDKonataSize();
-    size.minimumTrackTintColor = t.accentBright;
+    size.minimumTrackTintColor = t.controlOn;
     size.minimumValueImage = [UIImage systemImageNamed:@"minus.magnifyingglass"];
     size.maximumValueImage = [UIImage systemImageNamed:@"plus.magnifyingglass"];
     size.tintColor = t.textMuted;
@@ -1771,9 +1796,9 @@ static NSArray<NSString *> *CLDWaveHexes(void) {
 
     UIButton *done = [UIButton buttonWithType:UIButtonTypeSystem];
     [done setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
-    [done setTitleColor:t.bg forState:UIControlStateNormal];
+    [done setTitleColor:t.controlOnFg forState:UIControlStateNormal];
     done.titleLabel.font = [t bodyFontOfSize:16 weight:UIFontWeightSemibold];
-    done.backgroundColor = t.accentBright;
+    done.backgroundColor = t.controlOn;
     done.layer.cornerRadius = 16;
     done.layer.cornerCurve = kCACornerCurveContinuous;
     [done.heightAnchor constraintEqualToConstant:52].active = YES;

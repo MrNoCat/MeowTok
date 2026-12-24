@@ -168,13 +168,18 @@ static void CLDPlaceVeil(CLDMotionState *st, UIScrollView *sv, CGFloat r, BOOL v
     [CATransaction commit];
 }
 
+static BOOL CLDMotionBlurAllowed(void) {
+    return gOn && !CLDPerfMode() && !NSProcessInfo.processInfo.lowPowerModeEnabled &&
+           !UIAccessibilityIsReduceMotionEnabled() && !UIAccessibilityIsReduceTransparencyEnabled();
+}
+
 @interface CLDMotionClock : NSObject
 @end
 @implementation CLDMotionClock
 + (void)tick:(CADisplayLink *)l {
     CLDMotionState *st = gActive;
     UIScrollView *sv = st.source;
-    if (!gOn || !st || !sv || !sv.window || !sv.superview || sv.hidden || NSProcessInfo.processInfo.lowPowerModeEnabled) {
+    if (!CLDMotionBlurAllowed() || !st || !sv || !sv.window || !sv.superview || sv.hidden || !CGAffineTransformIsIdentity(sv.transform)) {
         CLDDropActive();
         return;
     }
@@ -290,9 +295,10 @@ static BOOL CLDBlurPlace(UIScrollView *sv) {
 }
 
 static void CLDBlurNoteOffset(UIScrollView *sv) {
-    if (!gOn || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
+    if (!CLDMotionBlurAllowed()) return;
     if (!CLDScrollMoving(sv)) return; // ignore programmatic resets when user isn't scrolling!
     if (sv.bounds.size.width < 200 || sv.bounds.size.height < 200 || !sv.window || !sv.superview) return;
+    if (!CGAffineTransformIsIdentity(sv.transform)) return;
     if ([sv isKindOfClass:UITextView.class]) return;
     for (UIView *v = sv; v; v = v.superview) if ([NSStringFromClass(v.class) hasPrefix:@"CLD"]) return;
 
@@ -346,6 +352,10 @@ BOOL CLDModDisabled(void);
         if (!gOn) CLDDropActive();
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        CLDDropActive();
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
         CLDDropActive();
     }];

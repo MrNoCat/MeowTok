@@ -75,6 +75,7 @@ NSString *CLDVerifyToken(NSString *uid);   // CLDVerify.x (2.1.40)
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask
         didReceiveResponse:(NSURLResponse *)response
         completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    [_buf setLength:0];
     if ([response isKindOfClass:NSHTTPURLResponse.class]) {
         _status = ((NSHTTPURLResponse *)response).statusCode;
     }
@@ -176,14 +177,14 @@ static void CLDAccProfile(void (^done)(NSDictionary *profile)) {
         if (code >= 200 && code < 300 && d && d.length <= 4 * 1024 * 1024) {
             CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, NULL);
             if (src) {
-                BOOL safeDims = YES;
+                BOOL safeDims = NO;
                 CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
                 if (props) {
                     NSDictionary *pr = (__bridge NSDictionary *)props;
                     NSInteger pw = [pr[(__bridge id)kCGImagePropertyPixelWidth] integerValue];
                     NSInteger ph = [pr[(__bridge id)kCGImagePropertyPixelHeight] integerValue];
                     CFRelease(props);
-                    if (pw <= 0 || ph <= 0 || pw > 4096 || ph > 4096) safeDims = NO;
+                    safeDims = (pw > 0 && ph > 0 && pw <= 4096 && ph <= 4096);
                 }
                 if (safeDims) {
                     CGImageRef cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
@@ -254,7 +255,8 @@ BOOL CLDPatcherLoginURL(NSURL *url, double delay) {
                 NSString *proof = [profile[@"uid"] isKindOfClass:NSString.class] ? CLDVerifyToken(profile[@"uid"]) : nil;
                 if (proof) body[@"verify"] = proof;
                 CLDAccPost(@"/account/login/confirm", body, ^(NSInteger http, NSDictionary *json) {
-                    if (http == 200 && [json[@"ok"] boolValue]) {
+                    id okVal = json[@"ok"];
+                    if (http == 200 && [okVal respondsToSelector:@selector(boolValue)] && [okVal boolValue]) {
                         [CLDSettings.shared setObject:profile[@"uid"] forKey:@"patcher.accountUID"];
                         CLDLog(@"patcher account: login confirmed");
                         CLDOpenPatcher(code, NO);
@@ -350,7 +352,8 @@ void CLDTelegramSetHidden(BOOL hidden, void (^done)(BOOL ok, NSString *msg)) {
     NSString *proof = CLDVerifyToken(uid);
     if (proof.length) body[@"verify"] = proof;
     CLDAccPost(@"/account/tg/visibility", body, ^(NSInteger http, NSDictionary *json) {
-        if (http == 200 && [json[@"ok"] boolValue]) {
+        id okVal = json[@"ok"];
+        if (http == 200 && [okVal respondsToSelector:@selector(boolValue)] && [okVal boolValue]) {
             [CLDSettings.shared setBool:hidden forKey:@"tg.hidden"];
             os_unfair_lock_lock(&gTGLock);
             gTGAt = 0;   // the list again on the next look

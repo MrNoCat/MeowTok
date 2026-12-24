@@ -30,7 +30,7 @@ static struct sigaction gOld[CLD_NSIG];
 static char gDir[900];
 static char gHead[300];
 static char gFile[1000];          // the file the last signal wrote
-static _Atomic int gIn = 0;
+static _Atomic int gIn = 0;       // 0 = idle, 1 = writing, 2 = armed for survivor watcher
 static _Atomic int gReturned = 0;
 static _Atomic long gWhen = 0;
 static NSUncaughtExceptionHandler *gPrevExc;
@@ -93,14 +93,14 @@ static void CLDRestoreOld(void) {
 }
 
 static void CLDOnSignal(int sig, siginfo_t *si, void *ucv) {
-    if (atomic_exchange_explicit(&gIn, 1, memory_order_acq_rel) != 0) {
-        // Re-entered: either a second fault while writing, or the previous handler calling us back as its own
-        // predecessor. The default action from here on, so the app always ends instead of looping.
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&gIn, &expected, 1, memory_order_acq_rel, memory_order_acquire)) {
+        // Re-entered: either a second fault while writing, abort() after CLDOnException, or previous handler looping back.
         signal(sig, SIG_DFL);
+        if (sig == SIGABRT) raise(SIGABRT);
         return;
     }
     atomic_store_explicit(&gReturned, 0, memory_order_release);
-    atomic_store_explicit(&gWhen, (long)time(NULL), memory_order_release);
     int fd = CLDOpenNew("signal");
     if (fd >= 0) {
         CLDPut(fd, gHead);
@@ -117,15 +117,23 @@ static void CLDOnSignal(int sig, siginfo_t *si, void *ucv) {
         CLDWriteTail(fd);
         close(fd);
     }
+    atomic_store_explicit(&gWhen, (long)time(NULL), memory_order_release);
+    atomic_store_explicit(&gIn, 2, memory_order_release);
     // Hand the crash on: the handler that was there before ours (TikTok's reporter), or the system's default.
     size_t k = 0;
     while (k < CLD_NSIG && kSignals[k] != sig) k++;
     CLDRestoreOld();
     if (k < CLD_NSIG) {
         struct sigaction *o = &gOld[k];
-        if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction) o->sa_sigaction(sig, si, ucv);
-        else if (!(o->sa_flags & SA_SIGINFO) && o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) o->sa_handler(sig);
-        else if (sig == SIGABRT) { signal(SIGABRT, SIG_DFL); raise(SIGABRT); }
+        if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction &&
+            o->sa_sigaction != (void *)SIG_DFL && o->sa_sigaction != (void *)SIG_IGN) {
+            o->sa_sigaction(sig, si, ucv);
+        } else if (!(o->sa_flags & SA_SIGINFO) && o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) {
+            o->sa_handler(sig);
+        } else if (sig == SIGABRT) {
+            signal(SIGABRT, SIG_DFL);
+            raise(SIGABRT);
+        }
     }
     // A fault re-runs the instruction and lands in the handler now installed; abort() raises again by default.
     atomic_store_explicit(&gReturned, 1, memory_order_release);
@@ -160,27 +168,33 @@ static void CLDAltStack(void) {
 
 static void CLDOnException(NSException *e) {
     static _Atomic int depth = 0;
-    if (atomic_fetch_add_explicit(&depth, 1, memory_order_acq_rel) == 0) {
-        @try {
-            int fd = CLDOpenNew("exception");
-            if (fd >= 0) {
-                NSMutableString *s = [NSMutableString stringWithUTF8String:gHead];
-                [s appendFormat:@"exception %@: %@\n---- stack ----\n", e.name, e.reason];
-                NSArray<NSNumber *> *addrs = e.callStackReturnAddresses;
-                NSArray<NSString *> *syms = e.callStackSymbols;
-                const char *utf8 = s.UTF8String;
-                if (utf8) (void)write(fd, utf8, strlen(utf8));
-                for (NSUInteger i = 0; i < addrs.count && i < 64; i++) CLDFrame(fd, addrs[i].unsignedLongValue);
-                if (!addrs.count) for (NSString *l in syms) { CLDPut(fd, l.UTF8String); CLDPut(fd, "\n"); }
-                CLDWriteTail(fd);
-                close(fd);
-            }
-        } @catch (__unused NSException *x) {}
-        atomic_store_explicit(&gIn, 1, memory_order_release);   // the abort() that follows is the same crash: no second file
-        atomic_store_explicit(&gWhen, (long)time(NULL), memory_order_release);
-        atomic_store_explicit(&gReturned, 0, memory_order_release);
+    if (atomic_fetch_add_explicit(&depth, 1, memory_order_acq_rel) != 0) {
+        // Prevent infinite recursion if a chained crash SDK calls back into our handler.
+        NSSetUncaughtExceptionHandler(NULL);
+        return;
     }
-    if (gPrevExc && gPrevExc != CLDOnException) gPrevExc(e);
+    atomic_store_explicit(&gIn, 1, memory_order_release);   // writing state: prevents watcher race
+    @try {
+        int fd = CLDOpenNew("exception");
+        if (fd >= 0) {
+            NSMutableString *s = [NSMutableString stringWithUTF8String:gHead];
+            [s appendFormat:@"exception %@: %@\n---- stack ----\n", e.name, e.reason];
+            NSArray<NSNumber *> *addrs = e.callStackReturnAddresses;
+            NSArray<NSString *> *syms = e.callStackSymbols;
+            const char *utf8 = s.UTF8String;
+            if (utf8) (void)write(fd, utf8, strlen(utf8));
+            for (NSUInteger i = 0; i < addrs.count && i < 64; i++) CLDFrame(fd, addrs[i].unsignedLongValue);
+            if (!addrs.count) for (NSString *l in syms) { CLDPut(fd, l.UTF8String); CLDPut(fd, "\n"); }
+            CLDWriteTail(fd);
+            close(fd);
+        }
+    } @catch (__unused NSException *x) {}
+    atomic_store_explicit(&gWhen, (long)time(NULL), memory_order_release);
+    atomic_store_explicit(&gReturned, 0, memory_order_release);
+    atomic_store_explicit(&gIn, 2, memory_order_release);   // the abort() that follows is the same crash: no second file
+    NSUncaughtExceptionHandler *prev = gPrevExc;
+    NSSetUncaughtExceptionHandler(prev != CLDOnException ? prev : NULL);
+    if (prev && prev != CLDOnException) prev(e);
 }
 
 static void CLDInstallException(void) {
@@ -228,16 +242,15 @@ static void CLDWatchSurvivors(void) {
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), 10 * NSEC_PER_SEC, 2 * NSEC_PER_SEC);
     dispatch_source_set_event_handler(timer, ^{
-        // 8 s after the handler returned, or 40 s after it was called and the app still runs (a handler that recovered
-        // without returning, a reporter that called the exception handler by hand).
-        if (!atomic_load_explicit(&gIn, memory_order_acquire)) return;
+        // Only act once crash metadata is fully published (state == 2), never while handler is writing (state == 1).
+        if (atomic_load_explicit(&gIn, memory_order_acquire) != 2) return;
         long ago = (long)time(NULL) - atomic_load_explicit(&gWhen, memory_order_acquire);
         if (!(atomic_load_explicit(&gReturned, memory_order_acquire) && ago >= 8) && ago < 40) return;
         if (gFile[0]) unlink(gFile);
         gFile[0] = 0;
         CLDLog(@"crash: a signal was handled by TikTok itself, the app lives on (not a crash)");
-        atomic_store_explicit(&gIn, 0, memory_order_release);
         atomic_store_explicit(&gReturned, 0, memory_order_release);
+        atomic_store_explicit(&gIn, 0, memory_order_release);
         CLDInstallSignals(YES);
     });
     dispatch_resume(timer);
@@ -276,10 +289,10 @@ __attribute__((constructor)) static void CLDCrashCatchInit(void) {
     CLDInstallException();
     // TikTok's own reporter sets its handlers up after launch; ours go on top of them then (and pass crashes on).
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (gIn) return;
+        CLDWatchSurvivors();
+        if (atomic_load_explicit(&gIn, memory_order_acquire)) return;
         CLDInstallSignals(YES);
         CLDInstallException();
-        CLDWatchSurvivors();
         CLDLog(@"crash: catcher ready");
     });
 }

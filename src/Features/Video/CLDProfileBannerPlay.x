@@ -16,15 +16,18 @@
 #import "CLDDownloader.h"
 
 static id CLDIvarObject(id obj, const char *name) {
-    Ivar iv = class_getInstanceVariable(object_getClass(obj), name);
+    if (!obj || !name) return nil;
+    id kv = CLDSafeKV(obj, @(name));
+    if (kv) return kv;
+    Class cls = object_getClass(obj);
+    for (Class sc = cls; sc; sc = class_getSuperclass(sc)) {
+        const char *cn = class_getName(sc);
+        if (!cn || strstr(cn, "_Tt") || strchr(cn, '.')) return nil;
+    }
+    Ivar iv = class_getInstanceVariable(cls, name);
     if (!iv) return nil;
     const char *type = ivar_getTypeEncoding(iv);
-    if (!type || type[0] != '@') {
-        // Swift reference ivars often carry no ObjC type: read the pointer slot, keep it only if it is an object.
-        void *p = *(void **)((uint8_t *)(__bridge void *)obj + ivar_getOffset(iv));
-        if ((uintptr_t)p < 0x100000 || ((uintptr_t)p & 7) || !malloc_zone_from_ptr(p)) return nil;
-        return [(__bridge id)p isKindOfClass:NSObject.class] ? (__bridge id)p : nil;
-    }
+    if (!type || type[0] != '@') return nil;
     return object_getIvar(obj, iv);
 }
 
@@ -226,33 +229,37 @@ static void CLDBannerFetch(NSString *aid, NSString *url, void (^done)(NSString *
     [t resume];
 }
 
-static NSMutableDictionary<NSString *, id> *gBannerPosts;
+static NSCache<NSString *, id> *gBannerPosts;
 static NSMutableSet<NSString *> *gBannerAsked;
 static void CLDBannerInline(id comp);
 static id CLDBannerPostFor(NSString *aid, id comp) {
     if (!aid.length) return nil;
-    id have = gBannerPosts[aid];
+    id have = [gBannerPosts objectForKey:aid];
     if (have) return have;
     if (!gBannerAsked) gBannerAsked = [NSMutableSet set];
     if ([gBannerAsked containsObject:aid]) return nil;
     [gBannerAsked addObject:aid];
     Class mgr = NSClassFromString(@"AWEAwemeManager");
     SEL req = NSSelectorFromString(@"requestAwemeItemWithID:completion:");
-    if (![mgr respondsToSelector:req]) return nil;
+    if (![mgr respondsToSelector:req]) { [gBannerAsked removeObject:aid]; return nil; }
     __weak id wc = comp;
     void (^done)(id, id) = ^(id a, __unused id b) {
-        // only an object pointer is looked at (the first argument is the post in this build)
-        if (!a || ((uintptr_t)(__bridge void *)a >> 32) == 0) return;
         Class am = NSClassFromString(@"AWEAwemeModel");
-        if (![a isKindOfClass:am]) return;
+        BOOL valid = a && ((uintptr_t)(__bridge void *)a >> 32) != 0 && am && [a isKindOfClass:am];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!gBannerPosts) gBannerPosts = [NSMutableDictionary dictionary];
-            gBannerPosts[aid] = a;
+            [gBannerAsked removeObject:aid];
+            if (!valid) return;
+            if (!gBannerPosts) { gBannerPosts = [NSCache new]; gBannerPosts.countLimit = 24; }
+            [gBannerPosts setObject:a forKey:aid];
             id c = wc;
             if (c) CLDBannerInline(c);
         });
     };
-    @try { ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, req, aid, done); } @catch (__unused NSException *e) {}
+    @try {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, req, aid, done);
+    } @catch (__unused NSException *e) {
+        [gBannerAsked removeObject:aid];
+    }
     return nil;
 }
 
@@ -284,11 +291,11 @@ static void CLDBannerInline(id comp) {
         // show): the stream TikTok itself plays (video.playURL / its bit-rate list), the download address only after it.
         NSString *u = cached;
         if (!u) @try {
-            id video = [aweme valueForKey:@"video"];
+            id video = CLDSafeKV(aweme, @"video");
             for (NSString *k in @[@"playLowBitURL", @"h264URL", @"playURL"]) {
-                id m = [video respondsToSelector:NSSelectorFromString(k)] ? [video valueForKey:k] : nil;
+                id m = CLDSafeKV(video, k);
                 for (NSString *lk in @[@"originURLList", @"URLList"]) {
-                    id l = [m respondsToSelector:NSSelectorFromString(lk)] ? [m valueForKey:lk] : nil;
+                    id l = CLDSafeKV(m, lk);
                     if ([l isKindOfClass:NSArray.class]) for (id x in l) if ([x isKindOfClass:NSString.class] && [x hasPrefix:@"http"]) { u = x; break; }
                     if (u) break;
                 }

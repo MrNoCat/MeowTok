@@ -9,6 +9,7 @@
 #import "CLDTheme.h"
 #import "CLDLoc.h"
 #import "CLDSheet.h"
+#import "CLDPickerHost.h"
 
 NSDictionary<NSString *, id> *CLDFlagsSeen(void);
 BOOL CLDFlagFresh(NSString *key);
@@ -25,6 +26,10 @@ static NSDictionary *CLDOverrides(void) {
     return [o isKindOfClass:NSDictionary.class] ? o : @{};
 }
 - (void)applyTheme {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self applyTheme]; });
+        return;
+    }
     CLDTheme *t = CLDTheme.shared;
     UIUserInterfaceStyle style = t.nothingLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     self.overrideUserInterfaceStyle = style;
@@ -109,7 +114,8 @@ static id CLDParseValue(NSString *t);
         NSString *k = [al.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSString *t = [al.textFields[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!k.length || !t.length) return;
-        [ws setOverride:CLDParseValue(t) forKey:k];
+        id parsed = CLDParseValue(t);
+        if (parsed) [ws setOverride:parsed forKey:k];
     }]];
     UIViewController *host = self.search.isActive ? (UIViewController *)self.search : self;
     [host presentViewController:in animated:YES completion:nil];
@@ -197,14 +203,18 @@ static NSString *CLDShow(id v) {
         NSString *curText = nil;
         if ([cur isKindOfClass:NSString.class]) curText = cur;
         else if ([cur isKindOfClass:NSNumber.class]) curText = [cur stringValue];
-        else if (cur && cur != NSNull.null && [NSJSONSerialization isValidJSONObject:cur]) curText = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:cur options:0 error:nil] encoding:NSUTF8StringEncoding];
+        else if (cur && cur != NSNull.null && [NSJSONSerialization isValidJSONObject:cur]) {
+            NSData *jd = [NSJSONSerialization dataWithJSONObject:cur options:0 error:nil];
+            if (jd) curText = [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding];
+        }
         [in addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.text = curText; tf.autocapitalizationType = UITextAutocapitalizationTypeNone; tf.autocorrectionType = UITextAutocorrectionTypeNo; }];
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
         __weak UIAlertController *win = in;
         [in addAction:[UIAlertAction actionWithTitle:CLDL(@"Сохранить") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *b) {
             NSString *t = [win.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             if (!t.length) return;
-            [ws setOverride:CLDParseValue(t) forKey:k];
+            id parsed = CLDParseValue(t);
+        if (parsed) [ws setOverride:parsed forKey:k];
         }]];
         UIViewController *host2 = ws.search.isActive ? (UIViewController *)ws.search : ws;
         [host2 presentViewController:in animated:YES completion:nil];
@@ -239,5 +249,5 @@ void CLDShowFlagsEditor(UIViewController *from) {
     CLDFlagsEditor *e = [[CLDFlagsEditor alloc] initWithStyle:UITableViewStyleInsetGrouped];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:e];
     nav.overrideUserInterfaceStyle = CLDTheme.shared.nothingLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-    [from presentViewController:nav animated:YES completion:nil];
+    [CLDPickerHost present:nav from:from];
 }

@@ -17,21 +17,26 @@ struct PhotoPicker: UIViewControllerRepresentable {
         return vc
     }
 
-    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {
+        context.coordinator.onPick = onPick
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onPick: (Data?) -> Void
+        var onPick: (Data?) -> Void
+        private var handled = false
         init(onPick: @escaping (Data?) -> Void) { self.onPick = onPick }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            guard !handled else { return }
+            handled = true
             guard let provider = results.first?.itemProvider, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
                 onPick(nil)
                 return
             }
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                DispatchQueue.main.async { self.onPick(data) }
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
+                DispatchQueue.main.async { self?.onPick(data) }
             }
         }
     }

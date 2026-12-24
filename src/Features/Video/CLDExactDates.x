@@ -30,10 +30,12 @@
 #import "CLDLogger.h"
 
 void CLDPinLabelText(UILabel *l, NSString *text);
+void CLDUnpinLabel(UILabel *l);
 NSString *CLDLabelAskedText(UILabel *l);   // what TikTok last asked a (pinned) label to show
 void CLDUnpinAllDates(void);
 
 static const void *kRepostTimeKey = &kRepostTimeKey;   // on an AWEAwemeModel: its repost's time (NSNumber)
+static const void *kDateGenKey = &kDateGenKey;         // per-element reuse generation counter
 
 static BOOL CLDDatesOn(void) {
     id v = [CLDSettings.shared objectForKey:@"feature.exactDates"];
@@ -67,14 +69,15 @@ static NSString *CLDExactDate(double unix) {
 }
 
 // A relative time as TikTok writes it (ru / en / uk / be): «2 дн.», «5 ч назад», «3w ago», «Только что».
+// Unit alternatives are ordered longest-first and wrapped in Unicode letter/digit lookarounds so
+// "5 min" never matches "5 m" and usernames like "alex1s" are never rewritten.
 static NSRegularExpression *CLDRelativeRE(void) {
     static NSRegularExpression *re;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *units = @"(сек|с|мин|м|ч|час(?:а|ов)?|дн(?:я|ей)?|д|день|нед(?:ели|ель|еля)?|н|мес(?:яц(?:а|ев)?)?|г|год(?:а)?|лет|"
-                          @"хв|год|дн|тиж|міс|р|гадз|дз|тыдз|"
-                          @"s|sec|m|min|mins|h|hr|hrs|d|w|wk|wks|mo|y|yr|yrs|second|seconds|minute|minutes|hour|hours|day|days|week|weeks|month|months|year|years)";
-        NSString *p = [NSString stringWithFormat:@"(\\d+\\s?%@\\.?(\\s?(назад|ago|тому|таму))?)|(только что|just now|щойно|толькі што|вчера|yesterday|учора)", units];
+        NSString *units = @"(?:месяцев|месяца|месяц|недели|недель|неделя|часов|часа|час|дней|день|дня|года|год|лет|тыдз|гадз|сек|мин|нед|мес|тиж|міс|дн|хв|дз|с|м|ч|д|н|г|р|"
+                          @"seconds|second|minutes|minute|hours|hour|weeks|week|months|month|years|year|days|day|secs|sec|mins|min|hrs|hr|wks|wk|yrs|yr|mo|s|m|h|d|w|y)";
+        NSString *p = [NSString stringWithFormat:@"(?<![\\p{L}\\p{N}])(?:(?:\\d+\\s?%@\\.?(?:\\s?(?:назад|ago|тому|таму))?)|(?:только что|just now|щойно|толькі што|вчера|yesterday|учора))(?![\\p{L}\\p{N}])", units];
         re = [NSRegularExpression regularExpressionWithPattern:p options:NSRegularExpressionCaseInsensitive error:nil];
     });
     return re;
@@ -95,17 +98,21 @@ static void CLDCollectLabels(UIView *v, int depth, NSMutableArray<UILabel *> *ou
 
 // Every label in `root` whose relative time (the whole text, or just that part) becomes the date.
 static void CLDDateLabelsIn(UIView *root, double unix, BOOL wholeOnly) {
-    NSString *date = CLDExactDate(unix);
-    if (!root || !date) return;
+    if (!root) return;
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
     CLDCollectLabels(root, 5, labels);
+    NSString *date = CLDExactDate(unix);
+    if (!date) {
+        for (UILabel *l in labels) CLDUnpinLabel(l);
+        return;
+    }
     for (UILabel *l in labels) {
         NSString *t = CLDLabelAskedText(l);
         NSRange r = CLDRelativeRange(t);
-        if (r.location == NSNotFound) continue;
+        if (r.location == NSNotFound) { CLDUnpinLabel(l); continue; }
         NSString *trimmed = [t stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ·•"]];
         BOOL whole = r.length >= trimmed.length;
-        if (wholeOnly && !whole) continue;
+        if (wholeOnly && !whole) { CLDUnpinLabel(l); continue; }
         CLDPinLabelText(l, [t stringByReplacingCharactersInRange:r withString:date]);
     }
 }
@@ -134,32 +141,39 @@ static id CLDElementAweme(id element, id model) {
 }
 
 // After TikTok's own update (the label is filled by then); once more on the next turn, for
-// labels a later layout fills.
+// labels a later layout fills. Uses a per-element generation counter to prevent stale async overwrites on reuse.
 static void CLDDateElementSoon(id element, id model, BOOL wholeOnly, BOOL repost) {
-    if (!CLDDatesOn()) return;
+    if (!CLDDatesOn() || !element) return;
+    NSUInteger gen = [objc_getAssociatedObject(element, kDateGenKey) unsignedIntegerValue] + 1;
+    objc_setAssociatedObject(element, kDateGenKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak id we = element;
+    __weak id wm = model;
     void (^apply)(void) = ^{
         id e = we;
-        if (!e) return;
+        if (!e || [objc_getAssociatedObject(e, kDateGenKey) unsignedIntegerValue] != gen) return;
         @try {
-            id aweme = CLDElementAweme(e, model);
+            id aweme = CLDElementAweme(e, wm);
             double t = 0;
             if (repost) {
                 NSNumber *rt = aweme ? objc_getAssociatedObject(aweme, kRepostTimeKey) : nil;
                 t = rt.doubleValue;
                 UILabel *time = CLDKV(e, @"timeLabel");
                 NSString *date = CLDExactDate(t);
-                if ([time isKindOfClass:UILabel.class] && date) {
-                    NSString *origText = CLDLabelAskedText(time) ?: time.text;
-                    NSRange r = CLDRelativeRange(origText);
-                    CLDPinLabelText(time, r.location == NSNotFound ? date : [origText stringByReplacingCharactersInRange:r withString:date]);
+                if ([time isKindOfClass:UILabel.class]) {
+                    if (date) {
+                        NSString *origText = CLDLabelAskedText(time) ?: time.text;
+                        NSRange r = CLDRelativeRange(origText);
+                        CLDPinLabelText(time, r.location == NSNotFound ? date : [origText stringByReplacingCharactersInRange:r withString:date]);
+                    } else {
+                        CLDUnpinLabel(time);
+                    }
                     return;
                 }
             } else t = CLDCreateTime(aweme);
             CLDDateLabelsIn(CLDElementView(e), t, wholeOnly);
         } @catch (__unused NSException *x) {}
     };
-    apply();
+    if (NSThread.isMainThread) apply();
     dispatch_async(dispatch_get_main_queue(), apply);
 }
 

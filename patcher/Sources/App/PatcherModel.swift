@@ -305,17 +305,20 @@ final class PatcherModel: ObservableObject {
         return "\(major).\(parts.count > 1 ? parts[1] + 1 : 1)"
     }
 
-    func scheduleRelease(_ r: GHRelease, at date: Date, edit: BetaAccess.PromoteEdit?) async {
-        guard let t = BetaAccess.credential, promotingTag == nil else { return }
+    @discardableResult
+    func scheduleRelease(_ r: GHRelease, at date: Date, edit: BetaAccess.PromoteEdit?) async -> Bool {
+        guard let t = BetaAccess.credential, promotingTag == nil else { return false }
         promotingTag = r.tagName
         defer { promotingTag = nil }
         do {
             try await BetaAccess.schedule(tag: r.tagName, at: date, edit: edit, t)
             Haptics.success()
             await refreshBeta()
+            return true
         } catch {
             Haptics.error()
             handleBeta(error)
+            return false
         }
     }
 
@@ -331,8 +334,9 @@ final class PatcherModel: ObservableObject {
         }
     }
 
-    func promote(_ r: GHRelease, edit: BetaAccess.PromoteEdit? = nil) async {
-        guard let t = BetaAccess.credential, promotingTag == nil else { return }
+    @discardableResult
+    func promote(_ r: GHRelease, edit: BetaAccess.PromoteEdit? = nil) async -> Bool {
+        guard let t = BetaAccess.credential, promotingTag == nil else { return false }
         promotingTag = r.tagName
         defer { promotingTag = nil }
         do {
@@ -340,9 +344,11 @@ final class PatcherModel: ObservableObject {
             Haptics.success()
             await refresh()
             await refreshBeta()
+            return true
         } catch {
             Haptics.error()
             handleBeta(error)
+            return false
         }
     }
 
@@ -489,10 +495,15 @@ final class PatcherModel: ObservableObject {
 
     /// Either the server's TikTok or a user-picked local TikTok.ipa is ready on this iPhone.
     var hasTikTokForSelected: Bool {
+        if hasUserPickedLocalTikTok { return true }
         if let r = selectedRelease, let a = resolvedTikTokAsset(for: r) {
             return hasServerTikTok(for: r, asset: a)
         }
         return hasLocalTikTok
+    }
+
+    private var hasUserPickedLocalTikTok: Bool {
+        hasLocalTikTok && !UserDefaults.standard.bool(forKey: "tiktokServer")
     }
 
     /// The same tag, or the same build under another number (a public release made from a beta keeps its CLD_BUILD).
@@ -575,15 +586,17 @@ final class PatcherModel: ObservableObject {
         do {
             switch Self.sniff(url) ?? expected {
             case .tiktok:
-                guard !phase.isBusy && !patchWorkerActive else {
+                guard !phase.isBusy && !patchWorkerActive && !importingTikTok else {
                     throw PatchError.failed(T("Подожди завершения предыдущей сборки…"))
                 }
+                importingTikTok = true
                 let fileName = url.lastPathComponent
                 let dest = Self.tiktokURL
                 let dir = Self.inputDir
                 let needsScope = url.startAccessingSecurityScopedResource()
                 handedOff = true
                 Task { [weak self] in
+                    defer { self?.importingTikTok = false }
                     do {
                         let file: TikTokFile = try await Task.detached(priority: .userInitiated) {
                             defer {
@@ -595,7 +608,13 @@ final class PatcherModel: ObservableObject {
                             if fm.fileExists(atPath: dest.path) {
                                 try fm.removeItem(at: dest)
                             }
-                            try fm.copyItem(at: url, to: dest)
+                            if ownCopy {
+                                if (try? fm.moveItem(at: url, to: dest)) == nil {
+                                    try fm.copyItem(at: url, to: dest)
+                                }
+                            } else {
+                                try fm.copyItem(at: url, to: dest)
+                            }
                             let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
                             let info = IPAInfo.read(dest, fileName: fileName)
                             return TikTokFile(name: fileName, size: size, version: info.version, bundleID: info.bundleID)
@@ -691,7 +710,7 @@ final class PatcherModel: ObservableObject {
     }
 
     func clearDownloads() {
-        guard !phase.isBusy && !patchWorkerActive else { return }
+        guard !phase.isBusy && !patchWorkerActive && !importingTikTok else { return }
         removeTikTok()
         try? FileManager.default.removeItem(at: Self.tiktokDownloadURL)
         try? FileManager.default.removeItem(at: Self.modsDir)
@@ -811,14 +830,14 @@ final class PatcherModel: ObservableObject {
         start(.jailbreak, r)
     }
 
-    func confirmTeamChange() {
-        guard let r = pendingTeamWarning else { return }
+    func confirmTeamChange(_ r: GHRelease) {
         pendingTeamWarning = nil
         start(.install, r)
     }
 
     private var runGen: Int = 0
     private var patchWorkerActive = false
+    private var importingTikTok = false
 
     /// Strict single-path-component sanitizer preventing CWE-22 path traversal from untrusted release JSON.
     private static func safePathToken(_ raw: String, fallback: String) -> String {
@@ -880,7 +899,7 @@ final class PatcherModel: ObservableObject {
 
     /// "Скачать TikTok": only the IPA, no build.
     func downloadTikTokOnly() {
-        guard !phase.isBusy, !patchWorkerActive, let r = selectedRelease, let a = resolvedTikTokAsset(for: r) else { return }
+        guard !phase.isBusy, !patchWorkerActive, !importingTikTok, let r = selectedRelease, let a = resolvedTikTokAsset(for: r) else { return }
         Haptics.tap()
         BuildLog.begin("download TikTok \(r.tiktokVersion ?? "?")")
         runGen &+= 1
@@ -989,10 +1008,11 @@ final class PatcherModel: ObservableObject {
         let file = TikTokFile(name: name, size: asset.size, version: info.version, bundleID: info.bundleID)
         withAnimation(.spring()) { tiktok = file }
         UserDefaults.standard.set(try? JSONEncoder().encode(file), forKey: "tiktokFile")
+        UserDefaults.standard.set(true, forKey: "tiktokServer")
     }
 
     private func start(_ mode: BuildMode, _ release: GHRelease) {
-        guard !patchWorkerActive else {
+        guard !patchWorkerActive && !importingTikTok else {
             fail(T("Подожди завершения предыдущей сборки…"))
             return
         }
@@ -1018,11 +1038,13 @@ final class PatcherModel: ObservableObject {
         let work = fm.temporaryDirectory.appendingPathComponent("work-\(UUID().uuidString)", isDirectory: true)
         var outputURL: URL?
         do {
-            // 0. Auto-download TikTok*.ipa from this release (or latest repo release), else use local TikTok.ipa from Files.
-            if let a = resolvedTikTokAsset(for: release) {
-                if !hasServerTikTok(for: release, asset: a) { try await fetchTikTok(release, a) }
-            } else if !hasLocalTikTok {
-                throw PatchError.failed(T("Сначала выбери расшифрованный TikTok.ipa"))
+            // 0. Honor a user-picked local TikTok.ipa; otherwise auto-download from server if missing/stale.
+            if !hasUserPickedLocalTikTok {
+                if let a = resolvedTikTokAsset(for: release) {
+                    if !hasServerTikTok(for: release, asset: a) { try await fetchTikTok(release, a) }
+                } else if !hasLocalTikTok {
+                    throw PatchError.failed(T("Сначала выбери расшифрованный TikTok.ipa"))
+                }
             }
             BuildLog.add("TikTok \(tiktok?.version ?? "?") ready")
             try Task.checkCancellation()
@@ -1046,6 +1068,15 @@ final class PatcherModel: ObservableObject {
             defer { creds?.wipe() }
             try fm.createDirectory(at: Self.builtDir, withIntermediateDirectories: true)
             var opts = options
+            if mode == .install, let prov = identity?.provision, !prov.allows(bundleID: opts.bundleID) {
+                let pat = prov.appIDPattern
+                if !pat.contains("*") && !pat.isEmpty {
+                    BuildLog.add("profile is explicit (\(pat)); overriding bundle ID from \(opts.bundleID)")
+                    opts.bundleID = pat
+                } else {
+                    throw SigningError.bundleNotAllowed(pat, opts.bundleID)
+                }
+            }
             if mode == .export { opts.removeExtensions = !exportKeepsExtensions }
             exportedWithExtensions = !opts.removeExtensions
             let safeName = Self.safePathToken(options.displayName.isEmpty ? "MeowTok" : options.displayName, fallback: "MeowTok")
@@ -1127,7 +1158,7 @@ final class PatcherModel: ObservableObject {
             }
 
             // 3c. Install: serve on 127.0.0.1 and hand the HTTPS manifest to iOS (certificate).
-            try await installOverItms(output, release: release, version: report.inputVersion)
+            try await installOverItms(output, release: release, version: report.inputVersion, bundleID: opts.bundleID)
         } catch is CancellationError {
             Self.discardInBackground(work)
             if let out = outputURL { try? fm.removeItem(at: out) }
@@ -1152,14 +1183,15 @@ final class PatcherModel: ObservableObject {
     }
 
     /// Serve the built IPA on 127.0.0.1 and hand iOS the HTTPS manifest (itms-services).
-    private func installOverItms(_ output: URL, release: GHRelease, version: String) async throws {
-        let manifest = ReleaseSource.manifestURL(bundleID: options.bundleID,
+    private func installOverItms(_ output: URL, release: GHRelease, version: String, bundleID: String? = nil) async throws {
+        let effectiveBundleID = bundleID ?? options.bundleID
+        let manifest = ReleaseSource.manifestURL(bundleID: effectiveBundleID,
                                                  title: options.displayName.isEmpty ? "MeowTok" : options.displayName,
                                                  version: version)
         withAnimation(.spring()) { phase = .preparingInstall }
         BuildLog.add("checking install manifest")
-        try await checkManifest(manifest)
-        try startServer(serving: output, release: release)
+        try await checkManifest(manifest, expectedBundleID: effectiveBundleID)
+        try startServer(serving: output, release: release, bundleID: effectiveBundleID)
         phase = .waitingForInstaller
         let link = "itms-services://?action=download-manifest&url="
             + (manifest.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
@@ -1247,7 +1279,7 @@ final class PatcherModel: ObservableObject {
 
     /// Make sure the server's manifest is reachable and matches this build (bundle id, our port), so a
     /// server problem is reported here and not as a silent no-op install prompt.
-    private func checkManifest(_ url: URL) async throws {
+    private func checkManifest(_ url: URL, expectedBundleID: String) async throws {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = "GET"
         guard let (data, resp) = try? await SafeHTTP.data(for: req, maxBytes: 64 * 1024, allowHTTPSRedirects: true),
@@ -1262,16 +1294,16 @@ final class PatcherModel: ObservableObject {
               let pkg = assets.first(where: { ($0["kind"] as? String) == "software-package" }),
               (pkg["url"] as? String) == expectedURL,
               let meta = first["metadata"] as? [String: Any],
-              (meta["bundle-identifier"] as? String) == options.bundleID else {
-            throw PatchError.failed(T("Сервер вернул manifest не для %@ — обнови server/releases-worker.", options.bundleID))
+              (meta["bundle-identifier"] as? String) == expectedBundleID else {
+            throw PatchError.failed(T("Сервер вернул manifest не для %@ — обнови server/releases-worker.", expectedBundleID))
         }
     }
 
-    private func startServer(serving file: URL, release: GHRelease) throws {
+    private func startServer(serving file: URL, release: GHRelease, bundleID: String? = nil) throws {
         serverIdleStop?.cancel()
         interruptedGrace?.cancel()
         let teamID = identity?.provision.teamID ?? ""
-        let bundleID = options.bundleID
+        let effectiveBundleID = bundleID ?? options.bundleID
         try server.start(serving: file) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1296,12 +1328,12 @@ final class PatcherModel: ObservableObject {
                     withAnimation(.spring()) { self.phase = .installing }
                     self.dropTikTokIfNotKept()
                     Haptics.success()
-                    self.record(InstallRecord(tag: release.tagName, teamID: teamID, bundleID: bundleID, date: Date(),
+                    self.record(InstallRecord(tag: release.tagName, teamID: teamID, bundleID: effectiveBundleID, date: Date(),
                                               build: release.modBuild))
                     self.scheduleServerStop(after: 90)
                 case .interrupted(let sent, let total, let why):
                     BuildLog.add("install: iOS dropped the download at \(sent)/\(total): \(why)")
-                    self.installerHungUp(sent: sent, total: total, why: why, bundleID: bundleID)
+                    self.installerHungUp(sent: sent, total: total, why: why, bundleID: effectiveBundleID)
                 case .failed(let why):
                     BuildLog.add("install: server failed: \(why)")
                     self.fail(why)
@@ -1348,6 +1380,9 @@ final class PatcherModel: ObservableObject {
                 self.stopServer()
                 if self.phase == .waitingForInstaller {
                     BuildLog.add("install: iOS never asked for the IPA, server stopped")
+                    self.phase = .idle
+                } else if case .transferring = self.phase {
+                    BuildLog.add("install: transfer idle timeout, server stopped")
                     self.phase = .idle
                 }
                 self.endBackgroundWork()

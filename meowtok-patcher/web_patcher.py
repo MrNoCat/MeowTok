@@ -62,6 +62,17 @@ def _prune_old_jobs() -> None:
             ):
                 stale.append(jid)
                 JOBS.pop(jid, None)
+        # Cap total finished jobs retained on disk to avoid filling tmpfs under repeated builds.
+        idle = [
+            (info.get("created_at", 0.0), jid)
+            for jid, info in JOBS.items()
+            if info.get("state") != "running" and info.get("downloading", 0) == 0
+        ]
+        if len(idle) > 10:
+            idle.sort()
+            for _ts, jid in idle[: len(idle) - 10]:
+                stale.append(jid)
+                JOBS.pop(jid, None)
     for jid in stale:
         shutil.rmtree(WORK_ROOT / jid, ignore_errors=True)
 
@@ -286,18 +297,19 @@ def _run_job(job_id: str, params: dict) -> None:
         with JOBS_LOCK:
             JOBS[job_id]["progress"] = max(JOBS[job_id]["progress"], pct)
 
+    job_dir = WORK_ROOT / job_id
+    ipa_path = params.get("ipa_path")
+    mod_path = params.get("mod_path")
+    failed = False
     try:
-        job_dir = WORK_ROOT / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
-        ipa_path = params.get("ipa_path")
         if not ipa_path and params.get("ipa_url"):
             ipa_path = str(job_dir / "TikTok.ipa")
             download_file(params["ipa_url"], ipa_path, on_log=log)
         if not ipa_path or not os.path.isfile(ipa_path):
             raise ValueError("Не указан TikTok .ipa (загрузите файл или укажите ссылку)")
 
-        mod_path = params.get("mod_path")
         display_version = None
         if not mod_path:
             repo = params.get("github_repo") or DEFAULT_GITHUB_REPO
@@ -339,17 +351,29 @@ def _run_job(job_id: str, params: dict) -> None:
             JOBS[job_id]["output"] = output_ipa
             JOBS[job_id]["filename"] = filename
     except ValueError as e:
+        failed = True
         log(f"ERROR: {e}")
         with JOBS_LOCK:
             JOBS[job_id]["state"] = "error"
             JOBS[job_id]["error"] = str(e)
     except Exception as e:
+        failed = True
         print(f"[MeowTok Web Patcher] job {job_id} failed: {e}", flush=True)
         log("ERROR: Внутренняя ошибка сборки (подробности в консоли сервера)")
         with JOBS_LOCK:
             JOBS[job_id]["state"] = "error"
             JOBS[job_id]["error"] = "Ошибка сборки IPA"
     finally:
+        # Delete bulky uploaded/downloaded inputs immediately (and entire job_dir on failure).
+        if failed:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        else:
+            for p in (ipa_path, mod_path):
+                if p and os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
         JOB_SEMAPHORE.release()
 
 
@@ -516,13 +540,16 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
     def _allowed_hosts(self) -> set:
         bind_host, bind_port = self.server.server_address[:2]
         if bind_host in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "::"):
-            return {
+            allowed = {
                 f"127.0.0.1:{bind_port}",
                 f"localhost:{bind_port}",
                 f"[::1]:{bind_port}",
                 f"{bind_host}:{bind_port}",
             }
-        return {f"{bind_host}:{bind_port}", bind_host}
+            if bind_port == 80:
+                allowed.update({"127.0.0.1", "localhost", "[::1]", bind_host})
+            return allowed
+        return {f"{bind_host}:{bind_port}", bind_host} if bind_port == 80 else {f"{bind_host}:{bind_port}"}
 
     def _check_host_header(self) -> bool:
         host_hdr = (self.headers.get("Host") or "").strip().lower()
@@ -664,17 +691,19 @@ class PatcherHandler(http.server.BaseHTTPRequestHandler):
                 }
             threading.Thread(target=_run_job, args=(job_id, params), daemon=True).start()
             registered = True
-            self._send_json(200, {"job_id": job_id})
         except ValueError as e:
             self._send_json(400, {"error": str(e)})
+            return
         except Exception as e:
             print(f"[MeowTok Web Patcher] POST /api/patch error: {e}", flush=True)
             self._send_json(400, {"error": "Invalid patch request"})
+            return
         finally:
             if not registered:
                 JOB_SEMAPHORE.release()
                 if job_dir is not None:
                     shutil.rmtree(job_dir, ignore_errors=True)
+        self._send_json(200, {"job_id": job_id})
 
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):

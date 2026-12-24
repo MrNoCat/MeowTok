@@ -109,14 +109,29 @@ static void CLDRecOverride(NSString *uid, NSDictionary *entry) {
     [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil];
 }
 
+static NSDictionary *gLastMeServerDoc;
+static NSMutableDictionary<NSString *, NSArray *> *gMeLocalOverrides; // uid -> @[NSDictionary entry, NSNumber expiryTS]
+
+static NSDictionary *CLDMeWithOverrides(NSDictionary *serverDoc) {
+    if (!gMeLocalOverrides.count) return serverDoc;
+    double now = NSDate.date.timeIntervalSince1970;
+    NSMutableDictionary *m = [serverDoc mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableArray *expired = [NSMutableArray array];
+    [gMeLocalOverrides enumerateKeysAndObjectsUsingBlock:^(NSString *uid, NSArray *pair, __unused BOOL *stop) {
+        if ([pair[1] doubleValue] < now) { [expired addObject:uid]; return; }
+        if ([pair[0] isKindOfClass:NSDictionary.class]) m[uid] = pair[0];
+    }];
+    [gMeLocalOverrides removeObjectsForKeys:expired];
+    return [m copy];
+}
+
 void CLDSocialRefresh(void) {
     // 2.1.47 (owner: «мод нагревает телефон»): the lists come every 30-90 s and are mostly the same; only a list that
     // changed is stored (quietly: no app-wide «settings changed») and makes the screens look at their names again.
     CLDFetch(@"/me.json", ^(NSDictionary *j) {
-        static NSDictionary *last;
-        if (last && [last isEqualToDictionary:j]) return;
-        last = j;
-        NSDictionary *copy = [j copy];
+        if (gLastMeServerDoc && [gLastMeServerDoc isEqualToDictionary:j] && !gMeLocalOverrides.count) return;
+        gLastMeServerDoc = [j copy];
+        NSDictionary *copy = CLDMeWithOverrides(j);
         os_unfair_lock_lock(&gSocialLock);
         gMe = copy;
         os_unfair_lock_unlock(&gSocialLock);
@@ -345,57 +360,87 @@ static void CLDApplyMeLocal(NSString *uid, NSDictionary *fields) {
 // order (NSArray), custom ({cid: {title, desc, png(base64)?}}), ownerGrad (NSArray of 2 hex or NSNull).
 // Cancels any previous in-flight PUT /me/<uid> and merges pending fields so rapid taps never queue
 // dozens of requests or spam timeout sheets.
-static NSURLSessionDataTask *gPublishMeTask;
-static NSMutableDictionary *gPublishMePending;
-static NSUInteger gPublishMeGen;
-static NSMutableArray<void (^)(BOOL, NSString *)> *gPublishMeDone;
+static NSMutableDictionary<NSString *, NSURLSessionDataTask *> *gPublishMeTaskByUID;
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *gPublishMePendingByUID;
+static NSMutableDictionary<NSString *, NSNumber *> *gPublishMeGenByUID;
+static NSMutableDictionary<NSString *, NSMutableArray<void (^)(BOOL, NSString *)> *> *gPublishMeDoneByUID;
 
 void CLDSocialPublishMe(NSDictionary *fields, void (^done)(BOOL ok, NSString *msg)) {
-    NSString *uid = [CLDRegistry normalizeUID:[CLDRegistry.shared currentUID]];
-    if (!uid) { if (done) done(NO, @"not logged in"); return; }
-    gNeedsVerify = NO;
-    // Apply locally right away so preview & badges update immediately even on slow networks.
-    CLDApplyMeLocal(uid, fields);
-    if (!gPublishMePending) gPublishMePending = [NSMutableDictionary dictionary];
-    if (!gPublishMeDone) gPublishMeDone = [NSMutableArray array];
-    if (done) [gPublishMeDone addObject:[done copy]];
-    if (fields.count) {
-        [fields enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
-            if ([k isEqual:@"custom"] && [v isKindOfClass:NSDictionary.class] && [gPublishMePending[@"custom"] isKindOfClass:NSDictionary.class]) {
-                NSMutableDictionary *cm = [gPublishMePending[@"custom"] mutableCopy];
-                [cm addEntriesFromDictionary:(NSDictionary *)v];
-                gPublishMePending[@"custom"] = cm;
-            } else {
-                gPublishMePending[k] = v;
-            }
-        }];
-    }
-    if (gPublishMeTask) {
-        [gPublishMeTask cancel];
-        gPublishMeTask = nil;
-    }
-    NSUInteger myGen = ++gPublishMeGen;
-    // Coalesce rapid edits (color sliders, multi-taps) over 0.6s so we never spam the worker rate limit.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (myGen != gPublishMeGen) return;
-        NSDictionary *sentSnapshot = [gPublishMePending copy];
-        NSMutableDictionary *body = [sentSnapshot mutableCopy];
-        body[@"secret"] = CLDSecretFor(uid);
-        // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
-        NSString *admin = [CLDRegistry.shared publishToken];
-        gPublishMeTask = CLDSendTask(@"PUT", [@"/me/" stringByAppendingString:uid], body, admin, ^(BOOL ok, NSString *msg) {
-            if (myGen != gPublishMeGen) return;   // superseded by a newer edit
-            gPublishMeTask = nil;
-            if (ok) {
-                for (id k in sentSnapshot) {
-                    if ([gPublishMePending[k] isEqual:sentSnapshot[k]]) [gPublishMePending removeObjectForKey:k];
+    NSDictionary *fieldsCopy = [fields copy];
+    void (^doneCopy)(BOOL, NSString *) = [done copy];
+    dispatch_block_t work = ^{
+        NSString *uid = [CLDRegistry normalizeUID:[CLDRegistry.shared currentUID]];
+        if (!uid) { if (doneCopy) doneCopy(NO, @"not logged in"); return; }
+        gNeedsVerify = NO;
+        // Apply locally right away so preview & badges update immediately even on slow networks.
+        CLDApplyMeLocal(uid, fieldsCopy);
+        if (!gPublishMeTaskByUID) gPublishMeTaskByUID = [NSMutableDictionary dictionary];
+        if (!gPublishMePendingByUID) gPublishMePendingByUID = [NSMutableDictionary dictionary];
+        if (!gPublishMeGenByUID) gPublishMeGenByUID = [NSMutableDictionary dictionary];
+        if (!gPublishMeDoneByUID) gPublishMeDoneByUID = [NSMutableDictionary dictionary];
+        NSMutableDictionary *pending = gPublishMePendingByUID[uid];
+        if (!pending) { pending = [NSMutableDictionary dictionary]; gPublishMePendingByUID[uid] = pending; }
+        NSMutableArray *doneList = gPublishMeDoneByUID[uid];
+        if (!doneList) { doneList = [NSMutableArray array]; gPublishMeDoneByUID[uid] = doneList; }
+        if (doneCopy) [doneList addObject:doneCopy];
+        if (fieldsCopy.count) {
+            [fieldsCopy enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
+                if ([k isEqual:@"custom"] && [v isKindOfClass:NSDictionary.class] && [pending[@"custom"] isKindOfClass:NSDictionary.class]) {
+                    NSMutableDictionary *cm = [pending[@"custom"] mutableCopy];
+                    [cm addEntriesFromDictionary:(NSDictionary *)v];
+                    pending[@"custom"] = cm;
+                } else {
+                    pending[k] = v;
                 }
-            }
-            NSArray<void (^)(BOOL, NSString *)> *cbs = [gPublishMeDone copy];
-            [gPublishMeDone removeAllObjects];
-            for (void (^cb)(BOOL, NSString *) in cbs) cb(ok, msg);
+            }];
+        }
+        NSURLSessionDataTask *oldTask = gPublishMeTaskByUID[uid];
+        if (oldTask) {
+            [oldTask cancel];
+            [gPublishMeTaskByUID removeObjectForKey:uid];
+        }
+        NSUInteger myGen = gPublishMeGenByUID[uid].unsignedIntegerValue + 1;
+        gPublishMeGenByUID[uid] = @(myGen);
+        // Coalesce rapid edits (color sliders, multi-taps) over 0.6s so we never spam the worker rate limit.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gPublishMeGenByUID[uid].unsignedIntegerValue != myGen) return;
+            NSMutableDictionary *curPending = gPublishMePendingByUID[uid];
+            NSDictionary *sentSnapshot = [curPending copy] ?: @{};
+            if (!sentSnapshot.count) return;
+            NSMutableDictionary *body = [sentSnapshot mutableCopy];
+            body[@"secret"] = CLDSecretFor(uid);
+            // 2.1.9: an admin's token goes along: the server then moves the account's binding to this device.
+            NSString *admin = [CLDRegistry.shared publishToken];
+            gPublishMeTaskByUID[uid] = CLDSendTask(@"PUT", [@"/me/" stringByAppendingString:uid], body, admin, ^(BOOL ok, NSString *msg) {
+                if (gPublishMeGenByUID[uid].unsignedIntegerValue != myGen) return;   // superseded by a newer edit
+                [gPublishMeTaskByUID removeObjectForKey:uid];
+                // Always clear sent keys (even on failure) so a rejected 400/403 field never poisons future edits.
+                NSMutableDictionary *pNow = gPublishMePendingByUID[uid];
+                for (id k in sentSnapshot) {
+                    if ([pNow[k] isEqual:sentSnapshot[k]]) [pNow removeObjectForKey:k];
+                }
+                if (ok) {
+                    // Hold optimistic local snapshot briefly against KV eventual consistency.
+                    os_unfair_lock_lock(&gSocialLock);
+                    NSDictionary *mineNow = [gMe[uid] copy];
+                    os_unfair_lock_unlock(&gSocialLock);
+                    if (mineNow) {
+                        if (!gMeLocalOverrides) gMeLocalOverrides = [NSMutableDictionary dictionary];
+                        gMeLocalOverrides[uid] = @[mineNow, @(NSDate.date.timeIntervalSince1970 + 15.0)];
+                    }
+                } else {
+                    // Revert optimistic local state from server truth on failure.
+                    [gMeLocalOverrides removeObjectForKey:uid];
+                    gLastMeServerDoc = nil;
+                    CLDSocialRefresh();
+                }
+                NSArray<void (^)(BOOL, NSString *)> *cbs = [gPublishMeDoneByUID[uid] copy];
+                [gPublishMeDoneByUID[uid] removeAllObjects];
+                for (void (^cb)(BOOL, NSString *) in cbs) cb(ok, msg);
+            });
         });
-    });
+    };
+    if (NSThread.isMainThread) work(); else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 // Admin: recommend `uid` (reason may be empty) or take it back.
@@ -462,12 +507,18 @@ static void CLDSocialSyncSelf(void) {
     id sentName = [CLDSettings.shared objectForKey:@"social.nameSent"];
     NSString *frameKey = [NSString stringWithFormat:@"%@:%ld", uid, (long)frame];
     if (![sentFrame isEqual:frameKey] && (frame > 0 || sentFrame)) f[@"frame"] = @(frame);
-    // 2.1.42 (owner 27.11, for the patcher): the badge whose gradient the nick shows («badges.gradPick»), so the patcher
-    // shows the same gradient. Compared with what the server's me.json holds (not with a «sent» mark): a server that did
-    // not keep it yet gets it again at the next launch.
+    // 2.1.42: never wipe a server-side gradient pick on reinstall/second device when local pick is unset.
     NSString *gp = [CLDRegistry.shared pickedGradient] ?: @"";
     id onServer = CLDSocialMe(uid)[@"gp"];
     NSString *serverGP = [onServer isKindOfClass:NSString.class] ? onServer : @"";
+    if (!gp.length && serverGP.length) {
+        // Seed local preference from server instead of erasing server gp with null.
+        id sentGP = [CLDSettings.shared objectForKey:[@"social.gpCleared." stringByAppendingString:uid]];
+        if (![sentGP isKindOfClass:NSNumber.class] || ![sentGP boolValue]) {
+            [CLDRegistry.shared setPickedGradient:serverGP];
+            gp = serverGP;
+        }
+    }
     if (![gp isEqualToString:serverGP]) f[@"gp"] = gp.length ? gp : (id)NSNull.null;
     NSString *nameKey = name.length ? [NSString stringWithFormat:@"%@:%@", uid, name] : nil;
     if (nameKey && ![sentName isEqual:nameKey] && (CLDSocialMe(uid) || f.count)) f[@"name"] = name;

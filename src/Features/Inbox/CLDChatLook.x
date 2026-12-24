@@ -17,8 +17,12 @@ static const void *kSavedKey = &kSavedKey;
 static const void *kMaskKey = &kMaskKey;   // our corner mask of a header button
 
 static void CLDRestyle(UIView *v, UIColor *bg, CGFloat radius) {
-    if (!objc_getAssociatedObject(v, kSavedKey))
-        objc_setAssociatedObject(v, kSavedKey, @[v.backgroundColor ?: (id)NSNull.null, @(v.layer.cornerRadius), @(v.layer.masksToBounds)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSArray *saved = objc_getAssociatedObject(v, kSavedKey);
+    if (!saved) {
+        objc_setAssociatedObject(v, kSavedKey, @[v.backgroundColor ?: (id)NSNull.null, @(v.layer.cornerRadius), @(v.layer.masksToBounds), @(bg != nil)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (bg && saved.count >= 4 && ![saved[3] boolValue]) {
+        objc_setAssociatedObject(v, kSavedKey, @[v.backgroundColor ?: (id)NSNull.null, saved[1], saved[2], @YES], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (bg && ![v.backgroundColor isEqual:bg]) v.backgroundColor = bg;
     if (fabs(v.layer.cornerRadius - radius) > 0.5) { v.layer.cornerRadius = radius; v.layer.cornerCurve = kCACornerCurveContinuous; }
 }
@@ -28,7 +32,9 @@ __attribute__((unused)) static void CLDRestore(UIView *root) {   // the look is 
         UIView *v = q.firstObject; [q removeObjectAtIndex:0];
         NSArray *s = objc_getAssociatedObject(v, kSavedKey);
         if (s) {
-            v.backgroundColor = s[0] == NSNull.null ? nil : s[0];
+            if (s.count < 4 || [s[3] boolValue]) {
+                v.backgroundColor = s[0] == NSNull.null ? nil : s[0];
+            }
             v.layer.cornerRadius = [s[1] doubleValue];
             v.layer.masksToBounds = [s[2] boolValue];
             objc_setAssociatedObject(v, kSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

@@ -70,14 +70,25 @@ enum BetaAccess {
 
     static func clearToken() { delete("token") }
 
+    private static let deviceLock = NSLock()
+    private static var cachedDeviceID: String?
+
     /// Random, made once per device (survives reinstalling the patcher while its Keychain stays).
     /// Only generates a new ID when errSecItemNotFound is returned (never overwrites on locked-device errors).
     static var deviceID: String {
+        deviceLock.lock()
+        defer { deviceLock.unlock() }
+        if let cached = cachedDeviceID, !cached.isEmpty { return cached }
         let (data, status) = readWithStatus("device")
-        if let data, let d = String(data: data, encoding: .utf8), !d.isEmpty { return d }
+        if let data, let d = String(data: data, encoding: .utf8), !d.isEmpty {
+            cachedDeviceID = d
+            return d
+        }
         guard status == errSecItemNotFound else { return "" }
         let d = UUID().uuidString
-        _ = write("device", Data(d.utf8))
+        if write("device", Data(d.utf8)) == errSecSuccess {
+            cachedDeviceID = d
+        }
         return d
     }
 
@@ -91,7 +102,9 @@ enum BetaAccess {
     /// «<nonce>\n<METHOD>\n<path>». Fails closed instead of downgrading to unsigned bearer auth.
     static func signedHeaders(_ token: String, method: String, url: URL) async throws -> [String: String] {
         if token.hasPrefix("session:") { return ["X-MeowTok-Session": String(token.dropFirst(8))] }
-        var h = headers(token)
+        let devID = deviceID
+        guard !devID.isEmpty else { throw BetaError.server("device_id") }
+        var h = ["Authorization": "Bearer \(token)", "X-MeowTok-Device": devID]
         guard let key = DeviceKey.publicKey(),
               let challengeURL = URL(string: "\(ReleaseSource.base)/beta/challenge") else {
             throw BetaError.server("device_key")
@@ -138,7 +151,7 @@ enum BetaAccess {
     }
 
     static func releases(_ token: String) async throws -> [GHRelease] {
-        try ReleaseFeed.decode(try await raw("releases.json", token: token))
+        try ReleaseFeed.decode(try await raw("releases.json", token: token), updateTikTokIPA: false)
     }
 
     static func tokens(_ token: String) async throws -> [BetaToken] {
@@ -325,12 +338,15 @@ enum DeviceKey {
     }
 
     private static func make(enclave: Bool) -> SecKey? {
-        var err: Unmanaged<CFError>?
+        var acErr: Unmanaged<CFError>?
+        defer { acErr?.release() }
+        var keyErr: Unmanaged<CFError>?
+        defer { keyErr?.release() }
         var priv: [String: Any] = [kSecAttrIsPermanent as String: true, kSecAttrApplicationTag as String: tag]
         var attrs: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
                                     kSecAttrKeySizeInBits as String: 256]
         if enclave {
-            guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, &err)
+            guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, &acErr)
             else { return nil }
             priv[kSecAttrAccessControl as String] = ac
             attrs[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave
@@ -338,7 +354,7 @@ enum DeviceKey {
             priv[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         }
         attrs[kSecPrivateKeyAttrs as String] = priv
-        return SecKeyCreateRandomKey(attrs as CFDictionary, &err)
+        return SecKeyCreateRandomKey(attrs as CFDictionary, &keyErr)
     }
 
     static func privateKey() -> SecKey? {
@@ -361,6 +377,7 @@ enum DeviceKey {
     static func publicKey() -> Data? {
         guard let priv = privateKey(), let pub = SecKeyCopyPublicKey(priv) else { return nil }
         var err: Unmanaged<CFError>?
+        defer { err?.release() }
         return SecKeyCopyExternalRepresentation(pub, &err) as Data?
     }
 
@@ -368,6 +385,7 @@ enum DeviceKey {
     static func sign(_ message: Data) -> Data? {
         guard let priv = privateKey() else { return nil }
         var err: Unmanaged<CFError>?
+        defer { err?.release() }
         return SecKeyCreateSignature(priv, .ecdsaSignatureMessageX962SHA256, message as CFData, &err) as Data?
     }
 }

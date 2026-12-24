@@ -27,9 +27,9 @@ enum UpdateNotifier {
     /// Must run before the app finishes launching (PatcherApp.init).
     static func register() {
         guard !didRegister, let id = permittedTaskID else { return }
-        didRegister = true
+        var registered = false
         if let err = ct_try_objc({
-            _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
+            registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
                 guard let task = task as? BGAppRefreshTask else { return task.setTaskCompleted(success: false) }
                 schedule()
                 let work = Task {
@@ -40,6 +40,8 @@ enum UpdateNotifier {
             }
         }) {
             BuildLog.add("BGTaskScheduler register skipped: \(err)")
+        } else {
+            didRegister = registered
         }
     }
 
@@ -88,19 +90,29 @@ enum UpdateNotifier {
     static func backgroundCheck() async -> Bool {
         guard enabled else { return true }
         guard let releases = try? await ReleaseFeed.fetch(), let latest = releases.first else { return false }
+        guard !Task.isCancelled else { return false }
         let d = UserDefaults.standard
-        let installed = d.data(forKey: "lastInstall")
-            .flatMap { try? JSONDecoder().decode(InstallRecord.self, from: $0) }?.tag
+        let installRec = d.data(forKey: "lastInstall")
+            .flatMap { try? JSONDecoder().decode(InstallRecord.self, from: $0) }
+        let installed = installRec?.tag
+        let seen = d.string(forKey: seenKey)
         // Baseline = the newer of "installed" and "already told / seen in the app".
-        let baseline = [installed, d.string(forKey: seenKey)].compactMap { $0 }
+        let baseline = [installed, seen].compactMap { $0 }
             .max { VersionOrder.isNewer(tagVersion($1), than: tagVersion($0)) }
 
-        if let baseline {
-            if latest.tagName != baseline, VersionOrder.isNewer(latest.version, than: tagVersion(baseline)) {
-                await post(id: "mod-\(latest.tagName)", title: T("Вышла %@", latest.title),
-                           body: T("Обнови — открой MeowPatcher и нажми «Обновить»."))
+        var hasNewerMod = false
+        if latest.tagName != seen, let baseline, latest.tagName != baseline {
+            if let newBuild = latest.modBuild, let haveBuild = installRec?.build, baseline == installed {
+                hasNewerMod = newBuild > haveBuild
+            } else {
+                hasNewerMod = VersionOrder.isNewer(latest.version, than: tagVersion(baseline))
             }
         }
+        if hasNewerMod {
+            await post(id: "mod-\(latest.tagName)", title: T("Вышла %@", latest.title),
+                       body: T("Обнови — открой MeowPatcher и нажми «Обновить»."))
+        }
+        guard !Task.isCancelled else { return false }
         // First run with nothing to compare against: remember silently instead of notifying about an old build.
         d.set(latest.tagName, forKey: seenKey)
 

@@ -27,6 +27,7 @@ static NSMutableDictionary<NSString *, NSNumber *> *gSeen;   // phrase → times
 static void (^gHit)(NSString *phrase);
 static BOOL gOn;
 static BOOL gWantOn;
+static CFAbsoluteTime gSpeechQuietUntil;
 
 static NSString *CLDSpFold(NSString *s) {
     s = [s.lowercaseString stringByReplacingOccurrencesOfString:@"ё" withString:@"е"];
@@ -41,13 +42,17 @@ static NSString *CLDSpFold(NSString *s) {
 }
 
 static NSUInteger CLDSpCount(NSString *text, NSString *phrase) {
+    if (!text.length || !phrase.length) return 0;
+    NSString *hay = [NSString stringWithFormat:@" %@ ", text];
+    NSString *ndl = [NSString stringWithFormat:@" %@ ", phrase];
     NSUInteger n = 0;
-    NSRange r = NSMakeRange(0, text.length);
-    while (phrase.length && r.length) {
-        NSRange f = [text rangeOfString:phrase options:0 range:r];
+    NSRange r = NSMakeRange(0, hay.length);
+    while (r.length >= ndl.length) {
+        NSRange f = [hay rangeOfString:ndl options:0 range:r];
         if (f.location == NSNotFound) break;
         n++;
-        r = NSMakeRange(NSMaxRange(f), text.length - NSMaxRange(f));
+        NSUInteger nextLoc = NSMaxRange(f) - 1;
+        r = NSMakeRange(nextLoc, hay.length - nextLoc);
     }
     return n;
 }
@@ -73,7 +78,7 @@ static void CLDSpStartRequest(void) {
         if (result) {
             NSString *text = CLDSpFold(result.bestTranscription.formattedString ?: @"");
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (gReq != req) return;
+                if (gReq != req || CFAbsoluteTimeGetCurrent() < gSpeechQuietUntil) return;
                 for (NSString *p in gPhrases) {
                     NSUInteger c = CLDSpCount(text, p);
                     if (c > gSeen[p].unsignedIntegerValue) {
@@ -94,6 +99,10 @@ static void CLDSpStartRequest(void) {
 
 static void CLDSpFeed(void) {
     if (!gOn) return;
+    if (CFAbsoluteTimeGetCurrent() < gSpeechQuietUntil) {
+        CLDSponsorAudioFlushSpeech(&gCursor);
+        return;
+    }
     static float buf[16384];
     uint32_t rate = 0;
     size_t n = CLDSponsorAudioRead(&gCursor, buf, sizeof buf / sizeof buf[0], &rate);
@@ -181,8 +190,21 @@ void CLDSponsorSpeechRun(BOOL on, NSArray<NSString *> *phrases, void (^onHit)(NS
 void CLDSponsorSpeechNewVideo(void) {
     if (!gOn) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        gSpeechQuietUntil = 0;
         CLDSponsorAudioFlushSpeech(&gCursor);
         [gSeen removeAllObjects];
         CLDSpStartRequest();
+    });
+}
+
+// After a SponsorBlock seek: discard buffered pre-seek ad audio and quiet speech triggers briefly.
+void CLDSponsorSpeechAfterSeek(double quietSec) {
+    if (!gOn) return;
+    double q = MAX(0.3, MIN(5.0, quietSec));
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gSpeechQuietUntil = CFAbsoluteTimeGetCurrent() + q;
+        CLDSponsorAudioFlushSpeech(&gCursor);
+        [gSeen removeAllObjects];
+        CLDSpStopRequest();
     });
 }

@@ -14,6 +14,7 @@
 static const void *kCapsuleKey = &kCapsuleKey;
 static const void *kPillKey = &kPillKey;
 static const void *kPillTargetKey = &kPillTargetKey;
+static NSHashTable<UIView *> *gTabBars;
 static BOOL gStylingTabs = NO;
 
 static BOOL CLDRectsClose(CGRect a, CGRect b) {
@@ -40,17 +41,23 @@ static void CLDStyleProfileTabs(UIView *bar) {
         if (!sv || !CLDProfileTabsOn()) {
             [capsule removeFromSuperview];
             [pill removeFromSuperview];
+            objc_setAssociatedObject(bar, kCapsuleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(bar, kPillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             for (UIView *v in sv.subviews) {
+                if ([NSStringFromClass(v.class) containsString:@"ScrollIndicator"]) continue;
                 if (v.bounds.size.height <= 3 && v.bounds.size.width >= 20 && v.bounds.size.width < sv.bounds.size.width * 0.6) v.alpha = 1;
             }
             objc_setAssociatedObject(bar, kPillTargetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
+        if (!gTabBars) gTabBars = [NSHashTable weakObjectsHashTable];
+        [gTabBars addObject:bar];
         NSMutableArray<UIView *> *buttons = [NSMutableArray array];
         UIView *underline = nil;
         for (UIView *v in sv.subviews) {
             if (v == capsule || v == pill) continue;
             NSString *n = NSStringFromClass(v.class);
+            if ([n containsString:@"ScrollIndicator"]) continue;
             if ([n hasPrefix:@"TTKProfileTab"] && [n hasSuffix:@"Button"]) [buttons addObject:v];
             else if (v.bounds.size.height <= 3 && v.bounds.size.width >= 20 && v.bounds.size.width < sv.bounds.size.width * 0.6) underline = v;
         }
@@ -134,4 +141,8 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        for (UIView *bar in gTabBars.allObjects) CLDStyleProfileTabs(bar);
+    }];
 }

@@ -317,7 +317,7 @@ static NSString *CLDDayKeyNow(void) {
         sqlite3_finalize(st);
     }
     os_unfair_lock_lock(&_cacheLock);
-    if (expectedGen == 0 || expectedGen == _segGen) {
+    if (expectedGen == _segGen) {
         _cachedSegCount = count;
         _hasSegCount = YES;
     }
@@ -364,7 +364,7 @@ static NSString *CLDDayKeyNow(void) {
     }
     res.byCategory = [byCat copy];
     os_unfair_lock_lock(&_cacheLock);
-    if (expectedGen == 0 || expectedGen == _statsGen) {
+    if (expectedGen == _statsGen) {
         _cachedStats = res;
         _cachedDay = [today copy];
     }
@@ -387,12 +387,13 @@ static NSString *CLDDayKeyNow(void) {
     NSString *today = CLDDayKeyNow();
     os_unfair_lock_lock(&_cacheLock);
     CLDSponsorStats *hit = (_cachedStats && [_cachedDay isEqualToString:today]) ? _cachedStats : nil;
+    uint64_t gen = _statsGen;
     os_unfair_lock_unlock(&_cacheLock);
     if (hit) return hit;
 
     dispatch_sync(_q, ^{
         [self openDB];
-        [self reloadStatsOnQueueForGen:0];
+        [self reloadStatsOnQueueForGen:gen];
     });
     os_unfair_lock_lock(&_cacheLock);
     hit = _cachedStats ?: [CLDSponsorStats new];
@@ -404,12 +405,13 @@ static NSString *CLDDayKeyNow(void) {
     os_unfair_lock_lock(&_cacheLock);
     BOOL has = _hasSegCount;
     NSInteger val = _cachedSegCount;
+    uint64_t gen = _segGen;
     os_unfair_lock_unlock(&_cacheLock);
     if (has) return val;
 
     dispatch_sync(_q, ^{
         [self openDB];
-        [self reloadSegmentCountOnQueueForGen:0];
+        [self reloadSegmentCountOnQueueForGen:gen];
     });
     os_unfair_lock_lock(&_cacheLock);
     val = _cachedSegCount;

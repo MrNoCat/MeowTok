@@ -50,8 +50,12 @@ static void CLDCollectFiles(NSURL *dir, NSArray<NSString *> *exts, NSMutableArra
     }
 }
 
+static BOOL gPickingLocal = NO;
+
 void CLDPickLocalFile(UIViewController *host, NSString *title, NSArray<NSString *> *exts,
                       void (^done)(NSURL *url), void (^system)(void)) {
+    if (gPickingLocal) return;
+    gPickingLocal = YES;
     __weak UIViewController *wh = host;
     NSArray<NSString *> *extsCopy = [exts copy];
     NSString *titleCopy = [title copy];
@@ -71,6 +75,7 @@ void CLDPickLocalFile(UIViewController *host, NSString *title, NSArray<NSString 
         NSString *hint = [NSString stringWithFormat:CLDL(@"Положи файл (%@) в приложении «Файлы» → На iPhone → %@ → meowtok → import, и он появится здесь."),
                           extStr, app];
         dispatch_async(dispatch_get_main_queue(), ^{
+            gPickingLocal = NO;
             UIViewController *h = wh;
             if (!h) return;
             if (!names.count) {

@@ -84,6 +84,12 @@ static UIBezierPath *CLDPTile(CGRect r, CGFloat top, CGFloat bottom) {
         [self.owner layout];
     }
 }
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    if (!newWindow && self.window) {
+        [self.owner close];
+    }
+}
 @end
 
 @implementation CLDPanel {
@@ -423,9 +429,11 @@ static const void *kTapKey = &kTapKey, *kKeepKey = &kKeepKey;
     CGFloat drop = win.bounds.size.height - CGRectGetMinY(_card.frame);
     _card.transform = CGAffineTransformMakeTranslation(0, drop);
     [UIView animateWithDuration:0.28 animations:^{ self->_dim.alpha = 1; }];
+    __weak typeof(self) ws = self;
     [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.2 options:0
                      animations:^{ self->_card.transform = CGAffineTransformIdentity; } completion:^(__unused BOOL f) {
-        if (self->_field) [self->_field becomeFirstResponder];
+        CLDPanel *s = ws;
+        if (s && !s->_closing && s->_field && s->_field.window) [s->_field becomeFirstResponder];
     }];
 }
 - (void)keyboard:(NSNotification *)n {

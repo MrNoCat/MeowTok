@@ -843,7 +843,7 @@ bool ZSignAsset::GetCMSInfo(uint8_t * pCMSData, uint32_t uCMSLength, jvalue & jv
 									strSHASum = strData.substr(pos1 + 11, pos2 - pos1 - 11);
 								}
 							}
-							transform(strSHASum.begin(), strSHASum.end(), strSHASum.begin(), ::tolower);
+							transform(strSHASum.begin(), strSHASum.end(), strSHASum.begin(), [](unsigned char c) { return (char)std::tolower(c); });
 							jvOutput["attrs"]["CDHashes2"]["data"].push_back(strSHASum);
 						}
 					}

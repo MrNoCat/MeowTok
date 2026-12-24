@@ -11,7 +11,8 @@
 
 static CGColorRef CLDRGB(CGFloat r, CGFloat g, CGFloat b) {
     static CGColorSpaceRef sp;
-    if (!sp) sp = CGColorSpaceCreateDeviceRGB();
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ sp = CGColorSpaceCreateDeviceRGB(); });
     CGFloat c[4] = { r, g, b, 1 };
     return (CGColorRef)CFAutorelease(CGColorCreate(sp, c));
 }
@@ -223,30 +224,33 @@ static const uint32_t kReady[7] = { 0xFFA726, 0x44D65B, 0xAA45EE, 0xF343C9, 0x40
     [super layoutSubviews];
     UIEdgeInsets sa = self.safeAreaInsets;
     CGFloat H = self.bounds.size.height - sa.top - sa.bottom;
-    CGFloat maxCardH = MAX(260, H - 24);
-    CGFloat W = MIN(340, self.bounds.size.width * 0.9), pad = 24, inner = MAX(180, W - pad * 2);
+    CGFloat maxCardH = MAX(220, H - 16);
+    CGFloat W = MIN(340, self.bounds.size.width * 0.9), pad = (maxCardH < 360 ? 16 : 24), inner = MAX(180, W - pad * 2);
     CGFloat th = ceil([_title sizeThatFits:CGSizeMake(inner, CGFLOAT_MAX)].height);
     CGFloat dsz = MIN(34, floor((inner - 24) / 7.0));
-    CGFloat fixedH = pad + th + 16 + 28 + 14 + 14 + 22 + 16 + dsz + 20 + 40 + 20;
-    CGFloat sqH = MAX(72, MIN(180, maxCardH - fixedH));
+    CGFloat g1 = maxCardH < 360 ? 10 : 16;
+    CGFloat g2 = maxCardH < 360 ? 10 : 14;
+    CGFloat g3 = maxCardH < 360 ? 12 : 20;
+    CGFloat fixedH = pad + th + g1 + 28 + g2 + g2 + 22 + g1 + dsz + g3 + 40 + pad;
+    CGFloat sqH = MAX(44, MIN(180, maxCardH - fixedH));
     CGFloat y = pad;
-    _title.frame = CGRectMake(pad, y, inner, th); y += th + 16;
+    _title.frame = CGRectMake(pad, y, inner, th); y += th + g1;
     _sample.frame = CGRectMake(pad, y, 56, 28);
-    _hex.frame = CGRectMake(pad + 56 + 12, y, inner - 68, 28); y += 28 + 14;
-    _square.frame = CGRectMake(pad, y, inner, sqH); y += sqH + 14;
+    _hex.frame = CGRectMake(pad + 56 + 12, y, inner - 68, 28); y += 28 + g2;
+    _square.frame = CGRectMake(pad, y, inner, sqH); y += sqH + g2;
     _white.frame = _square.bounds; _black.frame = _square.bounds;
     _hueTouch.frame = CGRectMake(pad, y - 8, inner, 38);
     _hueStrip.frame = CGRectMake(0, 8, inner, 22);
     _hue.frame = _hueStrip.bounds;
-    y += 22 + 16;
+    y += 22 + g1;
     CGFloat gap = (inner - dsz * 7) / 6;
     for (UIView *d in _dots) d.frame = CGRectMake(pad + d.tag * (dsz + gap), y, dsz, dsz);
-    y += dsz + 20;
+    y += dsz + g3;
     CGFloat okW = MAX(96, ceil([_ok sizeThatFits:CGSizeMake(200, 40)].width) + 32);
     _ok.frame = CGRectMake(W - pad - okW, y, okW, 40);
     CGFloat cw = ceil([_cancel sizeThatFits:CGSizeMake(200, 40)].width) + 24;
     _cancel.frame = CGRectMake(CGRectGetMinX(_ok.frame) - 8 - cw, y, cw, 40);
-    y += 40 + 20;
+    y += 40 + pad;
     _card.bounds = CGRectMake(0, 0, W, MIN(y, maxCardH));
     _card.center = CGPointMake(self.bounds.size.width / 2, sa.top + H / 2);
     [self paint];

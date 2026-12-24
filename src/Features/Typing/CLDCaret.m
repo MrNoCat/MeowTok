@@ -65,7 +65,7 @@ static CFTimeInterval gLast;
 
 static BOOL CLDCaretOn(void) {
     id v = [CLDSettings.shared objectForKey:@"typing.caret"];
-    return v ? [v boolValue] : YES;
+    return v ? ([v respondsToSelector:@selector(boolValue)] && [v boolValue]) : YES;
 }
 
 // UIKit's caret view of `input`, searched a few levels down (iOS 17+ «_UITextCursorView» / «UIStandardTextCursorView»;
@@ -148,7 +148,10 @@ static NSInteger CLDTextLength(UIView *v) {
     if (now - c.floatLook > 0.12) {   // a few looks a second: is the trackpad's caret up?
         c.floatLook = now;
         UIView *f = CLDFindOtherCaret(input, native);
-        if (f != c.floating) c.floating = f;
+        if (f != c.floating) {
+            if (c.floating && c.floating.layer.mask == c.floatMask) c.floating.layer.mask = nil;
+            c.floating = f;
+        }
     }
     UIView *fl = c.floating;
     BOOL floatUp = fl && fl.window && !fl.hidden && fl.alpha > 0.01 && fl.bounds.size.height >= 4;
@@ -164,9 +167,17 @@ static NSInteger CLDTextLength(UIView *v) {
         UITextRange *r = [(id<UITextInput>)input selectedTextRange];
         selEmpty = !r || r.isEmpty;
     }
-    BOOL frameOK = !CGRectIsNull(t) && !CGRectIsInfinite(t) && t.size.height >= 4;
+    BOOL frameOK = !CGRectIsNull(t) && !CGRectIsInfinite(t) && isfinite(t.origin.x) && isfinite(t.origin.y) && isfinite(t.size.width) && isfinite(t.size.height) && t.size.height >= 4;
     if (!native.hidden && native.alpha > 0.01) c.lastNativeShown = now;
-    BOOL shown = frameOK && selEmpty && now - c.lastNativeShown < 0.8;
+    if (!frameOK) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        c.bar.hidden = YES;
+        [CATransaction commit];
+        c.placed = NO;
+        return;
+    }
+    BOOL shown = selEmpty && now - c.lastNativeShown < 0.8;
     double H = t.size.height, W = MAX(3.0, MIN(5.0, H * 0.2));
     double tx = CGRectGetMidX(t);
     if (!c.placed || !shown) {
@@ -209,6 +220,10 @@ static NSInteger CLDTextLength(UIView *v) {
 
     BOOL settled = span < 0.2 && speed < 1 && fabs(c.front - tx) < 0.2 && c.pulse < 0.01;
     if (settled) { c.front = c.back = tx; }
+    if (!isfinite(cx) || !isfinite(c.y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) {
+        c.placed = NO;
+        return;
+    }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     c.bar.hidden = !shown;

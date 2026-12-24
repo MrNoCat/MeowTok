@@ -179,7 +179,7 @@ static void CLDSheenStartTimerIfNeeded(void) {
             } else if (gSheenLabels.allObjects.count > 0) {
                 for (UIView *l in gSheenLabels.allObjects) {
                     CALayer *b = objc_getAssociatedObject(l, kSheenBoxKey);
-                    b.hidden = NO;
+                    if (b.mask) b.hidden = NO;
                 }
                 CLDSheenStartTimerIfNeeded();
             }
@@ -231,9 +231,21 @@ void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
     [strip addObject:cycle.firstObject];
     if (![band.colors isEqualToArray:strip]) band.colors = strip;
     BOOL fresh = ![gSheenLabels containsObject:label];
+    NSString *curKey = [NSString stringWithFormat:@"%@|%.0fx%.0f", CLDLabelText(label), label.bounds.size.width, label.bounds.size.height];
+    NSString *oldKey = objc_getAssociatedObject(label, kSheenTextKey);
+    BOOL textChanged = oldKey && ![oldKey isEqualToString:curKey];
+    if (textChanged) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        box.mask = nil;
+        box.hidden = YES;
+        [CATransaction commit];
+        objc_setAssociatedObject(label, kSheenTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(label, kSheenTriesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     [gSheenLabels addObject:label];
     // 2.1.23: a nickname that just appeared flows right away, not only on the next shared pass (up to 4 s later).
-    if (fresh && CLDFXAllowed()) {
+    if ((fresh || textChanged) && CLDFXAllowed()) {
         __weak UIView *wl = label;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIView *l = wl;
@@ -248,6 +260,50 @@ void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
 
 static const void *kEmitterKey = &kEmitterKey;
 static const void *kEmitterSigKey = &kEmitterSigKey;
+static const void *kNickEmitterKey = &kNickEmitterKey;
+static const void *kNickEmitterSigKey = &kNickEmitterSigKey;
+static const void *kNickEmitterSentinelKey = &kNickEmitterSentinelKey;
+static NSHashTable<UIView *> *gBadgeParticleRows;
+static NSHashTable<UIView *> *gNickParticleLabels;
+
+@interface CLDNickEmitterSentinel : NSObject
+@property (nonatomic, weak) CAEmitterLayer *emitter;
+@end
+@implementation CLDNickEmitterSentinel
+- (void)dealloc {
+    CAEmitterLayer *e = _emitter;
+    if (!e) return;
+    if (NSThread.isMainThread) [e removeFromSuperlayer];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [e removeFromSuperlayer]; });
+}
+@end
+
+static void CLDParticleSyncAll(void) {
+    BOOL bg = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+    BOOL on = !bg && CLDFXKey(@"nick.particles") && CLDFXAllowed();
+    for (UIView *r in gBadgeParticleRows.allObjects) {
+        CAEmitterLayer *e = objc_getAssociatedObject(r, kEmitterKey);
+        if (e) e.birthRate = on ? 1.0f : 0.0f;
+    }
+    for (UIView *l in gNickParticleLabels.allObjects) {
+        CAEmitterLayer *e = objc_getAssociatedObject(l, kNickEmitterKey);
+        if (e) e.birthRate = on ? 1.0f : 0.0f;
+    }
+}
+
+static void CLDParticleObserveOnce(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gBadgeParticleRows = [NSHashTable weakObjectsHashTable];
+        gNickParticleLabels = [NSHashTable weakObjectsHashTable];
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        void (^sync)(NSNotification *) = ^(__unused NSNotification *n) { CLDParticleSyncAll(); };
+        [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
+        [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
+        [nc addObserverForName:NSProcessInfoPowerStateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
+    });
+}
 
 static UIImage *CLDDot(UIImage *glyph, uint32_t hex) {
     CGFloat S = 18;
@@ -295,6 +351,7 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs) {
     NSMutableArray *ids = [NSMutableArray array];
     for (CLDBadgeDef *d in defs) [ids addObject:[NSString stringWithFormat:@"%@:%x:%@", d.bid, d.c1, d.imageURL ?: @""]];
     NSString *sig = [ids componentsJoinedByString:@","];
+    CLDParticleObserveOnce();
     if (!em) {
         em = [CAEmitterLayer layer];
         em.name = @"cld.particles";
@@ -304,6 +361,8 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs) {
         [row.layer insertSublayer:em atIndex:0];
         objc_setAssociatedObject(row, kEmitterKey, em, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    [gBadgeParticleRows addObject:row];
+    em.birthRate = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground ? 0.0f : 1.0f;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CGRect b = row.bounds;
@@ -343,17 +402,18 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs) {
 // 2.1.25 (owner: «частицы из градиентных ников тоже»): a gradient nickname gives off a few tiny dots in its own colours,
 // rising from its letters and fading — the badges' particles, quieter (about one every 1.5 s per nickname), only while
 // «Частицы» is on and the phone is not saving power.
-static const void *kNickEmitterKey = &kNickEmitterKey;
-static const void *kNickEmitterSigKey = &kNickEmitterSigKey;
 void CLDNickParticles(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
     if (![label isKindOfClass:UIView.class]) return;
+    CLDParticleObserveOnce();
     CAEmitterLayer *em = objc_getAssociatedObject(label, kNickEmitterKey);
     // beside the nickname, not inside it: its layer is rasterized for the glow, and moving dots inside would redraw it every frame
     UIView *host = label.superview;
     want = want && host && stops.count >= 2 && CLDFXKey(@"nick.particles") && CLDFXAllowed() && label.bounds.size.width > 8;
     if (!want) {
         if (em) { [em removeFromSuperlayer]; objc_setAssociatedObject(label, kNickEmitterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        objc_setAssociatedObject(label, kNickEmitterSentinelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(label, kNickEmitterSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [gNickParticleLabels removeObject:label];
         return;
     }
     if (!em) {
@@ -363,7 +423,12 @@ void CLDNickParticles(UIView *label, BOOL want, NSArray<NSNumber *> *stops) {
         em.emitterMode = kCAEmitterLayerOutline;
         em.renderMode = kCAEmitterLayerUnordered;
         objc_setAssociatedObject(label, kNickEmitterKey, em, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDNickEmitterSentinel *sentinel = [CLDNickEmitterSentinel new];
+        sentinel.emitter = em;
+        objc_setAssociatedObject(label, kNickEmitterSentinelKey, sentinel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    [gNickParticleLabels addObject:label];
+    em.birthRate = UIApplication.sharedApplication.applicationState == UIApplicationStateBackground ? 0.0f : 1.0f;
     if (em.superlayer != host.layer) [host.layer insertSublayer:em above:label.layer];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];

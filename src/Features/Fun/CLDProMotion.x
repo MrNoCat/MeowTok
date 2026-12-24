@@ -23,10 +23,14 @@ BOOL CLDDeviceHas120Hz(void) {
     uname(&u);
     NSString *m = [NSString stringWithUTF8String:u.machine];
     // iPhone 13 Pro / Pro Max (14,2 14,3), 14 Pro (15,2 15,3), 15 Pro (16,1 16,2), 16 Pro (17,1 17,2),
-    // the 2025 line (18,x: iPhone 17, Air, 17 Pro) — all ProMotion; their screens report 60 until the
-    // app opts in, so they are known by name.
+    // the 2025 line (18,x: iPhone 17, Air, 17 Pro) and ProMotion iPad Pro models (iPad7,1-4 / 8,x / 13,x / 14,x / 16,3-6).
     for (NSString *p in @[@"iPhone14,2", @"iPhone14,3", @"iPhone15,2", @"iPhone15,3", @"iPhone16,1", @"iPhone16,2",
-                          @"iPhone17,1", @"iPhone17,2", @"iPhone18,"])
+                          @"iPhone17,1", @"iPhone17,2", @"iPhone18,",
+                          @"iPad7,1", @"iPad7,2", @"iPad7,3", @"iPad7,4",
+                          @"iPad8,", @"iPad13,4", @"iPad13,5", @"iPad13,6", @"iPad13,7",
+                          @"iPad13,8", @"iPad13,9", @"iPad13,10", @"iPad13,11",
+                          @"iPad14,3", @"iPad14,4", @"iPad14,5", @"iPad14,6",
+                          @"iPad16,3", @"iPad16,4", @"iPad16,5", @"iPad16,6"])
         if ([m hasPrefix:p] && ([p hasSuffix:@","] || m.length == p.length)) return YES;
     return NO;
 }
@@ -35,12 +39,21 @@ BOOL CLDDeviceHas120Hz(void) {
 // «Failed to fault in a page with execute permissions» in CoreFoundation, its __TEXT page left rw-):
 // the %hookf on CFBundleGetValueForInfoDictionaryKey patched CoreFoundation's code in place, which a
 // sideloaded, non-jailbroken app may not do (the same failure as the SecItem %hookf in 0.27). Removed.
-// No inline C hooks anywhere: only the NSBundle hook and the info dictionary entry below remain.
+// No inline C hooks anywhere: NSBundle returns YES for both -objectForInfoDictionaryKey: and -infoDictionary.
 
 %hook NSBundle
 - (id)objectForInfoDictionaryKey:(NSString *)key {
     if (gPro && self == NSBundle.mainBundle && [key isEqualToString:(__bridge NSString *)kKey]) return @YES;
     return %orig;
+}
+- (NSDictionary<NSString *, id> *)infoDictionary {
+    NSDictionary<NSString *, id> *info = %orig;
+    if (gPro && self == NSBundle.mainBundle && info && !info[(__bridge NSString *)kKey]) {
+        NSMutableDictionary *copy = [info mutableCopy];
+        copy[(__bridge NSString *)kKey] = @YES;
+        return copy;
+    }
+    return info;
 }
 %end
 
@@ -49,11 +62,6 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
     gPro = [CLDSettings.shared boolForKey:@"fun.proMotion"] && CLDDeviceHas120Hz();
     if (!gPro) return;
-    // Also in the dictionary itself, for readers that look it up there.
-    @try {
-        NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-        if ([info isKindOfClass:NSMutableDictionary.class]) [(NSMutableDictionary *)info setObject:@YES forKey:(__bridge NSString *)kKey];
-    } @catch (__unused NSException *e) {}
     %init;
     if (UIApplication.sharedApplication)
         CLDLog(@"ProMotion: 120 Hz asked for (screen max %ld)", (long)UIScreen.mainScreen.maximumFramesPerSecond);

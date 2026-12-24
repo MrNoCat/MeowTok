@@ -15,6 +15,7 @@
 #import "CLDLoc.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDSheet.h"
@@ -34,19 +35,32 @@ static BOOL CLDReadAllOn(void) { return [CLDSettings.shared boolForKey:@"feature
 #pragma mark - TikTok's objects
 
 // The conversation-list flow (Swift, called through its ObjC protocol): kept when TikTok uses it.
+static os_unfair_lock gListFlowLock = OS_UNFAIR_LOCK_INIT;
 static __weak id gListFlow;
+
+static void CLDSetListFlow(id flow) {
+    os_unfair_lock_lock(&gListFlowLock);
+    gListFlow = flow;
+    os_unfair_lock_unlock(&gListFlowLock);
+}
+static id CLDGetListFlow(void) {
+    os_unfair_lock_lock(&gListFlowLock);
+    id flow = gListFlow;
+    os_unfair_lock_unlock(&gListFlowLock);
+    return flow;
+}
 
 %hook TTKIMFlowConversationListFlowAdapter
 - (id)makeDataControllerWithConfiguration:(id)configuration {
-    gListFlow = self;
+    CLDSetListFlow(self);
     return %orig;
 }
 - (void)firstWithConfiguration:(id)configuration completion:(id)completion {
-    gListFlow = self;
+    CLDSetListFlow(self);
     %orig;
 }
 - (void)globalUnreadCountWithCompletion:(id)completion {
-    gListFlow = self;
+    CLDSetListFlow(self);
     %orig;
 }
 %end
@@ -197,7 +211,7 @@ static void CLDReadAllNow(void) {
     id op = CLDGhostReadOperator();
     SEL allSel = NSSelectorFromString(@"clientMarkAllConversationsAsReadWithSendToServer:");
     SEL flowSel = NSSelectorFromString(@"markAllReadWithCompletion:");
-    id flow = gListFlow;
+    id flow = CLDGetListFlow();
     if (op && [op respondsToSelector:allSel]) {
         long long n = 0;
         @try { n = ((long long (*)(id, SEL, BOOL))objc_msgSend)(op, allSel, YES); } @catch (__unused NSException *e) {}

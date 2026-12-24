@@ -69,6 +69,16 @@ enum IPAPatcher {
         }
     }
 
+    private final class CancelBox {
+        let flag: UnsafeMutablePointer<Int32>
+        init() {
+            flag = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
+            flag.initialize(to: 0)
+        }
+        func cancel() { ct_set_cancel(flag) }
+        deinit { flag.deallocate() }
+    }
+
     /// `credentials == nil` → ad-hoc signature (for exporting to SideStore / eSign / TrollStore).
     /// `zipLevel` 0 stores everything (install: the file only travels over 127.0.0.1, so speed wins);
     /// `onProgress` gets 0…1 of the packing stage.
@@ -78,72 +88,82 @@ enum IPAPatcher {
                       onStage: @escaping (PatchStage) -> Void,
                       onProgress: @escaping (Double) -> Void) async throws -> PatchReport {
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-        return try await withCheckedThrowingContinuation { (c: CheckedContinuation<PatchReport, Error>) in
-            // zsign is synchronous and CPU-heavy: keep it off the cooperative pool. 1.2.0: on a thread of
-            // user-initiated priority — a plain detached thread runs at default QoS, which iOS throttles hard in
-            // Low Power Mode (part of the owner's «зависает на упаковке… возможно, энергосбережение»).
-            let worker = Thread {
-                let box = Unmanaged.passRetained(StageBox(onStage, onProgress)).toOpaque()
-                defer { Unmanaged<StageBox>.fromOpaque(box).release() }
-                var report = CTPatchReport()
-                var err = [CChar](repeating: 0, count: 4096)
-                let rc: Int32 = withCStrings([
-                    tiktok.path, modDir.path, output.path, workDir.path,
-                    options.bundleID, options.displayName, iconFile?.path ?? "",
-                    credentials?.p12.path ?? "", credentials?.password ?? "", credentials?.provision.path ?? "",
-                    displayVersion ?? "", updateName ?? "", betaTicket ?? "",
-                ]) { s in
-                    var cfg = CTPatchConfig()
-                    cfg.tiktokIPA = s[0]
-                    cfg.modDir = s[1]
-                    cfg.outputIPA = s[2]
-                    cfg.workDir = s[3]
-                    cfg.bundleID = s[4]
-                    cfg.displayName = s[5]
-                    cfg.iconPNG = s[6]
-                    if credentials != nil {
-                        cfg.p12Path = s[7]
-                        cfg.password = s[8]
-                        cfg.provisionPath = s[9]
-                    }
-                    cfg.removeExtensions = options.removeExtensions ? 1 : 0
-                    cfg.zipLevel = zipLevel
-                    cfg.preSigned = preSigned ? 1 : 0
-                    cfg.displayVersion = s[10]
-                    cfg.updateName = s[11]
-                    cfg.betaTicket = s[12]
-                    cfg.onProgress = { stage, done, total, ctx in
-                        // 1.2.1: the markers after packing go to the build log only.
-                        if stage.rawValue > CTStageZip.rawValue {
-                            let names = [4: "zip entries written", 5: "zip closed", 6: "unpacked app moved aside"]
-                            BuildLog.add("\(names[Int(stage.rawValue)] ?? "stage \(stage.rawValue)") · \(BuildLog.footprint())")
-                            return
+        let cancelBox = CancelBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<PatchReport, Error>) in
+                // zsign is synchronous and CPU-heavy: keep it off the cooperative pool. 1.2.0: on a thread of
+                // user-initiated priority — a plain detached thread runs at default QoS, which iOS throttles hard in
+                // Low Power Mode (part of the owner's «зависает на упаковке… возможно, энергосбережение»).
+                let worker = Thread {
+                    let box = Unmanaged.passRetained(StageBox(onStage, onProgress)).toOpaque()
+                    defer { Unmanaged<StageBox>.fromOpaque(box).release() }
+                    var report = CTPatchReport()
+                    var err = [CChar](repeating: 0, count: 4096)
+                    let rc: Int32 = withCStrings([
+                        tiktok.path, modDir.path, output.path, workDir.path,
+                        options.bundleID, options.displayName, iconFile?.path ?? "",
+                        credentials?.p12.path ?? "", credentials?.password ?? "", credentials?.provision.path ?? "",
+                        displayVersion ?? "", updateName ?? "", betaTicket ?? "",
+                    ]) { s in
+                        var cfg = CTPatchConfig()
+                        cfg.tiktokIPA = s[0]
+                        cfg.modDir = s[1]
+                        cfg.outputIPA = s[2]
+                        cfg.workDir = s[3]
+                        cfg.bundleID = s[4]
+                        cfg.displayName = s[5]
+                        cfg.iconPNG = s[6]
+                        if credentials != nil {
+                            cfg.p12Path = s[7]
+                            cfg.password = s[8]
+                            cfg.provisionPath = s[9]
                         }
-                        guard let ctx, total > 0 else { return }
-                        Unmanaged<StageBox>.fromOpaque(ctx).takeUnretainedValue().progress(Double(done) / Double(total))
+                        cfg.removeExtensions = options.removeExtensions ? 1 : 0
+                        cfg.zipLevel = zipLevel
+                        cfg.preSigned = preSigned ? 1 : 0
+                        cfg.displayVersion = s[10]
+                        cfg.updateName = s[11]
+                        cfg.betaTicket = s[12]
+                        cfg.cancelFlag = cancelBox.flag
+                        cfg.onProgress = { stage, done, total, ctx in
+                            // 1.2.1: the markers after packing go to the build log only.
+                            if stage.rawValue > CTStageZip.rawValue {
+                                let names = [4: "zip entries written", 5: "zip closed", 6: "unpacked app moved aside"]
+                                BuildLog.add("\(names[Int(stage.rawValue)] ?? "stage \(stage.rawValue)") · \(BuildLog.footprint())")
+                                return
+                            }
+                            guard let ctx, total > 0 else { return }
+                            Unmanaged<StageBox>.fromOpaque(ctx).takeUnretainedValue().progress(Double(done) / Double(total))
+                        }
+                        return ct_patch_ipa(&cfg, { stage, ctx in
+                            guard let ctx, let s = PatchStage(rawValue: Int(stage.rawValue)) else { return }
+                            Unmanaged<StageBox>.fromOpaque(ctx).takeUnretainedValue().fn(s)
+                        }, box, &report, &err, Int32(err.count))
                     }
-                    return ct_patch_ipa(&cfg, { stage, ctx in
-                        guard let ctx, let s = PatchStage(rawValue: Int(stage.rawValue)) else { return }
-                        Unmanaged<StageBox>.fromOpaque(ctx).takeUnretainedValue().fn(s)
-                    }, box, &report, &err, Int32(err.count))
+                    // Keep cancelBox alive until ct_patch_ipa has completely exited.
+                    _ = cancelBox
+                    BuildLog.add("bridge returned rc=\(rc)")
+                    if rc == 0 {
+                        c.resume(returning: PatchReport(
+                            inputBundleID: string(&report.bundleID),
+                            inputVersion: string(&report.version),
+                            modTargetVersion: string(&report.modTargetVersion),
+                            warnings: string(&report.warnings).split(separator: "\n").map { L10n.bridge(String($0)) }))
+                    } else if rc == -2 {
+                        c.resume(throwing: CancellationError())
+                    } else {
+                        let msg = String(cString: err)
+                            .replacingOccurrences(of: ">>> ", with: "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        c.resume(throwing: PatchError.failed(msg.isEmpty ? T("zsign вернул ошибку") : L10n.bridge(msg)))
+                    }
                 }
-                BuildLog.add("bridge returned rc=\(rc)")
-                if rc == 0 {
-                    c.resume(returning: PatchReport(
-                        inputBundleID: string(&report.bundleID),
-                        inputVersion: string(&report.version),
-                        modTargetVersion: string(&report.modTargetVersion),
-                        warnings: string(&report.warnings).split(separator: "\n").map { L10n.bridge(String($0)) }))
-                } else {
-                    let msg = String(cString: err)
-                        .replacingOccurrences(of: ">>> ", with: "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    c.resume(throwing: PatchError.failed(msg.isEmpty ? T("zsign вернул ошибку") : L10n.bridge(msg)))
-                }
+                worker.qualityOfService = .userInitiated
+                worker.stackSize = 8 << 20
+                worker.start()
             }
-            worker.qualityOfService = .userInitiated
-            worker.stackSize = 8 << 20
-            worker.start()
+        } onCancel: {
+            cancelBox.cancel()
         }
     }
 

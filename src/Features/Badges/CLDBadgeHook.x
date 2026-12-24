@@ -316,6 +316,17 @@ static void CLDNickGlow(UIView *label, CLDUserStyle *style) {
 
 void CLDNickSheen(UIView *label, BOOL want, NSArray<NSNumber *> *stops);
 void CLDNickParticles(UIView *label, BOOL want, NSArray<NSNumber *> *stops);   // CLDNickFX.m (2.1.25)
+static UIColor *CLDCurrentColorOf(UIView *label) {
+    NSAttributedString *at = nil;
+    @try { at = [label respondsToSelector:@selector(attributedText)] ? [(id)label attributedText] : nil; } @catch (__unused NSException *e) {}
+    if ([at isKindOfClass:NSAttributedString.class] && at.length) {
+        id fg = [at attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+        if ([fg isKindOfClass:UIColor.class]) return fg;
+    }
+    id tc = [label respondsToSelector:@selector(textColor)] ? [(id)label textColor] : nil;
+    return [tc isKindOfClass:UIColor.class] ? tc : nil;
+}
+
 static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     if (![label isKindOfClass:UIView.class] || ![label respondsToSelector:@selector(setTextColor:)]) return;
     @try { CLDNickGlow(label, style); } @catch (__unused NSException *e) {}
@@ -328,7 +339,7 @@ static void CLDApplyNickTo(UIView *label, CLDUserStyle *style) {
     objc_setAssociatedObject(label, kNickStyleKey, style.hasNickColor ? style : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kNickSizeKey, [NSValue valueWithCGSize:label.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(label, kNickTextKey, style.hasNickColor ? CLDTextOf(label) : nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    UIColor *cur = [label respondsToSelector:@selector(textColor)] ? [(id)label textColor] : nil;
+    UIColor *cur = CLDCurrentColorOf(label);
     if (CLDIsOurs(orig)) orig = nil;   // a poisoned record from 0.13
     if (!style.hasNickColor) {
         // Back to TikTok's colour: the one we replaced, else (wearing ours with no record)
@@ -612,11 +623,21 @@ static void CLDPlaceRowBadges(UIView *row) {
 }
 
 static const void *kShiftedKey = &kShiftedKey;   // comment row → views moved right to make room (0.69)
+static const void *kShrunkTargetKey = &kShrunkTargetKey;   // comment row → @[weakBox, origBounds, origCenter, appliedBounds, appliedCenter]
 
 static void CLDUnshiftRow(UIView *row) {
     NSHashTable *t = objc_getAssociatedObject(row, kShiftedKey);
     for (UIView *v in t.allObjects) if (!CGAffineTransformIsIdentity(v.transform)) v.transform = CGAffineTransformIdentity;
     [t removeAllObjects];
+    NSArray *shrunk = objc_getAssociatedObject(row, kShrunkTargetKey);
+    if (shrunk.count == 5) {
+        UIView *tv = ((CLDWeakBox *)shrunk[0]).obj;
+        if (tv && CGRectEqualToRect(tv.bounds, [shrunk[3] CGRectValue]) && CGPointEqualToPoint(tv.center, [shrunk[4] CGPointValue])) {
+            tv.bounds = [shrunk[1] CGRectValue];
+            tv.center = [shrunk[2] CGPointValue];
+        }
+        objc_setAssociatedObject(row, kShrunkTargetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 static BOOL CLDIsTagText(UIView *v) {
@@ -677,9 +698,17 @@ static BOOL CLDPlaceReplyBadges(UIView *row, UIView *anchor, CGFloat nameEnd, CG
     if (over > 0 && [target isKindOfClass:UILabel.class] && target.bounds.size.width - over > 24) {
         CGRect b = target.bounds;
         CGPoint c = target.center;
-        target.bounds = CGRectMake(b.origin.x, b.origin.y, b.size.width - over, b.size.height);
-        target.center = CGPointMake(c.x - over / 2.0, c.y);
+        CGRect nb = CGRectMake(b.origin.x, b.origin.y, b.size.width - over, b.size.height);
+        CGPoint nc = CGPointMake(c.x - over / 2.0, c.y);
+        target.bounds = nb;
+        target.center = nc;
         ((UILabel *)target).lineBreakMode = NSLineBreakByTruncatingTail;
+        CLDWeakBox *tb = [CLDWeakBox new];
+        tb.obj = target;
+        objc_setAssociatedObject(row, kShrunkTargetKey,
+                                 @[tb, [NSValue valueWithCGRect:b], [NSValue valueWithCGPoint:c],
+                                   [NSValue valueWithCGRect:nb], [NSValue valueWithCGPoint:nc]],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return YES;
 }
@@ -765,6 +794,7 @@ static void CLDBadgeLayoutCell(id cell) {
     UILabel *nameLabel = CLDInnerLabel(name);
     UIView *content = CLDValue(cell, @"contentView");
     if (![content isKindOfClass:UIView.class] || !nameLabel) { CLDHideBadges(cell); return; }
+    objc_setAssociatedObject(nameLabel, kHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CLDApplyNickTo(nameLabel, style);
     CGRect nf = [nameLabel convertRect:nameLabel.bounds toView:content];
     // After everything on the name's line (tick, «Креатор»/«Автор», reply arrow + name), up
@@ -1334,7 +1364,7 @@ static void CLDGenericNote(UILabel *l, NSString *text) {
 // someone else along a path we did not see): TikTok's colour goes back on.
 static void CLDSweepNick(UILabel *l) {
     if (objc_getAssociatedObject(l, kNickStyleKey) || objc_getAssociatedObject(l, kNameUIDKey)) return;
-    if (!objc_getAssociatedObject(l, kOrigColorKey) && !CLDIsOurs(l.textColor)) return;
+    if (!objc_getAssociatedObject(l, kOrigColorKey) && !CLDIsOurs(CLDCurrentColorOf(l))) return;
     CLDApplyNickTo(l, nil);
 }
 
@@ -1464,7 +1494,7 @@ static void CLDInboxRowCheck(UIView *cell, BOOL reuse) {
                 CLDUserStyle *worn = objc_getAssociatedObject(l, kNickStyleKey);
                 NSString *named = objc_getAssociatedObject(l, kNameUIDKey);
                 if (!worn && !named) continue;
-                BOOL wrong = reuse || !style || (named && ![named isEqualToString:uid]);
+                BOOL wrong = reuse || !style || (named && ![named isEqualToString:uid]) || (worn && worn.uid.length && ![worn.uid isEqualToString:uid]);
                 if (!wrong) {
                     // The peer has badges but no nick colour: only the colour goes.
                     if (worn && !style.hasNickColor) CLDApplyNickTo(l, nil);

@@ -133,7 +133,7 @@
 + (void)spinLayer:(CALayer *)l seconds:(double)secs on:(BOOL)on base:(CALayer *)base {
     if (!l) return;
     CABasicAnimation *cur = (CABasicAnimation *)[l animationForKey:@"cld.spin"];
-    if (!on) { if (cur) [l removeAnimationForKey:@"cld.spin"]; return; }
+    if (!on || UIAccessibilityIsReduceMotionEnabled()) { if (cur) [l removeAnimationForKey:@"cld.spin"]; return; }
     if (secs <= 0.01) secs = 8.0;
     CALayer *clock = base ?: (l.superlayer ? l : nil);
     CFTimeInterval now = CACurrentMediaTime();

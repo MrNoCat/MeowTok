@@ -160,21 +160,18 @@ static NSArray *CLDLikeColors(void) {
 
 // A small single-colour icon in TikTok's red band (the filled like heart)?
 static BOOL CLDIsRedIconUncached(CGImageRef img);
+static const void *kIsRedImgKey = &kIsRedImgKey;
+static BOOL CLDIsRedUIImage(UIImage *img) {
+    if (![img isKindOfClass:UIImage.class] || !img.CGImage) return NO;
+    NSNumber *cached = objc_getAssociatedObject(img, kIsRedImgKey);
+    if (cached) return cached.boolValue;
+    BOOL red = CLDIsRedIconUncached(img.CGImage);
+    objc_setAssociatedObject(img, kIsRedImgKey, @(red), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return red;
+}
 static BOOL CLDIsRedIcon(CGImageRef img) {
     if (!img) return NO;
-    // Bounded NSCache keyed by CGImage pointer/size (NSMapTable weak keys don't support CFType CGImageRef safely).
-    static NSCache<NSString *, NSNumber *> *seen;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        seen = [NSCache new];
-        seen.countLimit = 256;
-    });
-    NSString *key = [NSString stringWithFormat:@"%p:%zux%zu", (void *)img, CGImageGetWidth(img), CGImageGetHeight(img)];
-    NSNumber *hit = [seen objectForKey:key];
-    if (hit) return hit.boolValue;
-    BOOL red = CLDIsRedIconUncached(img);
-    [seen setObject:@(red) forKey:key];
-    return red;
+    return CLDIsRedIconUncached(img);
 }
 
 static BOOL CLDIsRedIconUncached(CGImageRef img) {
@@ -237,7 +234,7 @@ static void CLDFillLikedHeart(CALayer *layer, int depth) {
         if (img.renderingMode == UIImageRenderingModeAlwaysTemplate || img.isSymbolImage) {
             if (CLDIsRedColor(iv.tintColor)) iv.tintColor = CLDAccentSolid();
         } else if (img.CGImage && sz.width >= 12 && sz.width <= 90 && objc_getAssociatedObject(iv, kFilledKey) != img &&
-                   CLDIsRedIcon(img.CGImage)) {
+                   CLDIsRedUIImage(img)) {
             CGImageRef f = CLDGradientIcon(img.CGImage);
             if (f) {
                 UIImage *out = [[UIImage imageWithCGImage:f scale:img.scale orientation:img.imageOrientation]
@@ -276,7 +273,7 @@ static UIImage *CLDLikedImage(UIImage *img) {
     dispatch_once(&once, ^{ cache = [NSMapTable weakToStrongObjectsMapTable]; });
     UIImage *hit = [cache objectForKey:img];
     if (hit) return hit;
-    if (!CLDIsRedIcon(img.CGImage)) return img;
+    if (!CLDIsRedUIImage(img)) return img;
     CGImageRef f = CLDGradientIcon(img.CGImage);
     if (!f) return img;
     UIImage *out = [[UIImage imageWithCGImage:f scale:img.scale orientation:img.imageOrientation]
@@ -818,6 +815,7 @@ static void CLDRefilterLike(UIView *button) {
 }
 
 static void CLDPlayMorph(UIView *host) {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
     UIWindow *win = host.window;
     if (!win) return;
     UIView *button = CLDLikeButtonNear(host);
@@ -1021,8 +1019,8 @@ static UIView *CLDLikeButtonForPoint(UIWindow *win, CGPoint p) {
     UIView *best = nil;
     CGFloat bestD = CGFLOAT_MAX;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:win];
-    for (int n = 0; q.count && n < 4000; n++) {
-        UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+    for (NSUInteger head = 0; head < q.count && head < 4000; head++) {
+        UIView *v = q[head];
         if (v.hidden || v.alpha < 0.05) continue;
         if ([v isKindOfClass:btnCls]) {
             CGRect f = [v convertRect:v.bounds toView:nil];
@@ -1256,6 +1254,7 @@ static UIView *CLDLikeTargetIn(UIView *btn) {
 }
 
 static void CLDFlyStock(UIView *view, CGPoint loc, NSArray<UIView *> *views, NSArray<CALayer *> *layers) {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
     UIWindow *win = view.window;
     if (!win || (!views.count && !layers.count)) return;
     static int logged;

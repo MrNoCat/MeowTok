@@ -103,7 +103,9 @@
 - (void)stop {
     [_link invalidate]; _link = nil;
     [_mm stopDeviceMotionUpdates];
-    _win.hidden = YES; _win = nil;
+    _win.hidden = YES;
+    _win.windowScene = nil;
+    _win = nil;
     _field = nil;
 }
 
@@ -129,7 +131,8 @@ static CLDV3 CLDNorm(CLDV3 v) { double n = sqrt(CLDDot(v, v)); return n > 1e-6 ?
         CLDV3 g = CLDNorm(CLDV(m.gravity.x, m.gravity.y, m.gravity.z));
         CLDV3 u = CLDV(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z);
         CLDV3 top = CLDFlat(CLDV(0, 1, 0), g), back = CLDFlat(CLDV(0, 0, -1), g);
-        CLDV3 F = CLDNorm(CLDV(top.x + back.x, top.y + back.y, top.z + back.z));
+        // Pick the axis with larger horizontal projection (summing top + back cancels out at ~45 deg forward tilt).
+        CLDV3 F = CLDNorm(CLDDot(top, top) >= CLDDot(back, back) ? top : back);
         CLDV3 R = CLDNorm(CLDFlat(CLDV(1, 0, 0), g));
         fwd = CLDDot(u, F);    // felt push towards the screen's top (forward), in g
         side = CLDDot(u, R);   // felt push towards the screen's right, in g
@@ -168,7 +171,7 @@ static CLDV3 CLDNorm(CLDV3 v) { double n = sqrt(CLDDot(v, v)); return n > 1e-6 ?
 }
 
 - (void)sync {
-    BOOL on = [CLDSettings.shared boolForKey:@"fun.motionCues"] && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
+    BOOL on = [CLDSettings.shared boolForKey:@"fun.motionCues"] && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     if (on) [self start]; else [self stop];
 }
 @end
@@ -178,7 +181,7 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
     dispatch_async(dispatch_get_main_queue(), ^{
         [CLDMotionCues.shared sync];
-        for (NSString *n in @[CLDSettingsDidChangeNotification, UIApplicationDidBecomeActiveNotification, UIApplicationDidEnterBackgroundNotification])
+        for (NSString *n in @[CLDSettingsDidChangeNotification, UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue
                                                         usingBlock:^(__unused NSNotification *x) { [CLDMotionCues.shared sync]; }];
     });

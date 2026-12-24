@@ -101,6 +101,16 @@ NS_ASSUME_NONNULL_BEGIN
             destructive:(NSInteger)destructive
                  onPick:(void (^)(NSInteger index))onPick;
 
+// Same as above, plus `onCancel` fired when dismissed without choosing an action (tap outside / drag / close).
++ (void)showActionsFrom:(UIViewController *)host
+                  title:(NSString *)title
+               subtitle:(nullable NSString *)subtitle
+                actions:(NSArray<NSString *> *)actions
+                symbols:(nullable NSArray<NSString *> *)symbols
+            destructive:(NSInteger)destructive
+                 onPick:(void (^)(NSInteger index))onPick
+               onCancel:(nullable void (^)(void))onCancel;
+
 @end
 
 NS_ASSUME_NONNULL_END

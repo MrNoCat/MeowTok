@@ -74,15 +74,15 @@ static BOOL CLDHasBlockedTag(id a, NSArray<NSString *> *tags) {
     NSMutableSet<NSString *> *have = [NSMutableSet set];
     @try {
         for (NSString *k in @[@"textExtras", @"textExtra"]) {
-            id list = [a respondsToSelector:NSSelectorFromString(k)] ? [a valueForKey:k] : nil;
+            id list = CLDSafeKV(a, k);
             if (![list isKindOfClass:NSArray.class]) continue;
             for (id e in (NSArray *)list) {
-                id n = [e respondsToSelector:NSSelectorFromString(@"hashtagName")] ? [e valueForKey:@"hashtagName"] : nil;
+                id n = CLDSafeKV(e, @"hashtagName");
                 if ([n isKindOfClass:NSString.class] && [n length]) [have addObject:[n lowercaseString]];
             }
         }
         for (NSString *k in @[@"descriptionString", @"desc", @"itemTitle"]) {
-            id t = [a respondsToSelector:NSSelectorFromString(k)] ? [a valueForKey:k] : nil;
+            id t = CLDSafeKV(a, k);
             if (![t isKindOfClass:NSString.class]) continue;
             for (NSString *w in [[t lowercaseString] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet])
                 if ([w hasPrefix:@"#"] && w.length > 1) [have addObject:[w substringFromIndex:1]];
@@ -93,15 +93,16 @@ static BOOL CLDHasBlockedTag(id a, NSArray<NSString *> *tags) {
 }
 
 // 0.90 (owner: «функция, которая скрывает рекламу, пусть скрывает и официальную рекламу ИИ-сериалов от
-// TikTok»): TikTok's own promos of its short-drama / series products (PineDrama, TikTok Minis, «сериалы») are
+// TikTok»): TikTok's own promos of its short-drama / series products (PineDrama, TikTok Minis) are
 // not flagged isAds — they come as ordinary posts whose anchor points into the drama product, often posted
-// by TikTok's official accounts and AI-labelled. Detected by those markers (a creator's own «series» video
-// without such an anchor is left alone). Under «Скрывать рекламу».
+// by TikTok's official accounts and AI-labelled. Detected by product-specific markers (avoiding generic
+// "drama"/"сериал" false positives on ordinary movie/TV review posts). Under «Скрывать рекламу».
 static BOOL CLDHasDramaWord(NSString *t) {
     if (![t isKindOfClass:NSString.class] || !t.length) return NO;
     NSString *l = t.lowercaseString;
-    for (NSString *w in @[@"drama", @"playlet", @"pinedrama", @"tiktokminis", @"tiktok minis", @"minis://",
-                          @"shortseries", @"short_series", @"сериал", @"мини-сериал"])
+    for (NSString *w in @[@"pinedrama", @"tiktokminis", @"tiktok minis", @"minis://",
+                          @"short_drama", @"shortdrama", @"shortseries", @"short_series",
+                          @"playlet", @"мини-сериал"])
         if ([l containsString:w]) return YES;
     return NO;
 }
@@ -109,11 +110,7 @@ static BOOL CLDAnchorsSayDrama(id anchors) {
     NSArray *list = [anchors isKindOfClass:NSArray.class] ? anchors : (anchors ? @[anchors] : @[]);
     for (id an in list) {
         for (NSString *k in @[@"keyword", @"title", @"schema", @"url", @"extra", @"type", @"anchorType", @"component_key", @"componentKey", @"id"]) {
-            id v = nil;
-            @try {
-                if ([an isKindOfClass:NSDictionary.class]) v = ((NSDictionary *)an)[k];
-                else if ([an respondsToSelector:NSSelectorFromString(k)]) v = [an valueForKey:k];
-            } @catch (__unused NSException *e) {}
+            id v = [an isKindOfClass:NSDictionary.class] ? ((NSDictionary *)an)[k] : CLDSafeKV(an, k);
             if ([v isKindOfClass:NSNumber.class]) v = [v stringValue];
             if (CLDHasDramaWord(v)) return YES;
         }
@@ -144,9 +141,9 @@ static BOOL CLDIsSeriesPromoDict(NSDictionary *d) {
 static BOOL CLDIsSeriesPromo(id a) {
     @try {
         for (NSString *k in @[@"i18nAnchors", @"anchorInfo", @"anchorModel"])
-            if ([a respondsToSelector:NSSelectorFromString(k)] && CLDAnchorsSayDrama([a valueForKey:k])) return YES;
-        id author = [a respondsToSelector:@selector(author)] ? [a valueForKey:@"author"] : nil;
-        id uid = author && [author respondsToSelector:NSSelectorFromString(@"uniqueID")] ? [author valueForKey:@"uniqueID"] : nil;
+            if (CLDAnchorsSayDrama(CLDSafeKV(a, k))) return YES;
+        id author = CLDSafeKV(a, @"author");
+        id uid = CLDSafeKV(author, @"uniqueID");
         if ([uid isKindOfClass:NSString.class] && [CLDOfficialAccounts() containsObject:[uid lowercaseString]]) return YES;
     } @catch (__unused NSException *e) {}
     return NO;
@@ -301,12 +298,10 @@ static NSArray *CLDFilterNotices(NSArray *list) {
          follows = [st boolForKey:@"notices.hideFollows"], ats = [st boolForKey:@"notices.hideMentions"];
     if (!(likes || comments || follows || ats) || ![list isKindOfClass:NSArray.class] || !list.count) return list;
     NSIndexSet *drop = [list indexesOfObjectsPassingTest:^BOOL(id o, __unused NSUInteger i, __unused BOOL *stop) {
-        @try {
-            if (likes && [o respondsToSelector:NSSelectorFromString(@"diggNotice")] && [o valueForKey:@"diggNotice"]) return YES;
-            if (comments && [o respondsToSelector:NSSelectorFromString(@"commentNotice")] && [o valueForKey:@"commentNotice"]) return YES;
-            if (follows && [o respondsToSelector:NSSelectorFromString(@"followNotice")] && [o valueForKey:@"followNotice"]) return YES;
-            if (ats && [o respondsToSelector:NSSelectorFromString(@"atNotice")] && [o valueForKey:@"atNotice"]) return YES;
-        } @catch (__unused NSException *e) {}
+        if (likes && CLDSafeKV(o, @"diggNotice")) return YES;
+        if (comments && CLDSafeKV(o, @"commentNotice")) return YES;
+        if (follows && CLDSafeKV(o, @"followNotice")) return YES;
+        if (ats && CLDSafeKV(o, @"atNotice")) return YES;
         return NO;
     }];
     if (!drop.count) return list;

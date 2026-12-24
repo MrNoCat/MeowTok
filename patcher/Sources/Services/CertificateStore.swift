@@ -23,9 +23,11 @@ struct ProvisionInfo: Equatable {
     }
 
     func allows(bundleID: String) -> Bool {
+        guard !bundleID.isEmpty else { return false }
         let p = appIDPattern
         if p == "*" { return true }
         if p.hasSuffix(".*") { return bundleID.hasPrefix(String(p.dropLast(1))) }
+        if p.hasSuffix("*") { return bundleID.hasPrefix(String(p.dropLast(1))) }
         return p == bundleID
     }
 
@@ -99,7 +101,13 @@ enum SigningError: LocalizedError {
 /// (WhenUnlockedThisDeviceOnly: not in backups, not synced). Nothing here ever touches the network.
 enum CertificateStore {
     private static let service = "com.m3owmeres.meowpatcher.signing"
-    private enum Item: String { case p12, password, provision }
+    private enum Item: String { case p12, password, provision, bundle }
+
+    private struct StoredBundle: Codable {
+        let p12: Data
+        let password: String
+        let provision: Data
+    }
 
     struct Materialized {
         let dir: URL
@@ -126,9 +134,18 @@ enum CertificateStore {
         var cn = [CChar](repeating: 0, count: 256)
         var der = [UInt8](repeating: 0, count: 16 * 1024)
         var derLen: Int32 = 0
-        let rc = p12.withUnsafeBytes { raw -> Int32 in
+        var rc = p12.withUnsafeBytes { raw -> Int32 in
             guard let ptr = raw.baseAddress else { return -1 }
             return ct_p12_inspect(ptr, Int32(p12.count), password, &cn, Int32(cn.count), &der, Int32(der.count), &derLen)
+        }
+        if rc == 0 && Int(derLen) > der.count && Int(derLen) <= 128 * 1024 {
+            der = [UInt8](repeating: 0, count: Int(derLen))
+            var retryLen: Int32 = 0
+            rc = p12.withUnsafeBytes { raw -> Int32 in
+                guard let ptr = raw.baseAddress else { return -1 }
+                return ct_p12_inspect(ptr, Int32(p12.count), password, &cn, Int32(cn.count), &der, Int32(der.count), &retryLen)
+            }
+            derLen = retryLen
         }
         let clampedLen = max(0, min(Int(derLen), der.count))
         let certDER = Data(der.prefix(clampedLen))
@@ -195,53 +212,80 @@ enum CertificateStore {
 
     static func save(p12: Data, password: String, provision: Data) throws -> SigningIdentity {
         let (identity, resolvedPassword) = try validateAndResolve(p12: p12, password: password, provision: provision)
-        try write(.p12, p12)
-        try write(.password, Data(resolvedPassword.utf8))
-        try write(.provision, provision)
+        // Atomic single Keychain item prevents partial/mismatched credentials if a save fails mid-way.
+        let payload = try PropertyListEncoder().encode(StoredBundle(p12: p12, password: resolvedPassword, provision: provision))
+        try write(.bundle, payload)
+        // Clean up legacy split items so only the atomic bundle remains.
+        for legacy in [Item.p12, .password, .provision] {
+            deleteItem(legacy)
+        }
         return identity
     }
 
+    private static func readStoredBundle() -> (StoredBundle?, OSStatus) {
+        let (blob, bs) = readWithStatus(.bundle)
+        if bs == errSecSuccess, let blob,
+           let decoded = try? PropertyListDecoder().decode(StoredBundle.self, from: blob) {
+            return (decoded, errSecSuccess)
+        }
+        if bs != errSecSuccess && bs != errSecItemNotFound {
+            return (nil, bs)
+        }
+        // Fallback for legacy 3-item Keychain storage.
+        let (p12, s1) = readWithStatus(.p12)
+        let (pw, s2) = readWithStatus(.password)
+        let (prov, s3) = readWithStatus(.provision)
+        for st in [s1, s2, s3] where st != errSecSuccess && st != errSecItemNotFound {
+            return (nil, st)
+        }
+        guard let p12, let pw, let prov else { return (nil, errSecItemNotFound) }
+        return (StoredBundle(p12: p12, password: String(decoding: pw, as: UTF8.self), provision: prov), errSecSuccess)
+    }
+
     static func load() -> SigningIdentity? {
-        guard let p12 = read(.p12), let pw = read(.password), let prov = read(.provision) else { return nil }
+        let (stored, _) = readStoredBundle()
+        guard let stored else { return nil }
         // An expired profile is still shown (with a warning) instead of pretending nothing is stored.
-        return try? validate(p12: p12, password: String(decoding: pw, as: UTF8.self), provision: prov, allowExpired: true)
+        return try? validate(p12: stored.p12, password: stored.password, provision: stored.provision, allowExpired: true)
+    }
+
+    private static func deleteItem(_ item: Item) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: item.rawValue]
+        SecItemDelete(q as CFDictionary)
     }
 
     static func remove() {
-        for item in [Item.p12, .password, .provision] {
-            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service,
-                                    kSecAttrAccount as String: item.rawValue]
-            SecItemDelete(q as CFDictionary)
+        for item in [Item.bundle, .p12, .password, .provision] {
+            deleteItem(item)
         }
     }
 
     /// Writes the credentials to a private temp folder with complete file protection for zsign,
     /// which reads files by path. The caller must call `wipe()` right after signing.
     static func materialize() throws -> Materialized {
-        let (p12, s1) = readWithStatus(.p12)
-        let (pw, s2) = readWithStatus(.password)
-        let (prov, s3) = readWithStatus(.provision)
-        for st in [s1, s2, s3] where st != errSecSuccess && st != errSecItemNotFound {
-            throw SigningError.keychain(st)
+        let (stored, status) = readStoredBundle()
+        if status != errSecSuccess && status != errSecItemNotFound {
+            throw SigningError.keychain(status)
         }
-        guard let p12, let pw, let prov else {
+        guard let stored else {
             throw SigningError.notConfigured
         }
-        _ = try validate(p12: p12, password: String(decoding: pw, as: UTF8.self), provision: prov)
+        _ = try validate(p12: stored.p12, password: stored.password, provision: stored.provision)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sign-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])
         let p12URL = dir.appendingPathComponent("cert.p12")
         let provURL = dir.appendingPathComponent("embedded.mobileprovision")
         do {
-            try p12.write(to: p12URL, options: [.completeFileProtection, .atomic])
-            try prov.write(to: provURL, options: [.completeFileProtection, .atomic])
+            try stored.p12.write(to: p12URL, options: [.completeFileProtection, .atomic])
+            try stored.provision.write(to: provURL, options: [.completeFileProtection, .atomic])
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error
         }
-        return Materialized(dir: dir, p12: p12URL, provision: provURL, password: String(decoding: pw, as: UTF8.self))
+        return Materialized(dir: dir, p12: p12URL, provision: provURL, password: stored.password)
     }
 
     private static func write(_ item: Item, _ data: Data) throws {

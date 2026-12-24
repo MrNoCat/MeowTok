@@ -57,12 +57,44 @@ function reservedName(title) {
   return RESERVED_SK.some((r) => sk === r || (r.length >= 5 && sk.includes(r)));
 }
 
-function tokenOK(request, env) {
-  const given = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+function tokenInList(given, csv) {
   if (!given) return false;
-  return String(env.WRITE_TOKENS || "")
+  return String(csv || "")
     .split(",").map((t) => t.trim()).filter(Boolean)
     .some((t) => t.length === given.length && [...t].reduce((a, c, i) => a | (c.charCodeAt(0) ^ given.charCodeAt(i)), 0) === 0);
+}
+
+function tokenOK(request, env) {
+  const given = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  return tokenInList(given, env.WRITE_TOKENS) || tokenInList(given, env.OWNER_TOKENS);
+}
+
+function ownerTokenOK(request, env) {
+  const given = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (String(env.OWNER_TOKENS || "").trim()) return tokenInList(given, env.OWNER_TOKENS);
+  return tokenInList(given, env.WRITE_TOKENS);
+}
+
+const OWNER_ONLY_BADGES = new Set(["owner", "developer", "friend", "sweet", "zhyrny"]);
+function mutatesOwnerOnlyFields(prevDoc, nextDoc) {
+  if (JSON.stringify(prevDoc._owner || null) !== JSON.stringify(nextDoc._owner || null)) return true;
+  if (JSON.stringify(prevDoc._frames || {}) !== JSON.stringify(nextDoc._frames || {})) return true;
+  const uids = new Set([...Object.keys(prevDoc), ...Object.keys(nextDoc)]);
+  for (const uid of uids) {
+    if (uid.startsWith("_")) continue;
+    const a = (prevDoc[uid] && typeof prevDoc[uid] === "object") ? prevDoc[uid] : {};
+    const b = (nextDoc[uid] && typeof nextDoc[uid] === "object") ? nextDoc[uid] : {};
+    if (Boolean(a.canCustomFrame) !== Boolean(b.canCustomFrame)) return true;
+    const ba = Array.isArray(a.badges) ? a.badges : [];
+    const bb = Array.isArray(b.badges) ? b.badges : [];
+    for (const id of new Set([...ba, ...bb])) {
+      if (OWNER_ONLY_BADGES.has(id) || String(id).startsWith("c")) {
+        if (ba.includes(id) !== bb.includes(id)) return true;
+      }
+    }
+    if (JSON.stringify(a.custom || {}) !== JSON.stringify(b.custom || {})) return true;
+  }
+  return false;
 }
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: JSON_HEADERS });
@@ -364,6 +396,11 @@ export default {
         const cur = (await env.BADGES.get(KEY)) || "{}";
         const want = (request.headers.get("if-match") || "").replace(/"/g, "").trim();
         if (want && want !== await sha256(cur)) return json({ error: "changed", etag: await sha256(cur) }, 412);
+        let prevDoc = {};
+        try { prevDoc = JSON.parse(cur); } catch {}
+        if (!ownerTokenOK(request, env) && mutatesOwnerOnlyFields(prevDoc, doc)) {
+          return json({ error: "owner token required" }, 403);
+        }
         const n = (Number(await env.BADGES.get("bak:next")) || 0) % BACKUPS;
         await env.BADGES.put("bak:" + n, cur);
         await env.BADGES.put("bak:next", String(n + 1));

@@ -189,6 +189,27 @@ def test_macho_bounds_and_fuzz() -> None:
     assert other_slice in patched_fat, "Non-arm64 FAT slice was corrupted"
     assert "@rpath/MeowTok.dylib" in macho_inject.inspect_macho(patched_fat).loaded_dylibs
 
+    # 5b. Overlapping FAT arm64 slices must be rejected
+    overlap_fat = bytearray(
+        struct.pack(">II", macho_inject.FAT_MAGIC, 2)
+        + struct.pack(">IIIII", macho_inject.CPU_TYPE_ARM64, 0, 0x1000, len(valid_thin), 12)
+        + struct.pack(">IIIII", macho_inject.CPU_TYPE_ARM64, 2, 0x1800, len(valid_thin), 12)
+    )
+    overlap_fat.extend(b"\x00" * (0x1000 - len(overlap_fat)))
+    overlap_fat.extend(valid_thin)
+    overlap_fat.extend(b"\x00" * 0x1000)
+    assert not macho_inject.inspect_macho(bytes(overlap_fat)).is_macho
+    _assert_raises(ValueError, macho_inject.inject_dylib, bytes(overlap_fat))
+
+    # 5c. Second FAT arm64 slice encrypted -> inspect_macho reports encrypted and inject_dylib refuses
+    enc_thin = make_mock_macho64(encrypted=True)
+    mixed_fat = _make_fat_macho([
+        (macho_inject.CPU_TYPE_ARM64, valid_thin),
+        (macho_inject.CPU_TYPE_ARM64, enc_thin),
+    ])
+    assert macho_inject.inspect_macho(mixed_fat).is_encrypted is True
+    _assert_raises(ValueError, macho_inject.inject_dylib, mixed_fat)
+
     # 6. Deterministic fuzzing (500 mutated & random Mach-O cases)
     rng = random.Random(20261217)
     seeds = [valid_thin, fat_bin]
@@ -352,6 +373,15 @@ def test_web_patcher_security(tmp: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+    # 4. Port-80 Host header allowlist check (no explicit :80)
+    class _FakeSrv:
+        server_address = ("127.0.0.1", 80)
+
+    fake_h = object.__new__(web_patcher.PatcherHandler)
+    fake_h.server = _FakeSrv()
+    allowed80 = fake_h._allowed_hosts()
+    assert "localhost" in allowed80 and "127.0.0.1" in allowed80 and "127.0.0.1:80" in allowed80
 
 
 def run_all() -> None:

@@ -6,6 +6,13 @@
 #include "signing.h"
 #include <algorithm>
 #include <openssl/sha.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+#endif
 
 void ZSign::_DERLength(string& strBlob, uint64_t uLength)
 {
@@ -107,9 +114,15 @@ string ZSign::_DER(const jvalue& data)
 	return strOutput;
 }
 
-uint32_t ZSign::SlotParseGeneralHeader(const char* szSlotName, uint8_t* pSlotBase, CS_BlobIndex* pbi)
+uint32_t ZSign::SlotParseGeneralHeader(const char* szSlotName, uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength)
 {
+	if (NULL == pSlotBase || NULL == pbi || (uMaxLength > 0 && uMaxLength < 8)) {
+		return 0;
+	}
 	uint32_t uSlotLength = LE(*(((uint32_t*)pSlotBase) + 1));
+	if (uMaxLength > 0 && (size_t)uSlotLength > uMaxLength) {
+		return 0;
+	}
 	ZLog::PrintV("\n  > %s: \n", szSlotName);
 	ZLog::PrintV("\ttype: \t\t0x%x\n", LE(pbi->type));
 	ZLog::PrintV("\toffset: \t%u\n", LE(pbi->offset));
@@ -124,30 +137,53 @@ void ZSign::SlotParseGeneralTailer(uint8_t* pSlotBase, uint32_t uSlotLength)
 	ZSHA::PrintData256("\tSHA-256:\t", pSlotBase, uSlotLength);
 }
 
-bool ZSign::SlotParseRequirements(uint8_t* pSlotBase, CS_BlobIndex* pbi)
+bool ZSign::SlotParseRequirements(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength)
 {
-	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_REQUIREMENTS", pSlotBase, pbi);
+	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_REQUIREMENTS", pSlotBase, pbi, uMaxLength);
 	if (uSlotLength < 8) {
 		return false;
 	}
 
-#ifndef _WIN32
+#if defined(__APPLE__) && (!defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE)
 	if (ZFile::IsFileExists("/usr/bin/csreq")) {
-		string strTempFile;
-		ZUtil::StringFormatV(strTempFile, "/tmp/Requirements_%llu.blob", ZUtil::GetMicroSecond());
-		ZFile::WriteFile(strTempFile.c_str(), (const char*)pSlotBase, uSlotLength);
-
-		string strCommand;
-		ZUtil::StringFormatV(strCommand, "/usr/bin/csreq -r '%s' -t ", strTempFile.c_str());
-		char result[1024] = { 0 };
-		FILE* cmd = popen(strCommand.c_str(), "r");
-		if (NULL != cmd) {
-			while (NULL != fgets(result, sizeof(result), cmd)) {
-				printf("\treqtext: \t%s", result);
+		char tmpl[] = "/tmp/zsign_req_XXXXXX";
+		int tmpFd = mkstemp(tmpl);
+		if (tmpFd >= 0) {
+			ssize_t written = write(tmpFd, pSlotBase, uSlotLength);
+			close(tmpFd);
+			if (written == (ssize_t)uSlotLength) {
+				int pipefd[2];
+				if (pipe(pipefd) == 0) {
+					pid_t pid = fork();
+					if (pid == 0) {
+						close(pipefd[0]);
+						dup2(pipefd[1], STDOUT_FILENO);
+						close(pipefd[1]);
+						char* const args[] = { (char*)"/usr/bin/csreq", (char*)"-r", tmpl, (char*)"-t", NULL };
+						execv("/usr/bin/csreq", args);
+						_exit(127);
+					} else if (pid > 0) {
+						close(pipefd[1]);
+						FILE* fp = fdopen(pipefd[0], "r");
+						if (fp) {
+							char result[1024] = { 0 };
+							while (NULL != fgets(result, sizeof(result), fp)) {
+								printf("\treqtext: \t%s", result);
+							}
+							fclose(fp);
+						} else {
+							close(pipefd[0]);
+						}
+						int status = 0;
+						waitpid(pid, &status, 0);
+					} else {
+						close(pipefd[0]);
+						close(pipefd[1]);
+					}
+				}
 			}
-			pclose(cmd);
+			unlink(tmpl);
 		}
-		ZFile::RemoveFile(strTempFile.c_str());
 	}
 #endif
 
@@ -301,7 +337,7 @@ bool ZSign::ExtractEntitlements(uint8_t* pCSBase, string& strOut, size_t uMaxLen
 			continue;
 		}
 		uint32_t uOff = LE(pbi->offset);
-		if ((size_t)uOff > uBound || uBound - (size_t)uOff < 8) {
+		if ((uOff % 4u) != 0 || (size_t)uOff > uBound || uBound - (size_t)uOff < 8) {
 			return false;
 		}
 		uint8_t* pSlotBase = pCSBase + uOff;
@@ -316,9 +352,9 @@ bool ZSign::ExtractEntitlements(uint8_t* pCSBase, string& strOut, size_t uMaxLen
 	return false;
 }
 
-bool ZSign::SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi)
+bool ZSign::SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength)
 {
-	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_ENTITLEMENTS", pSlotBase, pbi);
+	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_ENTITLEMENTS", pSlotBase, pbi, uMaxLength);
 	if (uSlotLength < 8) {
 		return false;
 	}
@@ -337,9 +373,9 @@ bool ZSign::SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi)
 	return true;
 }
 
-bool ZSign::SlotParseDerEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi)
+bool ZSign::SlotParseDerEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength)
 {
-	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_DER_ENTITLEMENTS", pSlotBase, pbi);
+	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_DER_ENTITLEMENTS", pSlotBase, pbi, uMaxLength);
 	if (uSlotLength < 8) {
 		return false;
 	}
@@ -403,21 +439,31 @@ bool ZSign::SlotBuildDerEntitlements(const string& strEntitlements, string& strO
 	return true;
 }
 
-bool ZSign::SlotParseCodeDirectory(uint8_t* pSlotBase, CS_BlobIndex* pbi)
+bool ZSign::SlotParseCodeDirectory(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength)
 {
-	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_CODEDIRECTORY", pSlotBase, pbi);
-	if (uSlotLength < 8) {
+	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_CODEDIRECTORY", pSlotBase, pbi, uMaxLength);
+	if (uSlotLength < sizeof(CS_CodeDirectory)) {
 		return false;
 	}
 
 	vector<uint8_t*> arrCodeSlots;
 	vector<uint8_t*> arrSpecialSlots;
 	CS_CodeDirectory cdHeader = *((CS_CodeDirectory*)pSlotBase);
-	uint8_t* pHashes = pSlotBase + LE(cdHeader.hashOffset);
-	for (uint32_t i = 0; i < LE(cdHeader.nCodeSlots); i++) {
+	uint32_t uHashOff = LE(cdHeader.hashOffset);
+	uint32_t uIdentOff = LE(cdHeader.identOffset);
+	uint32_t uTeamOff = LE(cdHeader.teamOffset);
+	uint32_t uNumCode = LE(cdHeader.nCodeSlots);
+	uint32_t uNumSpec = LE(cdHeader.nSpecialSlots);
+	if (uHashOff > uSlotLength ||
+		(uint64_t)uNumCode * (uint64_t)cdHeader.hashSize > (uint64_t)(uSlotLength - uHashOff) ||
+		(uint64_t)uNumSpec * (uint64_t)cdHeader.hashSize > (uint64_t)uHashOff) {
+		return false;
+	}
+	uint8_t* pHashes = pSlotBase + uHashOff;
+	for (uint32_t i = 0; i < uNumCode; i++) {
 		arrCodeSlots.push_back(pHashes + cdHeader.hashSize * i);
 	}
-	for (uint32_t i = 0; i < LE(cdHeader.nSpecialSlots); i++) {
+	for (uint32_t i = 0; i < uNumSpec; i++) {
 		arrSpecialSlots.push_back(pHashes - cdHeader.hashSize * (i + 1));
 	}
 
@@ -451,9 +497,13 @@ bool ZSign::SlotParseCodeDirectory(uint8_t* pSlotBase, CS_BlobIndex* pbi)
 		ZLog::PrintV("\texecSegFlags: \t%llu\n", LE(cdHeader.execSegFlags));
 	}
 
-	ZLog::PrintV("\tidentifier: \t%s\n", pSlotBase + LE(cdHeader.identOffset));
-	if (uVersion >= 0x20200) {
-		ZLog::PrintV("\tteamid: \t%s\n", pSlotBase + LE(cdHeader.teamOffset));
+	if (uIdentOff < uSlotLength) {
+		const char* szIdent = (const char*)(pSlotBase + uIdentOff);
+		ZLog::PrintV("\tidentifier: \t%.*s\n", (int)strnlen(szIdent, uSlotLength - uIdentOff), szIdent);
+	}
+	if (uVersion >= 0x20200 && uTeamOff > 0 && uTeamOff < uSlotLength) {
+		const char* szTeam = (const char*)(pSlotBase + uTeamOff);
+		ZLog::PrintV("\tteamid: \t%.*s\n", (int)strnlen(szTeam, uSlotLength - uTeamOff), szTeam);
 	}
 
 	ZLog::PrintV("\tSpecialSlots:\n");
@@ -672,9 +722,9 @@ bool ZSign::SlotBuildCodeDirectory(bool bAlternate,
 	return true;
 }
 
-bool ZSign::SlotParseCMSSignature(uint8_t* pSlotBase, CS_BlobIndex* pbi)
+bool ZSign::SlotParseCMSSignature(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength)
 {
-	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_SIGNATURESLOT", pSlotBase, pbi);
+	uint32_t uSlotLength = SlotParseGeneralHeader("CSSLOT_SIGNATURESLOT", pSlotBase, pbi, uMaxLength);
 	if (uSlotLength < 8) {
 		return false;
 	}
@@ -819,54 +869,70 @@ uint32_t ZSign::GetCodeSignatureLength(uint8_t* pCSBase, size_t uMaxLength)
 	return 0;
 }
 
-bool ZSign::ParseCodeSignature(uint8_t* pCSBase)
+bool ZSign::ParseCodeSignature(uint8_t* pCSBase, size_t uMaxLength)
 {
+	if (NULL == pCSBase || (uMaxLength > 0 && uMaxLength < sizeof(CS_SuperBlob))) {
+		return false;
+	}
 	CS_SuperBlob* psb = (CS_SuperBlob*)pCSBase;
-	if (NULL == psb || CSMAGIC_EMBEDDED_SIGNATURE != LE(psb->magic)) {
+	if (CSMAGIC_EMBEDDED_SIGNATURE != LE(psb->magic)) {
+		return false;
+	}
+	uint32_t uTotalLen = LE(psb->length);
+	size_t uBound = uMaxLength > 0 ? std::min<size_t>(uMaxLength, uTotalLen) : (size_t)uTotalLen;
+	uint32_t uCount = LE(psb->count);
+	if (uBound < sizeof(CS_SuperBlob) || (size_t)uCount > (uBound - sizeof(CS_SuperBlob)) / sizeof(CS_BlobIndex)) {
 		return false;
 	}
 
 	ZLog::PrintV("\n>>> CodeSignature Segment: \n");
 	ZLog::PrintV("\tmagic: \t\t0x%x\n", LE(psb->magic));
-	ZLog::PrintV("\tlength: \t%d\n", LE(psb->length));
-	ZLog::PrintV("\tslots: \t\t%d\n", LE(psb->count));
+	ZLog::PrintV("\tlength: \t%u\n", uTotalLen);
+	ZLog::PrintV("\tslots: \t\t%u\n", uCount);
 
 	CS_BlobIndex* pbi = (CS_BlobIndex*)(pCSBase + sizeof(CS_SuperBlob));
-	for (uint32_t i = 0; i < LE(psb->count); i++, pbi++) {
-		uint8_t* pSlotBase = pCSBase + LE(pbi->offset);
+	for (uint32_t i = 0; i < uCount; i++, pbi++) {
+		uint32_t uOff = LE(pbi->offset);
+		if ((uOff % 4u) != 0 || (size_t)uOff >= uBound || uBound - (size_t)uOff < 8) {
+			continue;
+		}
+		uint8_t* pSlotBase = pCSBase + uOff;
+		size_t uSlotAvail = uBound - (size_t)uOff;
 		switch (LE(pbi->type)) {
 		case CSSLOT_CODEDIRECTORY:
-			SlotParseCodeDirectory(pSlotBase, pbi);
+			SlotParseCodeDirectory(pSlotBase, pbi, uSlotAvail);
 			break;
 		case CSSLOT_REQUIREMENTS:
-			SlotParseRequirements(pSlotBase, pbi);
+			SlotParseRequirements(pSlotBase, pbi, uSlotAvail);
 			break;
 		case CSSLOT_ENTITLEMENTS:
-			SlotParseEntitlements(pSlotBase, pbi);
+			SlotParseEntitlements(pSlotBase, pbi, uSlotAvail);
 			break;
 		case CSSLOT_DER_ENTITLEMENTS:
-			SlotParseDerEntitlements(pSlotBase, pbi);
+			SlotParseDerEntitlements(pSlotBase, pbi, uSlotAvail);
 			break;
 		case CSSLOT_ALTERNATE_CODEDIRECTORIES:
-			SlotParseCodeDirectory(pSlotBase, pbi);
+			SlotParseCodeDirectory(pSlotBase, pbi, uSlotAvail);
 			break;
 		case CSSLOT_SIGNATURESLOT:
-			SlotParseCMSSignature(pSlotBase, pbi);
+			SlotParseCMSSignature(pSlotBase, pbi, uSlotAvail);
 			break;
 		case CSSLOT_IDENTIFICATIONSLOT:
-			SlotParseGeneralHeader("CSSLOT_IDENTIFICATIONSLOT", pSlotBase, pbi);
+			SlotParseGeneralHeader("CSSLOT_IDENTIFICATIONSLOT", pSlotBase, pbi, uSlotAvail);
 			break;
 		case CSSLOT_TICKETSLOT:
-			SlotParseGeneralHeader("CSSLOT_TICKETSLOT", pSlotBase, pbi);
+			SlotParseGeneralHeader("CSSLOT_TICKETSLOT", pSlotBase, pbi, uSlotAvail);
 			break;
-		default:
-			SlotParseGeneralTailer(pSlotBase, SlotParseGeneralHeader("CSSLOT_UNKNOWN", pSlotBase, pbi));
+		default: {
+			uint32_t uLen = SlotParseGeneralHeader("CSSLOT_UNKNOWN", pSlotBase, pbi, uSlotAvail);
+			if (uLen >= 8) SlotParseGeneralTailer(pSlotBase, uLen);
 			break;
+		}
 		}
 	}
 
 	if (ZLog::IsDebug()) {
-		ZFile::WriteFile("./.zsign_debug/CodeSignature.blob", (const char*)pCSBase, LE(psb->length));
+		ZFile::WriteFile("./.zsign_debug/CodeSignature.blob", (const char*)pCSBase, uBound);
 	}
 	return true;
 }
@@ -913,7 +979,7 @@ bool ZSign::GetCodeSignatureExistsCodeSlotsData(uint8_t* pCSBase,
 	CS_BlobIndex* pbi = (CS_BlobIndex*)(pCSBase + sizeof(CS_SuperBlob));
 	for (uint32_t i = 0; i < uCount; i++, pbi++) {
 		uint32_t uSlotOff = LE(pbi->offset);
-		if (uSlotOff > uTotalLen || uTotalLen - uSlotOff < sizeof(CS_CodeDirectory)) {
+		if ((uSlotOff % 4u) != 0 || uSlotOff > uTotalLen || uTotalLen - uSlotOff < sizeof(CS_CodeDirectory)) {
 			continue;
 		}
 		uint8_t* pSlotBase = pCSBase + uSlotOff;

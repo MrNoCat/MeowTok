@@ -6,6 +6,7 @@
 
 #import <UIKit/UIKit.h>
 #import "CLDStreak.h"
+#import "CLDSafeKV.h"
 
 // 1. 1:1 Streak Notice View (AWEIMStreaksNoticeView)
 // Captures peerUser (TTKIMContactUser) and streakViewInfo (<AWEStreakViewInfoProtocol>)
@@ -74,14 +75,17 @@ extern __weak id gCLDFavPresenter;
 - (void)setFavoriteStickerItems:(NSMutableArray *)items {
     %orig;
     gCLDFavPresenter = self;
-    @try { [CLDStreak.shared captureFavoriteItems:[items copy]]; } @catch (__unused NSException *e) {}
+    @try {
+        if ([items isKindOfClass:NSArray.class]) [CLDStreak.shared captureFavoriteItems:[items copy]];
+    } @catch (__unused NSException *e) {}
 }
 - (void)p_endRefreshingWithStickerItems:(id)items error:(id)error {
     %orig;
     gCLDFavPresenter = self;
     @try {
-        id all = [(id)self valueForKey:@"favoriteStickerItems"];
-        [CLDStreak.shared captureFavoriteItems:[all isKindOfClass:NSArray.class] ? [all copy] : items];
+        id all = CLDSafeKV(self, @"favoriteStickerItems");
+        NSArray *snap = [all isKindOfClass:NSArray.class] ? [all copy] : ([items isKindOfClass:NSArray.class] ? [items copy] : nil);
+        if (snap) [CLDStreak.shared captureFavoriteItems:snap];
     } @catch (__unused NSException *e) {}
 }
 %end

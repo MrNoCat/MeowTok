@@ -1021,13 +1021,19 @@ static void CLDSendLearnSignal(NSString *category, double duration, NSString *fp
         newPhs = gLearnedPhrases ? [gLearnedPhrases mutableCopy] : [NSMutableArray array];
     }
     if (fpB64.length) {
-        [newFPs addObject:@{ @"category": category ?: @"generic", @"dur": @(duration), @"fp_b64": fpB64, @"votes": @1 }];
+        BOOL dup = NO;
+        for (NSDictionary *x in newFPs) if ([x[@"fp_b64"] isEqualToString:fpB64]) { dup = YES; break; }
+        if (!dup) [newFPs addObject:@{ @"category": category ?: @"generic", @"dur": @(duration), @"fp_b64": fpB64, @"votes": @1 }];
+        while (newFPs.count > 256) [newFPs removeObjectAtIndex:0];
     }
     for (NSString *p in phrases) {
-        [newPhs addObject:@{ @"phrase": p, @"category": category ?: @"generic", @"votes": @1 }];
+        BOOL dup = NO;
+        for (NSDictionary *x in newPhs) if ([x[@"phrase"] isEqualToString:p]) { dup = YES; break; }
+        if (!dup) [newPhs addObject:@{ @"phrase": p, @"category": category ?: @"generic", @"votes": @1 }];
+        while (newPhs.count > 512) [newPhs removeObjectAtIndex:0];
     }
     NSDictionary *localDoc = @{ @"fingerprints": newFPs, @"phrases": newPhs };
-    [CLDSettings.shared setObject:localDoc forKey:@"sponsor.learnedPack"];
+    [CLDSettings.shared setQuietObject:localDoc forKey:@"sponsor.learnedPack"];
     CLDApplyLearnedPack(localDoc);
     if (CLDSponsorOn()) CLDSponsorAudioSync();
 
@@ -1081,8 +1087,11 @@ void CLDSponsorSubmitManual(double start, double end, NSString *category, void (
     seg.verified = YES;
     CLDAdoptSegments(aid, @[seg], YES);
 
-    // Self-learning: capture ONLY entropy-verified audio (never silence!) + distinctive subtitle phrases.
-    NSString *fpB64 = CLDSponsorAutoLearnOn() ? CLDSponsorAudioCaptureFingerprint(4.0) : nil;
+    // Self-learning: capture live audio fingerprint ONLY when playback is actually inside [st, en]
+    // so marking an older timestamp never poisons the model with unrelated video audio.
+    double curPlay = CLDSponsorCurrentTime();
+    BOOL inMarkedWindow = (curPlay >= seg.start + 1.5 && curPlay <= seg.end + 1.0);
+    NSString *fpB64 = (CLDSponsorAutoLearnOn() && inMarkedWindow) ? CLDSponsorAudioCaptureFingerprint(4.0) : nil;
     NSArray<NSString *> *phrases = CLDSponsorAutoLearnOn() ? CLDExtractLearnedPhrases(seg.start, seg.end) : @[];
     if (fpB64.length || phrases.count) {
         CLDSendLearnSignal(seg.category, seg.end - seg.start, fpB64, phrases);
@@ -1128,7 +1137,7 @@ static void CLDLearnSave(void) {
     if ([a isKindOfClass:NSDictionary.class] && a.count > 500) m[@"authors"] = @{};
     NSDictionary *w = m[@"weak"];
     if ([w isKindOfClass:NSDictionary.class] && w.count > 300) m[@"weak"] = @{};
-    [CLDSettings.shared setObject:[m copy] forKey:@"sponsor.learnModel"];
+    [CLDSettings.shared setQuietObject:[m copy] forKey:@"sponsor.learnModel"];
 }
 static NSMutableDictionary *CLDLearnBucket(NSString *name) {
     NSMutableDictionary *m = CLDLearnModel();
@@ -1286,8 +1295,9 @@ static void CLDLearnMissed(double from, double to, double dur) {
     CLDAdoptSegments(gAweme, @[seg], YES);
     CLDLearnAuthorHit(gAweme);
     CLDLearnBump(@"pos", cat, 1);
-    // The audio just before the scrub IS the ad: remember its sound + subtitle phrases for other videos.
-    NSString *fp = CLDSponsorAudioCaptureFingerprint(4.0);
+    // Capture audio fingerprint only if we haven't already played far past the scrubbed ad.
+    double curT = CLDSponsorCurrentTime();
+    NSString *fp = (curT >= 0 && curT <= end + 1.5) ? CLDSponsorAudioCaptureFingerprint(4.0) : nil;
     NSArray<NSString *> *phrases = CLDExtractLearnedPhrases(from, end);
     if (fp.length || phrases.count) CLDSendLearnSignal(cat, end - from, fp, phrases);
     if (evidence >= 4 && CLDSponsorCloudOn()) CLDUploadSegmentToCloud(seg, dur, nil);
@@ -1371,11 +1381,9 @@ static NSString *CLDURLFromObj(id obj, int depth) {
         return nil;
     }
     for (NSString *k in @[@"url", @"captionUrl", @"subtitleUrl", @"originURLList", @"urlList", @"urlListArray"]) {
-        @try {
-            id sub = [obj valueForKey:k];
-            NSString *u = CLDURLFromObj(sub, depth + 1);
-            if (u) return u;
-        } @catch (__unused NSException *e) {}
+        id sub = CLDSafeKV(obj, k);
+        NSString *u = CLDURLFromObj(sub, depth + 1);
+        if (u) return u;
     }
     return nil;
 }
@@ -1383,8 +1391,7 @@ static NSString *CLDURLFromObj(id obj, int depth) {
 // Extract caption URL from EVERY known TikTok 47.9.0 model path (including originalCaptionInfo / AWEURLModel).
 static NSString *CLDExtractCaptionURL(id aweme) {
     NSMutableArray *candidates = [NSMutableArray array];
-    id video = nil;
-    @try { video = [aweme valueForKey:@"video"]; } @catch (__unused NSException *e) {}
+    id video = CLDSafeKV(aweme, @"video");
     NSArray *paths = @[
         @[video ?: (id)NSNull.null, @"cla", @"captionList"],
         @[video ?: (id)NSNull.null, @"claInfo", @"captionInfos"],
@@ -1399,38 +1406,37 @@ static NSString *CLDExtractCaptionURL(id aweme) {
         id cur = p[0];
         if (cur == NSNull.null) continue;
         for (NSUInteger i = 1; i < p.count && cur; i++) {
-            @try { cur = [cur valueForKey:p[i]]; } @catch (__unused NSException *e) { cur = nil; }
+            cur = CLDSafeKV(cur, p[i]);
         }
         if ([cur isKindOfClass:NSArray.class] && [cur count]) [candidates addObjectsFromArray:cur];
     }
     for (id host in video ? @[video, aweme] : @[aweme]) {
         for (NSString *k in @[@"originalCaptionInfo", @"originalCaptionModel", @"originalCaption"]) {
-            @try { id o = [host valueForKey:k]; if (o) [candidates addObject:o]; } @catch (__unused NSException *e) {}
+            id o = CLDSafeKV(host, k);
+            if (o) [candidates addObject:o];
         }
     }
     if (video) {
-        @try {
-            id cm = [video valueForKey:@"captionModel"];
+        id cm = CLDSafeKV(video, @"captionModel");
+        if (cm) {
             for (NSString *k in @[@"originalCaption", @"originalCaptionInfo", @"originalCaptionModel"]) {
-                id o = [cm valueForKey:k];
+                id o = CLDSafeKV(cm, k);
                 if (o) [candidates addObject:o];
             }
-        } @catch (__unused NSException *e) {}
+        }
     }
     if (!candidates.count) return nil;
 
     id pick = nil;
     for (id c in candidates) {
-        @try { if ([[c valueForKey:@"isOriginalCaption"] boolValue]) { pick = c; break; } } @catch (__unused NSException *e) {}
+        id orig = CLDSafeKV(c, @"isOriginalCaption");
+        if ([orig respondsToSelector:@selector(boolValue)] && [orig boolValue]) { pick = c; break; }
     }
     if (!pick) {
         for (id c in candidates) {
-            @try {
-                NSString *lang = [[c valueForKey:@"languageName"] description].lowercaseString
-                    ?: [[c valueForKey:@"languageCode"] description].lowercaseString
-                    ?: [[c valueForKey:@"lang"] description].lowercaseString ?: @"";
-                if ([lang hasPrefix:@"ru"] || [lang hasPrefix:@"uk"] || [lang hasPrefix:@"en"]) { pick = c; break; }
-            } @catch (__unused NSException *e) {}
+            id l1 = CLDSafeKV(c, @"languageName"), l2 = CLDSafeKV(c, @"languageCode"), l3 = CLDSafeKV(c, @"lang");
+            NSString *lang = [l1 description].lowercaseString ?: [l2 description].lowercaseString ?: [l3 description].lowercaseString ?: @"";
+            if ([lang hasPrefix:@"ru"] || [lang hasPrefix:@"uk"] || [lang hasPrefix:@"en"]) { pick = c; break; }
         }
     }
     if (pick) {
@@ -1445,8 +1451,8 @@ static NSString *CLDExtractCaptionURL(id aweme) {
 }
 
 static NSString *CLDExtractDescSponsorHint(id aweme) {
-    NSString *desc = nil;
-    @try { id d = [aweme valueForKey:@"desc"]; if ([d isKindOfClass:NSString.class]) desc = d; } @catch (__unused NSException *e) {}
+    id d = CLDSafeKV(aweme, @"desc");
+    NSString *desc = [d isKindOfClass:NSString.class] ? d : nil;
     if (!desc.length) return nil;
     NSString *f = CLDFold(desc);
     NSString *brandSid = nil;
@@ -1457,34 +1463,33 @@ static NSString *CLDExtractDescSponsorHint(id aweme) {
 
 // Pick the smallest (lowest-bitrate) video URL for ultra-fast background audio pre-scanning.
 static NSString *CLDExtractSmallestVideoURL(id aweme) {
-    @try {
-        id v = [aweme valueForKey:@"video"];
-        if (!v) return nil;
-        NSArray *models = [v respondsToSelector:NSSelectorFromString(@"bitrateModels")] ? [v valueForKey:@"bitrateModels"] : nil;
-        NSString *bestURL = nil;
-        double lowestRate = 1e18;
-        for (id m in [models isKindOfClass:NSArray.class] ? models : @[]) {
-            double rate = [[m valueForKey:@"bitrate"] doubleValue];
-            id addr = [m valueForKey:@"playAddr"];
-            NSArray *list = [addr valueForKey:@"URLList"];
-            if (![list isKindOfClass:NSArray.class] || !list.count) continue;
-            NSString *u = nil;
-            for (id item in list) if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) { u = item; break; }
-            double eff = rate > 0 ? rate : 1e17;
-            if (u && eff < lowestRate) {
-                lowestRate = eff;
-                bestURL = u;
-            }
+    id v = CLDSafeKV(aweme, @"video");
+    if (!v) return nil;
+    id models = CLDSafeKV(v, @"bitrateModels");
+    NSString *bestURL = nil;
+    double lowestRate = 1e18;
+    for (id m in [models isKindOfClass:NSArray.class] ? (NSArray *)models : @[]) {
+        id rateObj = CLDSafeKV(m, @"bitrate");
+        double rate = [rateObj respondsToSelector:@selector(doubleValue)] ? [rateObj doubleValue] : 0;
+        id addr = CLDSafeKV(m, @"playAddr");
+        id list = CLDSafeKV(addr, @"URLList");
+        if (![list isKindOfClass:NSArray.class] || ![(NSArray *)list count]) continue;
+        NSString *u = nil;
+        for (id item in (NSArray *)list) if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) { u = item; break; }
+        double eff = rate > 0 ? rate : 1e17;
+        if (u && eff < lowestRate) {
+            lowestRate = eff;
+            bestURL = u;
         }
-        if (bestURL.length) return bestURL;
-        for (NSString *k in @[@"playURL", @"h264URL", @"downloadNoWatermarkURL"]) {
-            id um = [v valueForKey:k];
-            NSArray *list = [um respondsToSelector:NSSelectorFromString(@"URLList")] ? [um valueForKey:@"URLList"] : nil;
-            for (id item in [list isKindOfClass:NSArray.class] ? list : @[]) {
-                if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) return item;
-            }
+    }
+    if (bestURL.length) return bestURL;
+    for (NSString *k in @[@"playURL", @"h264URL", @"downloadNoWatermarkURL"]) {
+        id um = CLDSafeKV(v, k);
+        id list = CLDSafeKV(um, @"URLList");
+        for (id item in [list isKindOfClass:NSArray.class] ? (NSArray *)list : @[]) {
+            if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) return item;
         }
-    } @catch (__unused NSException *e) {}
+    }
     return nil;
 }
 
@@ -1492,6 +1497,7 @@ static void CLDHidePillNow(void);
 void CLDSponsorAudioNewVideo(void);
 void CLDSponsorAudioAfterSeek(double quietSec);
 void CLDSponsorSpeechNewVideo(void);
+void CLDSponsorSpeechAfterSeek(double quietSec);
 void CLDSponsorAudioCancelPreScan(void);
 void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid), void (^completion)(NSArray<NSDictionary *> *hits));
 
@@ -1512,7 +1518,8 @@ static void CLDSponsorPrepare(id aweme) {
     if (!CLDSponsorOn() || !aweme) return;
     NSString *aid = nil;
     for (NSString *k in @[@"awemeId", @"awemeID", @"itemID"]) {
-        @try { id v = [aweme valueForKey:k]; if (v) { aid = [v isKindOfClass:NSString.class] ? v : [v description]; if (aid.length) break; } } @catch (__unused NSException *e) {}
+        id v = CLDSafeKV(aweme, k);
+        if (v) { aid = [v isKindOfClass:NSString.class] ? v : [v description]; if (aid.length) break; }
     }
     if (!aid.length || [gAweme isEqualToString:aid]) return;
     CLDHidePillNow();
@@ -1526,24 +1533,21 @@ static void CLDSponsorPrepare(id aweme) {
     gSeekBusyUntil = 0;
     CLDLearnResetVideo();
     gAuthor = nil;
-    @try {
-        id au = [aweme valueForKey:@"author"];
-        for (NSString *k in @[@"userID", @"uid", @"userId"]) {
-            id v = nil;
-            @try { v = [au valueForKey:k]; } @catch (__unused NSException *e) {}
-            if (v) { gAuthor = [v isKindOfClass:NSString.class] ? v : [v description]; if (gAuthor.length) break; }
-        }
-    } @catch (__unused NSException *e) {}
+    id au = CLDSafeKV(aweme, @"author");
+    for (NSString *k in @[@"userID", @"uid", @"userId"]) {
+        id v = CLDSafeKV(au, k);
+        if (v) { gAuthor = [v isKindOfClass:NSString.class] ? v : [v description]; if (gAuthor.length) break; }
+    }
     gLetPlay = [NSMutableSet set];
     gPrompted = [NSMutableSet set];
-    BOOL isAd = NO;
-    @try { id v1 = [aweme valueForKey:@"isAds"]; if ([v1 respondsToSelector:@selector(boolValue)] && [v1 boolValue]) isAd = YES; } @catch (__unused NSException *e) {}
-    gIsOfficialAd = isAd;
+    id v1 = CLDSafeKV(aweme, @"isAds");
+    gIsOfficialAd = ([v1 respondsToSelector:@selector(boolValue)] && [v1 boolValue]);
     double dur = 0;
-    @try {
-        double rawD = [[[aweme valueForKey:@"video"] valueForKey:@"duration"] doubleValue];
+    id rawDObj = CLDSafeKV(CLDSafeKV(aweme, @"video"), @"duration");
+    if ([rawDObj respondsToSelector:@selector(doubleValue)]) {
+        double rawD = [rawDObj doubleValue];
         dur = rawD > 500.0 ? rawD / 1000.0 : rawD;
-    } @catch (__unused NSException *e) {}
+    }
     if (dur <= 0) dur = CLDEngineTime(CLDCurrentEngine(), @"duration");
     gDuration = MAX(0, dur);
     [NSNotificationCenter.defaultCenter postNotificationName:CLDSponsorBlocksDidUpdateNotification object:nil];
@@ -1934,8 +1938,25 @@ static double CLDObservedTime(void) {
     return -1;
 }
 
+static BOOL CLDViewIsVisiblyOnScreen(UIView *v) {
+    if (![v isKindOfClass:UIView.class] || !v.window || !v.window.isKeyWindow || v.hidden || v.alpha <= 0.05) return NO;
+    CGRect wb = v.window.bounds;
+    CGRect r = [v convertRect:v.bounds toView:v.window];
+    CGRect inter = CGRectIntersection(wb, r);
+    if (CGRectIsNull(inter) || CGRectIsEmpty(inter)) return NO;
+    CGFloat area = r.size.width * r.size.height;
+    CGFloat visArea = inter.size.width * inter.size.height;
+    return area > 0 && (visArea >= area * 0.45 || inter.size.height >= 24.0);
+}
+
+static BOOL CLDEngineIsOnScreen(id e) {
+    if (!e) return NO;
+    UIView *pv = CLDSafeKV(e, @"playerView");
+    return CLDViewIsVisiblyOnScreen(pv);
+}
+
 // Escalating seek strategies when the previous one did not move the video:
-//  1 — every candidate engine (on-screen, last played, last seen), 2 — feed VC + progress bar actions,
+//  1 — on-screen candidate engines, 2 — feed VC + progress bar actions,
 //  3 — pause → seek → play on the on-screen engine (some builds drop seeks while buffering).
 static void CLDSeekAttempt(double t, NSInteger stage) {
     if (stage <= 0) { CLDSeek(t); return; }
@@ -1944,8 +1965,9 @@ static void CLDSeekAttempt(double t, NSInteger stage) {
         NSMutableArray *cands = [NSMutableArray array];
         id p = CLDPlayingEngine(), a = gActiveEngine, l = gLastSeenEngine;
         for (id e in @[p ?: NSNull.null, a ?: NSNull.null, l ?: NSNull.null]) {
-            if (e != NSNull.null && ![cands containsObject:e]) [cands addObject:e];
+            if (e != NSNull.null && CLDEngineIsOnScreen(e) && ![cands containsObject:e]) [cands addObject:e];
         }
+        if (!cands.count && cur) [cands addObject:cur];
         BOOL any = NO;
         for (id e in cands) any |= CLDSeekEngine(e, t);
         if (!any) CLDSeekFeedVC(t);
@@ -1965,15 +1987,20 @@ static void CLDSeekAttempt(double t, NSInteger stage) {
 }
 
 static NSInteger gSeekGen = 0;
-static void CLDSeekCheck(double to, double dur, NSString *aid, NSInteger gen, NSInteger attempt, void (^done)(BOOL ok)) {
+static void CLDSeekCheck(double to, double dur, NSString *aid, NSInteger gen, NSInteger attempt, double fromTime, CFTimeInterval startWall, void (^done)(BOOL ok)) {
     static const double delays[] = { 0.24, 0.32, 0.40, 0.55 };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[MIN(attempt, 3)] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (gen != gSeekGen || ![gAweme isEqualToString:aid] || !CLDSponsorOn()) return;
+        if (gen != gSeekGen || !CLDSponsorOn()) return;
+        if (aid.length && ![gAweme isEqualToString:aid]) return;
         if (gActiveSlider.isTracking) { gSeekBusyUntil = 0; if (done) done(NO); return; }   // user took over: do not claim auto-skip
         double now = CLDObservedTime();
-        if (now >= 0 && now >= to - 0.9) { if (done) done(YES); return; }
+        double elapsed = MAX(0.0, CACurrentMediaTime() - startWall);
+        BOOL jumped = (fromTime < 0) ||
+                      (now - fromTime >= MAX(0.8, elapsed * 1.5 + 0.4)) ||
+                      (to > fromTime + 0.5 && (now - fromTime) >= (to - fromTime) * 0.6);
+        if (now >= 0 && now >= to - 0.9 && jumped) { if (done) done(YES); return; }
         if (attempt >= 3) {
-            CLDLog(@"tiktokblock: seek to %.1f s did not land (still at %.1f s)", to, now);
+            CLDLog(@"tiktokblock: seek to %.1f s did not land (from %.1f s, now %.1f s)", to, fromTime, now);
             if (done) done(NO);
             return;
         }
@@ -1981,18 +2008,21 @@ static void CLDSeekCheck(double to, double dur, NSString *aid, NSInteger gen, NS
         double target = dur > 0 ? MIN(to + 0.3 * (attempt + 1), dur - 0.15) : to + 0.3 * (attempt + 1);
         CLDSeekAttempt(target, attempt + 1);
         CLDSponsorAudioAfterSeek(1.0);
-        CLDSeekCheck(to, dur, aid, gen, attempt + 1, done);
+        CLDSponsorSpeechAfterSeek(1.0);
+        CLDSeekCheck(to, dur, aid, gen, attempt + 1, fromTime, startWall, done);
     });
 }
 
 // Seek and CONFIRM the video really moved past `to` (up to 4 strategies, ~1.5 s). `done(NO)` = it never landed.
 static void CLDSeekConfirmed(double to, double dur, NSString *aid, void (^done)(BOOL ok)) {
     NSInteger gen = ++gSeekGen;
-    gSkipAt = CACurrentMediaTime();
+    double fromTime = CLDObservedTime();
+    CFTimeInterval startWall = CACurrentMediaTime();
+    gSkipAt = startWall;
     CLDSeekAttempt(to, 0);
     CLDSponsorAudioAfterSeek(1.2);
-    if (!aid.length) { if (done) done(YES); return; }
-    CLDSeekCheck(to, dur, aid, gen, 0, done);
+    CLDSponsorSpeechAfterSeek(1.2);
+    CLDSeekCheck(to, dur, aid, gen, 0, fromTime, startWall, done);
 }
 
 // One auto-skip: seek, confirm, and only then say «Пропущено». If the player refused, offer a manual skip.
@@ -2056,6 +2086,7 @@ static void CLDEvaluateTime(double t, double dur, UIView *anchor) {
 }
 
 static void CLDSponsorTickSlider(UISlider *s) {
+    if (gSettingSlider || !CLDViewIsVisiblyOnScreen(s)) return;
     gActiveSlider = s;
     double dur = CLDSponsorCurrentDuration();
     if (dur <= 0 || s.maximumValue <= s.minimumValue) return;
@@ -2066,17 +2097,29 @@ static void CLDSponsorTickSlider(UISlider *s) {
 static void CLDSponsorPollTimerTick(void) {
     if (!CLDSponsorOn()) return;
     id e = CLDCurrentEngine();
-    // Detect video switches across Feed, Profile, Reposts, Search, and Inbox without ever wiping valid gAweme!
-    if (e && e != gLastSeenEngine) {
-        gLastSeenEngine = e;
+    static CFTimeInterval lastAwemeVerify = 0;
+    CFTimeInterval nowWall = CACurrentMediaTime();
+    BOOL switched = (e && e != gLastSeenEngine);
+    // Verify active video identity on engine switch AND periodically (recovers from cancelled swipes).
+    if (e && (switched || nowWall - lastAwemeVerify >= 0.45)) {
+        lastAwemeVerify = nowWall;
+        if (switched) gLastSeenEngine = e;
         @try {
             UIView *pv = CLDSafeKV(e, @"playerView");
-            if ([pv isKindOfClass:UIView.class] && pv.window) {
+            if (CLDViewIsVisiblyOnScreen(pv)) {
                 Class dl = NSClassFromString(@"CLDDownloader");
                 SEL f = NSSelectorFromString(@"findAwemeFromView:");
                 if ([dl respondsToSelector:f]) {
                     id aw = ((id (*)(id, SEL, id))objc_msgSend)(dl, f, pv);
-                    if (aw) CLDSponsorPrepare(aw);
+                    if (aw) {
+                        CLDSponsorPrepare(aw);
+                    } else if (switched) {
+                        // New visible engine without resolvable aweme: clear stale previous video segments.
+                        gAweme = nil;
+                        gRawSegments = nil;
+                        gMergedSegments = nil;
+                        CLDHidePillNow();
+                    }
                 }
             }
         } @catch (__unused NSException *ex) {}
@@ -2111,8 +2154,7 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
     }
     if (dur > 0) to = MIN(to, dur - 0.2);
     BOOL builtinVerified = ([sid isEqualToString:@"rubup"] || [sid isEqualToString:@"musordrop"] || [sid isEqualToString:@"natriavpn"]);
-    if (to <= now + 0.6) return;
-    if (!builtinVerified && !CLDIsSafeSkipRange(start, to, dur)) return;
+    if (to <= now + 0.6 || !CLDIsSafeSkipRange(start, to, dur)) return;
     double saved = MAX(1.0, to - now);
     if (gAweme.length) {
         CLDSponsorSegment *seg = [CLDSponsorSegment new];
@@ -2130,9 +2172,10 @@ static void CLDSponsorHeard(NSString *sid, double left, double into) {
         if (saveLocal && CLDSponsorCloudOn()) {
             CLDUploadSegmentToCloud(seg, dur, nil);
         }
+        return;   // CLDAdoptSegments already evaluates through CLDEvaluateTime with threshold & mode checks.
     }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
-    if (CLDSponsorMode() == 1) {
+    if (CLDSponsorMode() == 1 || (!builtinVerified && 0.92 < CLDSponsorThreshold())) {
         if (!(gPill && gPill.manualSkip)) CLDShowManualPill(anchor, round(start), to, saved, sid, nil);
         return;
     }
@@ -2167,9 +2210,10 @@ static void CLDSponsorPhraseHeard(NSString *phrase) {
         seg.confidence = 0.88;
         seg.verified = NO;
         CLDAdoptSegments(gAweme, @[seg], YES);
+        return;   // CLDAdoptSegments evaluates through CLDEvaluateTime with threshold & mode checks.
     }
     UIView *anchor = ((UIViewController *)gFeedVC).view;
-    if (CLDSponsorMode() == 1) {
+    if (CLDSponsorMode() == 1 || 0.88 < CLDSponsorThreshold()) {
         if (!(gPill && gPill.manualSkip)) CLDShowManualPill(anchor, round(start), to, saved, @"generic", nil);
         return;
     }
@@ -2189,22 +2233,27 @@ static void CLDSponsorAudioSync(void) {
 %hook TTVideoEngine
 - (void)play {
     %orig;
-    gActiveEngine = (id)self;
-    double d = CLDEngineTime(gActiveEngine, @"duration");
-    if (d > 0) gDuration = d;
-    if (CLDSponsorOn()) {
-        @try {
-            UIView *pv = CLDSafeKV(gActiveEngine, @"playerView");
-            if ([pv isKindOfClass:UIView.class] && pv.window) {
+    __weak id eng = (id)self;
+    dispatch_block_t work = ^{
+        id e = eng;
+        if (!e) return;
+        UIView *pv = CLDSafeKV(e, @"playerView");
+        if (!CLDViewIsVisiblyOnScreen(pv)) return;
+        gActiveEngine = e;
+        double d = CLDEngineTime(e, @"duration");
+        if (d > 0) gDuration = d;
+        if (CLDSponsorOn()) {
+            @try {
                 Class dl = NSClassFromString(@"CLDDownloader");
                 SEL f = NSSelectorFromString(@"findAwemeFromView:");
                 if ([dl respondsToSelector:f]) {
                     id aw = ((id (*)(id, SEL, id))objc_msgSend)(dl, f, pv);
                     if (aw) CLDSponsorPrepare(aw);
                 }
-            }
-        } @catch (__unused NSException *e) {}
-    }
+            } @catch (__unused NSException *ex) {}
+        }
+    };
+    if (NSThread.isMainThread) work(); else dispatch_async(dispatch_get_main_queue(), work);
 }
 %end
 %end
@@ -2230,14 +2279,16 @@ static void CLDSponsorAudioSync(void) {
         id vm = CLDSafeKV(me, @"viewModel");
         id model = CLDSafeKV(vm, @"model");
         if (!model) return;
-        if ([v isKindOfClass:UIView.class] && !v.window) {
-            // Cell may attach to window right after willDisplayCell — check once 120ms later only if actually on screen!
+        if ([v isKindOfClass:UIView.class]) {
+            if (CLDViewIsVisiblyOnScreen(v)) {
+                CLDSponsorPrepare(model);
+                return;
+            }
+            // Cell may attach or finish swiping onto screen right after willDisplayCell.
             __weak UIView *wv = v;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 UIView *vv = wv;
-                if (vv && vv.window && CGRectIntersectsRect(vv.window.bounds, [vv convertRect:vv.bounds toView:vv.window])) {
-                    CLDSponsorPrepare(model);
-                }
+                if (CLDViewIsVisiblyOnScreen(vv)) CLDSponsorPrepare(model);
             });
             return;
         }

@@ -1988,13 +1988,57 @@ static void CLDAngelWake(void) {
     if (gAngelLink.paused) gAngelLink.paused = NO;
 }
 
+static const void *kAngelSentinelKey = &kAngelSentinelKey;
+static const void *kCellFramedKey = &kCellFramedKey;
+static const void *kCellReuseGenKey = &kCellReuseGenKey;
+static const void *kAwaitingFreshImgKey = &kAwaitingFreshImgKey;
+
+@interface CLDAngelDeallocSentinel : NSObject
+@property (nonatomic, strong) CALayer *layer;
+@end
+@implementation CLDAngelDeallocSentinel
+- (void)dealloc {
+    CALayer *l = _layer;
+    _layer = nil;
+    if (!l) return;
+    if (NSThread.isMainThread) {
+        [l removeAllAnimations];
+        [l removeFromSuperlayer];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [l removeAllAnimations];
+            [l removeFromSuperlayer];
+        });
+    }
+}
+@end
+
+static UIView *CLDEnclosingCell(UIView *v) {
+    for (UIView *cur = v.superview; cur; cur = cur.superview) {
+        if ([cur isKindOfClass:UITableViewCell.class] || [cur isKindOfClass:UICollectionViewCell.class]) return cur;
+    }
+    return nil;
+}
+
+static NSUInteger CLDCellReuseGen(UIView *v) {
+    UIView *cell = CLDEnclosingCell(v);
+    return cell ? [objc_getAssociatedObject(cell, kCellReuseGenKey) unsignedIntegerValue] : 0;
+}
+
 static void CLDAngelOff(UIView *pic) {
+    CLDAngelDeallocSentinel *sen = objc_getAssociatedObject(pic, kAngelSentinelKey);
+    if (sen) {
+        sen.layer = nil;
+        objc_setAssociatedObject(pic, kAngelSentinelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
     if (g) {
+        [g removeAllAnimations];
         [g removeFromSuperlayer];
         objc_setAssociatedObject(pic, kAngelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gAngelPics removeObject:pic];
     }
+    objc_setAssociatedObject(pic, kAngelUIDKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(pic, kAngelFileKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(pic, kAngelPicKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(pic, kAngelAtKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2003,8 +2047,26 @@ static void CLDAngelOff(UIView *pic) {
 static void CLDClearAngelTree(UIView *v, int depth) {
     if (!v) return;
     CLDAngelOff(v);
+    if ([v isKindOfClass:UIImageView.class]) {
+        objc_setAssociatedObject(v, kAwaitingFreshImgKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (depth <= 0) return;
     for (UIView *sub in v.subviews) CLDClearAngelTree(sub, depth - 1);
+}
+
+static void CLDPrepareCellForReuse(UIView *cell) {
+    if (!cell) return;
+    NSUInteger gen = [objc_getAssociatedObject(cell, kCellReuseGenKey) unsignedIntegerValue] + 1;
+    objc_setAssociatedObject(cell, kCellReuseGenKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSHashTable<UIView *> *tracked = objc_getAssociatedObject(cell, kCellFramedKey);
+    if (tracked) {
+        for (UIView *pic in tracked.allObjects) {
+            CLDAngelOff(pic);
+            objc_setAssociatedObject(pic, kAwaitingFreshImgKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [tracked removeAllObjects];
+    }
+    CLDClearAngelTree(cell, 12);
 }
 
 // Puts the glow under the picture's block, on its centre, sized to it; a story ring drawn beside the picture (a
@@ -2038,7 +2100,7 @@ static void CLDAngelFollow(UIView *pic) {
     BOOL shaped = CLDPicShaped(pic);
     BOOL frameSpin = [[g valueForKey:@"cldSpin"] boolValue];
     BOOL spin = (shaped && gSpin && gEnabled) || frameSpin;
-    NSInteger sig = ((NSInteger)lround(D * 4) << 8) | (shaped ? gShape : 0) | (spin ? 64 : 0);
+    NSInteger sig = ((NSInteger)lround(D * 4) << 14) | ((NSInteger)lround(gSpinSecs * 10) << 7) | (shaped ? (gShape & 63) : 0) | (spin ? 64 : 0);
     if ([[g valueForKey:@"cldSig"] integerValue] != sig) {
         [g setValue:@(sig) forKey:@"cldSig"];
         CGFloat S = D * kAngelSpan;
@@ -2093,6 +2155,18 @@ static void CLDAngelSetFrame(UIView *pic, NSString *fid, NSString *uid) {
         b.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         CLDCapRate(b, 30);
         [rays addAnimation:b forKey:@"cld.breathe"];
+        CLDAngelDeallocSentinel *sen = [CLDAngelDeallocSentinel new];
+        sen.layer = g;
+        objc_setAssociatedObject(pic, kAngelSentinelKey, sen, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIView *cell = CLDEnclosingCell(pic);
+        if (cell) {
+            NSHashTable<UIView *> *tracked = objc_getAssociatedObject(cell, kCellFramedKey);
+            if (!tracked) {
+                tracked = [NSHashTable weakObjectsHashTable];
+                objc_setAssociatedObject(cell, kCellFramedKey, tracked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [tracked addObject:pic];
+        }
         [g addSublayer:rays];
         CAShapeLayer *rim = [CAShapeLayer layer];
         rim.name = @"cld.angelRim";
@@ -2172,12 +2246,19 @@ static void CLDShapeAvatarEx(UIView *host, UIView *inner, BOOL byURL) {
         // Frames: their own switch, same avatar test (banners never get one).
         {
             NSString *uid = CLDUIDString(gShapeUID), *file = CLDAvatarFile(iv);
+            BOOL awaitingFresh = [objc_getAssociatedObject(target, kAwaitingFreshImgKey) boolValue] ||
+                                 (iv && [objc_getAssociatedObject(iv, kAwaitingFreshImgKey) boolValue]);
+            if (uid.length) {
+                objc_setAssociatedObject(target, kAwaitingFreshImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (iv) objc_setAssociatedObject(iv, kAwaitingFreshImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                awaitingFresh = NO;
+            }
             // Never write uid->file back into gFileUIDStore here: during cell reuse, the old UIImageView URL
             // may still be attached while gShapeUID already holds the new cell's UID, poisoning future lookups.
-            if (!uid && file) uid = CLDFileUIDGet(file);
+            if (!uid && file && !awaitingFresh) uid = CLDFileUIDGet(file);
             // Your own avatar, wherever it is shown (0.99). 2.1.6: no longer behind the old self-picked frame switch
             // (always off since 2.1.4), which kept your own glow from ever being found.
-            if (!uid && file && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
+            if (!uid && file && !awaitingFresh && [CLDMyAvatarFiles() containsObject:file]) uid = CLDRegistry.shared.currentUID;
             NSString *fid = uid.length ? [CLDRegistry.shared frameIDForUID:uid] : nil;
             BOOL ok = fid.length > 0 && !CLDInBanner(target) && (!byURL || CLDURLIsAvatar(iv) == 1);
             // 2.1.19 / 2.1.22 / 2.1.31: keep weak reference to the UIImage (CLDAvatarWeakBox, never raw nonretained pointer)
@@ -2757,13 +2838,16 @@ static NSString *CLDUIDForTTKAvatar(id avatar, UIView *iv) {
 static void CLDShapeTTKAvatar(id avatar) {
     UIView *iv = CLDKV(avatar, @"avatarImageView");
     if (![iv isKindOfClass:UIView.class]) return;
+    objc_setAssociatedObject(iv, kAwaitingFreshImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSUInteger reuseGen = CLDCellReuseGen(iv);
     NSString *uid = CLDUIDForTTKAvatar(avatar, iv);
     CLDShapeAvatar(iv, nil, uid);
     __weak UIView *w = iv;
     __weak id wa = avatar;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *s = w; id a = wa;
-        if (s) CLDShapeAvatar(s, nil, a ? CLDUIDForTTKAvatar(a, s) : nil);
+        if (!s || CLDCellReuseGen(s) != reuseGen) return;
+        CLDShapeAvatar(s, nil, a ? CLDUIDForTTKAvatar(a, s) : nil);
     });
 }
 
@@ -2784,18 +2868,23 @@ static void CLDShapeTTKAvatar(id avatar) {
 static void CLDReshapeSkylight(id cell) {
     id avatar = CLDKV(cell, @"avatar");
     if (!avatar) return;
+    NSUInteger gen = [cell isKindOfClass:UIView.class] ? [objc_getAssociatedObject(cell, kCellReuseGenKey) unsignedIntegerValue] : 0;
     CLDShapeTTKAvatar(avatar);
     __weak id wa = avatar;
+    __weak UIView *wc = [cell isKindOfClass:UIView.class] ? (UIView *)cell : nil;
     for (NSNumber *t in @[@0.08, @0.2, @0.4, @0.7]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            id a = wa; if (a) CLDShapeTTKAvatar(a);
+            id a = wa; UIView *c = wc;
+            if (!a) return;
+            if (c && [objc_getAssociatedObject(c, kCellReuseGenKey) unsignedIntegerValue] != gen) return;
+            CLDShapeTTKAvatar(a);
         });
     }
 }
 
 %hook TTKInboxSkylightStoryCell
 - (void)prepareForReuse {
-    @try { CLDClearAngelTree((UIView *)self, 6); } @catch (__unused NSException *e) {}
+    @try { CLDPrepareCellForReuse((UIView *)self); } @catch (__unused NSException *e) {}
     %orig;
 }
 - (void)layoutSubviews {
@@ -2830,14 +2919,14 @@ static void CLDReshapeSkylight(id cell) {
 
 %hook UITableViewCell
 - (void)prepareForReuse {
-    if (gSocialFrames) @try { CLDClearAngelTree((UIView *)self, 6); } @catch (__unused NSException *e) {}
+    if (gSocialFrames) @try { CLDPrepareCellForReuse((UIView *)self); } @catch (__unused NSException *e) {}
     %orig;
 }
 %end
 
 %hook UICollectionViewCell
 - (void)prepareForReuse {
-    if (gSocialFrames) @try { CLDClearAngelTree((UIView *)self, 6); } @catch (__unused NSException *e) {}
+    if (gSocialFrames) @try { CLDPrepareCellForReuse((UIView *)self); } @catch (__unused NSException *e) {}
     %orig;
 }
 %end

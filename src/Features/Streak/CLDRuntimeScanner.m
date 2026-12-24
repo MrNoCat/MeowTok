@@ -5,6 +5,7 @@
 #import "CLDLogger.h"
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
+#import <dlfcn.h>
 
 // Class names are enumerated per image of TikTok's own bundle via objc_copyClassNamesForImage,
 // which does not realize unrealized classes. Never call objc_getClassList on TikTok (~110k classes),
@@ -146,11 +147,13 @@ static NSURL *CLDScanReport(void) {
                          CLD_VERSION, CLD_BUILD, info[@"CFBundleShortVersionString"] ?: @"?"]);
 
     NSString *app = [NSString stringWithFormat:@"/%@/", NSBundle.mainBundle.bundlePath.lastPathComponent];
+    Dl_info selfInfo = {0};
+    const char *selfImg = dladdr((const void *)CLDScanReport, &selfInfo) ? selfInfo.dli_fname : NULL;
     NSUInteger classes = 0, members = 0;
     uint32_t imgCount = _dyld_image_count();
     for (uint32_t i = 0; i < imgCount; i++) {
         const char *img = _dyld_get_image_name(i);
-        if (!img || !strstr(img, app.UTF8String) || strstr(img, "MeowTok.dylib") || strstr(img, "MeowTok.dylib")) continue;
+        if (!img || !strstr(img, app.UTF8String) || (selfImg && strcmp(img, selfImg) == 0) || strstr(img, "MeowTok.dylib")) continue;
         unsigned cnt = 0;
         const char **names = objc_copyClassNamesForImage(img, &cnt);
         if (!names) continue;
@@ -202,7 +205,10 @@ static NSURL *CLDScanReport(void) {
 }
 
 void CLDRuntimeScan(void (^done)(NSURL *file)) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    static dispatch_queue_t scanQueue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ scanQueue = dispatch_queue_create("com.meowtok.scanner", DISPATCH_QUEUE_SERIAL); });
+    dispatch_async(scanQueue, ^{
         NSURL *url = nil;
         @try {
             url = CLDScanReport();

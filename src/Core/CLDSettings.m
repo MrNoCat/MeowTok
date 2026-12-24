@@ -182,9 +182,16 @@ static BOOL CLDAlwaysOn(NSString *key) {
 - (BOOL)perfMode {
     int p = atomic_load_explicit(&gPerf, memory_order_relaxed);
     if (p < 0) {
+        os_unfair_lock_lock(&gCacheLock);
+        uint64_t gen = gCacheGen;
+        os_unfair_lock_unlock(&gCacheLock);
         id v = [self cachedObjectForKey:@"perf.mode"];
         p = [v respondsToSelector:@selector(boolValue)] && [v boolValue] ? 1 : 0;
-        atomic_store_explicit(&gPerf, p, memory_order_relaxed);
+        os_unfair_lock_lock(&gCacheLock);
+        if (gen == gCacheGen) {
+            atomic_store_explicit(&gPerf, p, memory_order_relaxed);
+        }
+        os_unfair_lock_unlock(&gCacheLock);
     }
     return p == 1;
 }
@@ -321,40 +328,65 @@ static BOOL CLDIsJSONValue(id v) {
     return CLDIsJSONValueDepth(v, 0);
 }
 
-static id CLDSanitizeImportedValue(NSString *k, id v) {
-    if ([k isEqualToString:kMode] && [v isKindOfClass:NSNumber.class]) {
+static BOOL CLDKeyMustBeNumber(NSString *k) {
+    if ([k hasPrefix:@"feature."] || [k hasPrefix:@"ghost."]) return YES;
+    static NSSet<NSString *> *numKeys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        numKeys = [NSSet setWithArray:@[
+            kMode, kAccent, @"font.scalePct", @"font.family", @"autoScroll.seconds",
+            @"design.style", @"accent.saturation", @"deleted.alpha", @"deleted.badge", @"deleted.style",
+            @"covers.radius", @"ui.notchLogo", @"ui.notchLogoMode", @"perf.mode",
+            @"typing.style", @"typing.speed", @"typing.delete", @"typing.caret",
+            @"newYear.palette", @"theme.newYear", @"feed.scrollAnim", @"sponsor.mode",
+            @"comments.repost", @"comments.copyNoAt", @"comments.full",
+        ]];
+    });
+    return [numKeys containsObject:k];
+}
+
+static id CLDSanitizeImportedValue(NSString *k, id v, NSDictionary *regDefaults) {
+    id defVal = regDefaults[k];
+    if (defVal) {
+        if ([defVal isKindOfClass:NSNumber.class] && ![v isKindOfClass:NSNumber.class]) return nil;
+        if ([defVal isKindOfClass:NSString.class] && ![v isKindOfClass:NSString.class]) return nil;
+        if ([defVal isKindOfClass:NSArray.class] && ![v isKindOfClass:NSArray.class]) return nil;
+        if ([defVal isKindOfClass:NSDictionary.class] && ![v isKindOfClass:NSDictionary.class]) return nil;
+    }
+    if (CLDKeyMustBeNumber(k) && ![v isKindOfClass:NSNumber.class]) return nil;
+    if ([k isEqualToString:kMode]) {
         NSInteger m = [v integerValue];
         return (m == CLDModeMaterial || m == CLDModeBlur) ? @(m) : @(CLDModeMaterial);
     }
-    if ([k isEqualToString:kAccent] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:kAccent]) {
         NSInteger a = [v integerValue];
         return (a >= CLDAccentGreen && a <= CLDAccentGraphite) ? @(a) : @(CLDAccentCloud);
     }
-    if ([k isEqualToString:@"font.scalePct"] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:@"font.scalePct"]) {
         NSInteger p = [v integerValue];
         return @(MAX(70, MIN(150, p)));
     }
-    if ([k isEqualToString:@"autoScroll.seconds"] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:@"autoScroll.seconds"]) {
         NSInteger sec = [v integerValue];
         return @(MAX(1, MIN(300, sec)));
     }
-    if ([k isEqualToString:@"design.style"] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:@"design.style"]) {
         NSInteger ds = [v integerValue];
         return @(MAX(0, MIN(3, ds)));
     }
-    if ([k isEqualToString:@"accent.saturation"] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:@"accent.saturation"]) {
         double sat = [v doubleValue];
         return @(MAX(0.0, MIN(2.0, sat)));
     }
-    if ([k isEqualToString:@"deleted.alpha"] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:@"deleted.alpha"]) {
         double al = [v doubleValue];
         return @(MAX(0.15, MIN(1.0, al)));
     }
-    if ([k isEqualToString:@"covers.radius"] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:@"covers.radius"]) {
         double r = [v doubleValue];
         return @(MAX(0.0, MIN(32.0, r)));
     }
-    if ([k isEqualToString:@"ui.notchLogoMode"] && [v isKindOfClass:NSNumber.class]) {
+    if ([k isEqualToString:@"ui.notchLogoMode"]) {
         NSInteger m = [v integerValue];
         return @(m == 1 ? 1 : 0);
     }
@@ -372,13 +404,14 @@ static id CLDSanitizeImportedValue(NSString *k, id v) {
 
 - (NSUInteger)importAll:(NSDictionary<NSString *, id> *)values {
     if (![values isKindOfClass:NSDictionary.class]) return 0;
+    NSDictionary *reg = [_db volatileDomainForName:NSRegistrationDomain] ?: @{};
     NSUInteger n = 0;
     for (NSString *k in values) {
         if (n >= 256) break;
         id v = values[k];
         if (!CLDIsSettingKey(k) || !CLDIsJSONValue(v)) continue;
-        v = CLDSanitizeImportedValue(k, v);
-        if (![NSPropertyListSerialization propertyList:v isValidForFormat:NSPropertyListBinaryFormat_v1_0]) continue;
+        v = CLDSanitizeImportedValue(k, v, reg);
+        if (!v || ![NSPropertyListSerialization propertyList:v isValidForFormat:NSPropertyListBinaryFormat_v1_0]) continue;
         [_db setObject:v forKey:k];
         n++;
     }
@@ -415,16 +448,16 @@ NSString *CLDSecretGet(NSString *account) {
     return s.length ? s : nil;
 }
 
-void CLDSecretDelete(NSString *account) {
-    if (![account isKindOfClass:NSString.class] || !account.length) return;
-    SecItemDelete((__bridge CFDictionaryRef)CLDSecretBaseQuery(account));
+BOOL CLDSecretDelete(NSString *account) {
+    if (![account isKindOfClass:NSString.class] || !account.length) return NO;
+    OSStatus st = SecItemDelete((__bridge CFDictionaryRef)CLDSecretBaseQuery(account));
+    return st == errSecSuccess || st == errSecItemNotFound;
 }
 
 BOOL CLDSecretSet(NSString *account, NSString *value) {
     if (![account isKindOfClass:NSString.class] || !account.length) return NO;
     if (!value.length) {
-        CLDSecretDelete(account);
-        return YES;
+        return CLDSecretDelete(account);
     }
     NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
     if (!data.length) return NO;

@@ -881,11 +881,12 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
         UIColor *pine2 = frostMode ? [UIColor colorWithRed:0.80 green:0.94 blue:1.00 alpha:0.56] : [UIColor colorWithRed:0.19 green:0.52 blue:0.32 alpha:0.75];
         UIColor *berryCol = [CLDTheme colorFromHex:(frostMode ? 0xBAE6FD : 0xE63946) alpha:0.88];
         CGContextSetLineCap(cg, kCGLineCapRound);
+        CGFloat centerSkip = (rw <= 395.0) ? 74.0 : 66.0;
         for (NSInteger s = 0; s < sprigs; s++) {
             CGFloat u = (s + 0.5) / (CGFloat)sprigs;
             CGPoint pt; CGFloat ang;
             CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
-            if (!compact && fabs(pt.x - rw * 0.5) < 56.0) continue;
+            if (!compact && fabs(pt.x - rw * 0.5) < centerSkip) continue;
             CGFloat len = compact ? 3.8 : 5.2;
             CGContextSetStrokeColorWithColor(cg, (s % 2 == 0 ? pine1 : pine2).CGColor);
             CGContextSetLineWidth(cg, compact ? 0.95 : 1.2);
@@ -925,7 +926,7 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
             CGFloat u = (i + 0.5) / (CGFloat)count;
             CGPoint pt; CGFloat ang;
             CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
-            if (!compact && fabs(pt.x - rw * 0.5) < 60.0) continue;
+            if (!compact && fabs(pt.x - rw * 0.5) < centerSkip + 4.0) continue;
 
             UIColor *col = [CLDTheme colorFromHex:bulbHex[(NSUInteger)(i % 5)].unsignedIntValue];
             CGFloat cr = 1, cgC = 0.8, cb = 0.4, ca = 1;
@@ -1007,7 +1008,7 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
                 CGFloat u = (i + 0.5) / (CGFloat)count;
                 CGPoint pt; CGFloat ang;
                 CLDGarlandSample(u, rw, topY, sagY, midY, &pt, &ang);
-                if (!compact && fabs(pt.x - rw * 0.5) < 60.0) continue;
+                if (!compact && fabs(pt.x - rw * 0.5) < ((rw <= 395.0) ? 78.0 : 70.0)) continue;
 
                 UIColor *col = [CLDTheme colorFromHex:bulbHex[(NSUInteger)(i % 5)].unsignedIntValue];
                 CGFloat cr = 1, cgC = 0.8, cb = 0.4, ca = 1;
@@ -1076,6 +1077,7 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         [nc addObserver:self selector:@selector(appDidBg) name:UIApplicationDidEnterBackgroundNotification object:nil];
         [nc addObserver:self selector:@selector(appWillFg) name:UIApplicationWillEnterForegroundNotification object:nil];
+        [nc addObserver:self selector:@selector(syncAnimState) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     }
     return self;
 }
@@ -1083,10 +1085,11 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 
 - (void)syncAnimState {
-    BOOL run = (self.window != nil) && !self.hidden && !_bgPaused;
+    BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
+    BOOL run = (self.window != nil) && !self.hidden && !_bgPaused && !reduce;
     float spd = run ? 1.0f : 0.0f;
-    if (_glowEvenL) _glowEvenL.speed = spd;
-    if (_glowOddL)  _glowOddL.speed = spd;
+    if (_glowEvenL) { _glowEvenL.speed = spd; if (reduce) _glowEvenL.opacity = 0.72f; }
+    if (_glowOddL)  { _glowOddL.speed = spd; if (reduce) _glowOddL.opacity = 0.72f; }
 }
 - (void)appDidBg { _bgPaused = YES; [self syncAnimState]; }
 - (void)appWillFg { _bgPaused = NO; [self syncAnimState]; }
@@ -1129,6 +1132,12 @@ static NSArray<UIImage *> *CLDNewYearGarlandBitmaps(CGFloat W, CGFloat H, NSInte
     // Just 2 GPU animations total (alternating warm twinkle, capped at 24fps for ProMotion battery life!)
     [_glowEvenL removeAnimationForKey:@"ny.tw"];
     [_glowOddL removeAnimationForKey:@"ny.tw"];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        _glowEvenL.opacity = 0.72f;
+        _glowOddL.opacity = 0.72f;
+        [self syncAnimState];
+        return;
+    }
     CFTimeInterval now = CACurrentMediaTime();
     for (int p = 0; p < 2; p++) {
         CABasicAnimation *tw = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -1325,7 +1334,7 @@ void CLDNewYearBurstAtPoint(UIView *host, CGPoint point) {
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 
 - (void)syncAnimState {
-    BOOL run = (self.window != nil) && !self.hidden && !_bgPaused;
+    BOOL run = (self.window != nil) && !self.hidden && !_bgPaused && !UIAccessibilityIsReduceMotionEnabled();
     if (_snow) {
         _snow.birthRate = run ? 1.0f : 0.0f;
         _snow.speed = run ? 1.0f : 0.0f;
@@ -1613,8 +1622,8 @@ UIView *CLDNewYearMakeLivePreviewView(void) {
     NSInteger pal = CLDNewYearPaletteIndex();
     CGFloat topInset = self.view.safeAreaInsets.top;
     // Below status bar on flat-top phones (SE/8: safeTop=20) so it never covers the clock;
-    // tucked gently around the notch/island on modern phones (safeTop>=44).
-    CGFloat wantGarY = topInset >= 44.0 ? (topInset - 14.0) : MAX(topInset + 2.0, 22.0);
+    // positioned just below the cutout/status-bar corridor on notched & Dynamic Island phones.
+    CGFloat wantGarY = topInset >= 44.0 ? MAX(32.0, topInset - 10.0) : MAX(topInset + 2.0, 22.0);
     BOOL garMoved = _garland && fabs(_garland.frame.origin.y - wantGarY) > 1.0;
 
     if (!garOn) {
@@ -1643,9 +1652,13 @@ UIView *CLDNewYearMakeLivePreviewView(void) {
 
 static CLDNewYearPassthroughWindow *gOverlayWin = nil;
 static CLDNewYearOverlayVC *gOverlayVC = nil;
+static BOOL gNYOverlayRefreshQueued = NO;
 
 void CLDNewYearRefreshGlobalOverlay(void) {
+    if (NSThread.isMainThread && gNYOverlayRefreshQueued) return;
+    gNYOverlayRefreshQueued = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
+        gNYOverlayRefreshQueued = NO;
         BOOL active = CLDNewYearEnabled() && (CLDNewYearSnowEnabled() || CLDNewYearGarlandEnabled());
         if (!active) {
             if (gOverlayWin) {
@@ -1706,6 +1719,7 @@ void CLDNewYearRefreshGlobalOverlay(void) {
     [nc addObserverForName:CLDDesignDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
     [nc addObserverForName:CLDNewYearDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
     [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
+    [nc addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:sync];
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
         CLDNewYearRefreshGlobalOverlay();
         [gOverlayVC pauseSnow:NO];

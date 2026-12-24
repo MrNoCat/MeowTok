@@ -364,14 +364,14 @@ int main(int argc, char* argv[])
 
 	bool bZipFile = ZFile::IsZipFile(strPath.c_str());
 	if (!bZipFile && !ZFile::IsFolder(strPath.c_str())) { // macho file
-		ZMachO* macho = new ZMachO();
-		if (!macho->Init(strPath.c_str())) {
+		ZMachO macho;
+		if (!macho.Init(strPath.c_str())) {
 			ZLog::ErrorV(">>> Invalid mach-o file! %s\n", strPath.c_str());
 			return -1;
 		}
 
 		if (!bAdhoc && arrDylibFiles.empty() && arrRemoveDylibNames.empty() && (strPKeyFile.empty() || strProvFile.empty())) {
-			macho->PrintInfo();
+			macho.PrintInfo();
 			return 0;
 		}
 
@@ -382,7 +382,7 @@ int main(int argc, char* argv[])
 
 		if (!arrDylibFiles.empty()) {
 			for (const string& dyLibFile : arrDylibFiles) {
-				if (!macho->InjectDylib(bWeakInject, dyLibFile.c_str())) {
+				if (!macho.InjectDylib(bWeakInject, dyLibFile.c_str())) {
 					return -1;
 				}
 			}
@@ -397,7 +397,7 @@ int main(int argc, char* argv[])
 					setDylibs.insert("@executable_path/" + name);
 				}
 			}
-			macho->RemoveDylibs(setDylibs);
+			macho.RemoveDylibs(setDylibs);
 		}
 
 		atimer.Reset();
@@ -405,7 +405,7 @@ int main(int argc, char* argv[])
 		string strInfoSHA1;
 		string strInfoSHA256;
 		string strCodeResourcesData;
-		bool bRet = macho->Sign(&zsa, bForce, strBundleId, strInfoSHA1, strInfoSHA256, strCodeResourcesData);
+		bool bRet = macho.Sign(&zsa, bForce, strBundleId, strInfoSHA1, strInfoSHA256, strCodeResourcesData);
 		atimer.PrintResult(bRet, ">>> Signed %s!", bRet ? "OK" : "Failed");
 		return bRet ? 0 : -1;
 	}

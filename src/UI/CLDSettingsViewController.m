@@ -35,6 +35,7 @@
 #import <objc/message.h>
 #import <stdatomic.h>
 UIImage *CLDAvatarFramePreview(NSInteger kind);
+UIFont *CLDModFont(CGFloat size, UIFontWeight weight);
 NSString *CLDCrashReportText(NSUInteger maxFiles);
 BOOL CLDTikTokGlassOn(void);   // CLDTikTokGlass.x
 BOOL CLDStreakClosed(void);
@@ -335,11 +336,13 @@ static UIView *CLDPlank(CGFloat angle) {
     self.picker = [UIDatePicker new];
     self.picker.datePickerMode = UIDatePickerModeTime;
     self.picker.preferredDatePickerStyle = UIDatePickerStyleWheels;
-    self.picker.locale = [NSLocale localeWithLocaleIdentifier:@"ru_RU"];   // 24 h
+    NSString *lang = CLDLang();
+    NSString *locId = [lang isEqualToString:@"en"] ? @"en_GB"
+                    : [lang isEqualToString:@"uk"] ? @"uk_UA"
+                    : [lang isEqualToString:@"be"] ? @"be_BY" : @"ru_RU";
+    self.picker.locale = [NSLocale localeWithLocaleIdentifier:locId];   // 24 h
     self.picker.minuteInterval = 5;
-    NSDateComponents *c = [NSDateComponents new];
-    c.hour = st.scheduledHour; c.minute = st.scheduledMinute;
-    self.picker.date = [[NSCalendar currentCalendar] dateFromComponents:c] ?: NSDate.date;
+    self.picker.date = [[NSCalendar currentCalendar] dateBySettingHour:st.scheduledHour minute:st.scheduledMinute second:0 ofDate:NSDate.date options:0] ?: NSDate.date;
     self.picker.tintColor = t.accentBright;
     UIButton *ok = [UIButton buttonWithType:UIButtonTypeSystem];
     [ok setTitle:CLDL(@"Готово") forState:UIControlStateNormal];
@@ -570,6 +573,16 @@ static CGFloat CLDScreenCornerRadius(void) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.glow.frame = self.view.bounds;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (previousTraitCollection &&
+        CLDTheme.shared.design == CLDDesignNothing &&
+        previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+        [self applyChrome];
+        [self setNeedsRebuild];
+    }
 }
 
 - (void)rebuildAfterEntrance {
@@ -976,7 +989,7 @@ static NSData *CLDMeowWAV(void) {
     [wav appendBytes:"data" length:4]; [wav appendBytes:&dataLen length:4]; [wav appendData:pcm];
     return wav;
 }
-static AVAudioPlayer *gMeow;
+static const void *kCatAudioKey = &kCatAudioKey;
 
 - (void)showCat {
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
@@ -1044,8 +1057,11 @@ static AVAudioPlayer *gMeow;
     ]];
     __weak UIViewController *wvc = vc;
     [close addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
-        [gMeow stop]; gMeow = nil;
-        [wvc dismissViewControllerAnimated:YES completion:nil];
+        UIViewController *s = wvc;
+        AVAudioPlayer *ap = s ? objc_getAssociatedObject(s, kCatAudioKey) : nil;
+        [ap stop];
+        if (s) objc_setAssociatedObject(s, kCatAudioKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [s dismissViewControllerAnimated:YES completion:nil];
     }] forControlEvents:UIControlEventTouchUpInside];
     UISwipeGestureRecognizer *down = [UISwipeGestureRecognizer new];
     down.direction = UISwipeGestureRecognizerDirectionDown;
@@ -1053,20 +1069,22 @@ static AVAudioPlayer *gMeow;
     [vc.view addGestureRecognizer:down];
     [self presentWhenFree:vc tries:0];
     @try {
-        gMeow = [[AVAudioPlayer alloc] initWithData:CLDMeowWAV() error:nil];
-        gMeow.volume = 0.9;
-        [gMeow play];
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:CLDMeowWAV() error:nil];
+        player.volume = 0.9;
+        if (player) {
+            objc_setAssociatedObject(vc, kCatAudioKey, player, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [player play];
+        }
     } @catch (__unused NSException *e) {}
 }
 
 - (void)dismissCat:(UIGestureRecognizer *)g {
-    [gMeow stop]; gMeow = nil;
     UIResponder *r = g.view.nextResponder;
-    if ([r isKindOfClass:UIViewController.class]) {
-        [(UIViewController *)r dismissViewControllerAnimated:YES completion:nil];
-    } else {
-        [self.presentedViewController dismissViewControllerAnimated:YES completion:nil];
-    }
+    UIViewController *target = [r isKindOfClass:UIViewController.class] ? (UIViewController *)r : self.presentedViewController;
+    AVAudioPlayer *ap = target ? objc_getAssociatedObject(target, kCatAudioKey) : nil;
+    [ap stop];
+    if (target) objc_setAssociatedObject(target, kCatAudioKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [target dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (CLDSurfaceView *)cardWithRows:(NSArray<CLDRowView *> *)rows {
@@ -1282,10 +1300,16 @@ static AVAudioPlayer *gMeow;
 // 0.38 menu: the home screen shows a tile per section (a few short contextual sections stay as
 // cards); a section page shows just its own card. While searching, home lists every section.
 - (void)addSection:(NSString *)title rows:(NSArray<CLDRowView *> *)rows {
-    if (!_pinRows) { _pinRows = [NSMutableDictionary dictionary]; _pinSections = [NSMutableDictionary dictionary]; }
-    for (CLDRowView *r in rows) {
-        if ([r isKindOfClass:CLDRowView.class] && r.tag != kGroupTag && r.titleText.length && !_pinRows[r.titleText]) {
-            _pinRows[r.titleText] = r; _pinSections[r.titleText] = title;
+    if (!self.page) {
+        NSArray<NSString *> *pinned = [self pinnedTitles];
+        if (pinned.count) {
+            if (!_pinRows) { _pinRows = [NSMutableDictionary dictionary]; _pinSections = [NSMutableDictionary dictionary]; }
+            for (CLDRowView *r in rows) {
+                if ([r isKindOfClass:CLDRowView.class] && r.tag != kGroupTag && r.titleText.length &&
+                    !_pinRows[r.titleText] && [pinned containsObject:r.titleText]) {
+                    _pinRows[r.titleText] = r; _pinSections[r.titleText] = title;
+                }
+            }
         }
     }
     if (self.page) {
@@ -1870,6 +1894,10 @@ static NSArray<NSString *> *CLDTileDefaultOrder(void) {
     NSArray *names = [self fontFamilyNames];
     NSString *famName = (fam >= 0 && fam < (NSInteger)names.count) ? names[(NSUInteger)fam] : CLDL(@"Обычный");
     UIFont *(^face)(CGFloat, UIFontWeight) = ^UIFont *(CGFloat sz, UIFontWeight w) {
+        if (fam == 4) {
+            UIFont *custom = CLDModFont(sz, w);
+            if (custom) return custom;
+        }
         UIFontDescriptor *d = [[UIFont systemFontOfSize:sz weight:w].fontDescriptor fontDescriptorWithDesign:fam >= 0 && fam < (NSInteger)designs.count ? designs[fam] : UIFontDescriptorSystemDesignDefault];
         return d ? [UIFont fontWithDescriptor:d size:sz] : [UIFont systemFontOfSize:sz weight:w];
     };
@@ -3052,8 +3080,12 @@ static const NSInteger kGroupTag = 7707;
     flush();
 }
 
+static const NSInteger kPlaceholderTag = 0x504C48;
+
 - (NSArray<CLDRowView *> *)withoutGroups:(NSArray<CLDRowView *> *)rows {
-    return [rows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(CLDRowView *r, __unused id b) { return r.tag != kGroupTag; }]];
+    return [rows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(CLDRowView *r, __unused id b) {
+        return r.tag != kGroupTag && r.tag != kPlaceholderTag;
+    }]];
 }
 
 // The page's own header (owner's reference, photo 13): «3 / 7» in a pill, the big title.
@@ -3279,7 +3311,9 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
 
 - (CLDRowView *)lazyPreview:(BOOL)needed make:(CLDRowView *(^)(void))make {
     if (needed) return make();
-    return [[CLDRowView alloc] initWithSymbol:nil title:nil subtitle:nil trailing:CLDTrailingNone];
+    CLDRowView *ph = [[CLDRowView alloc] initWithSymbol:nil title:nil subtitle:nil trailing:CLDTrailingNone];
+    ph.tag = kPlaceholderTag;
+    return ph;
 }
 - (CLDRowView *)lazyTiles:(BOOL)needed title:(NSString *)title make:(CLDRowView *(^)(void))make {
     if (needed) return make();
@@ -3496,13 +3530,13 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
             for (CLDBadgeDef *d in myDefs) if (![CLDRegistry.shared isBadgeHidden:d.bid]) shown++;
             BOOL hasCustom = NO;
             for (CLDBadgeDef *d in myDefs) if (d.custom && !d.external) hasCustom = YES;
-            [badgeRows addObjectsFromArray:@[
-                [self valueRow:@"star.circle" title:CLDL(@"Значки")
-                         value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
-                           tap:^{ [ws pickMyBadges]; }],
-                [self linkRow:@"arrow.up.arrow.down" title:CLDL(@"Порядок значков") subtitle:CLDL(@"перетащи значки в нужном порядке — видят все")
-                          tap:^{ [ws pickMyOrder]; }],
-            ]];
+            [badgeRows addObject:[self valueRow:@"star.circle" title:CLDL(@"Значки")
+                                          value:[NSString stringWithFormat:CLDL(@"%lu из %lu"), (unsigned long)shown, (unsigned long)myDefs.count]
+                                            tap:^{ [ws pickMyBadges]; }]];
+            if (myDefs.count >= 2) {
+                [badgeRows addObject:[self linkRow:@"arrow.up.arrow.down" title:CLDL(@"Порядок значков") subtitle:CLDL(@"перетащи значки в нужном порядке — видят все")
+                                               tap:^{ [ws pickMyOrder]; }]];
+            }
             if (hasCustom) {
                 [badgeRows addObject:[self linkRow:@"seal" title:CLDL(@"Свой бейдж") subtitle:CLDL(@"название, описание и картинка — видят все")
                                                tap:^{ [ws editMyCustom]; }]];
@@ -3564,9 +3598,28 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
                 [CLDSettings.shared setObject:codes[(NSUInteger)i] forKey:@"app.language"];
                 meVC.search.text = @"";
                 meVC->_wasSearching = NO;
+                meVC.subpage = nil;
                 if (meVC.page) meVC.page = CLDL(@"Оформление");
                 meVC.title = meVC.page ? @"" : @"MeowTok";
                 meVC.search.placeholder = CLDL(@"Поиск по настройкам");
+                NSArray<UIViewController *> *vcs = meVC.navigationController.viewControllers;
+                if (vcs.count > 1) {
+                    UIViewController *root = vcs.firstObject;
+                    if ([root isKindOfClass:CLDSettingsViewController.class] && root != meVC) {
+                        CLDSettingsViewController *rvc = (CLDSettingsViewController *)root;
+                        rvc.page = nil;
+                        rvc.subpage = nil;
+                        rvc.search.text = @"";
+                        rvc->_wasSearching = NO;
+                        rvc.title = @"MeowTok";
+                        rvc.search.placeholder = CLDL(@"Поиск по настройкам");
+                        [rvc applyChrome];
+                        [rvc rebuild];
+                    }
+                    if (vcs.count > 2 && root != meVC) {
+                        [meVC.navigationController setViewControllers:@[root, meVC] animated:NO];
+                    }
+                }
                 [meVC applyChrome];
                 [meVC rebuild];
             }];
@@ -3787,7 +3840,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
         [self.stack addArrangedSubview:feedSplit];
         [self.stack setCustomSpacing:18 afterView:feedSplit];
     }
-    BOOL onSponsor = liveFn(CLDL(@"SponsorBlock"));
+    BOOL onSponsor = liveFn(CLDL(@"SponsorBlock")) || onHomeSearch;
     double sbMark = onSponsor ? CLDSponsorMarkStartTime() : -1;
     double sbCur  = onSponsor ? CLDSponsorCurrentTime() : 0;
     NSMutableArray<CLDRowView *> *feedRows = [NSMutableArray arrayWithArray:@[
@@ -4020,7 +4073,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     ]];
 
     // Приватность (2.1.5: one section — the ghost first, then the passwords, data protection, unsent messages)
-    BOOL lockSet = CLDLockIsSet();
+    BOOL lockSet = CLDAppLockOn();
     [self addSection:CLDL(@"Приватность") rows:@[
         [self fn:[self toggleRow:@"eye.slash" title:CLDL(@"Призрак") subtitle:CLDL(@"не видно: прочтение, просмотр истории и видео, заход в профиль, «печатает», «в сети»") key:@"feature.ghost"]
              key:@"feature.ghost" options:@[
@@ -4515,6 +4568,7 @@ static NSMutableDictionary<NSString *, NSString *> *gFnKeys;   // page → the f
     for (NSString *fk in @[@"feature.downloads", @"feature.hideAds", @"sponsor.skip", @"feature.ghost",
                            @"feature.keepDeleted", @"video.ambient", @"feature.m3TabBar", @"feature.m3Profile",
                            @"feature.regionSpoof", @"feature.streak", @"ui.notchLogo"]) {
+        if ([fk isEqualToString:@"feature.streak"] && CLDStreakClosed()) continue;
         if ([s storedBoolForKey:fk]) activeCount++;
     }
     UIView *dot = [UIView new];
@@ -4648,6 +4702,10 @@ static BOOL CLDQueryMatches(NSArray<NSString *> *words, NSString *haystack) {
         for (UIView *s in ((CLDSurfaceView *)v).contentView.subviews) if ([s isKindOfClass:UIStackView.class]) { rows = (UIStackView *)s; break; }
         NSUInteger shown = 0;
         for (UIView *r in rows.arrangedSubviews) {
+            if (r.tag == kPlaceholderTag) {
+                r.hidden = YES;
+                continue;
+            }
             BOOL hit = !q.length || sectionHit;
             if (!hit && [r isKindOfClass:CLDRowView.class]) {
                 CLDRowView *row = (CLDRowView *)r;
@@ -4755,8 +4813,46 @@ static BOOL CLDQueryMatches(NSArray<NSString *> *words, NSString *haystack) {
     id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     NSDictionary *settings = nil;
     if ([obj isKindOfClass:NSDictionary.class]) settings = [obj[@"settings"] isKindOfClass:NSDictionary.class] ? obj[@"settings"] : obj;
+    NSString *langBefore = CLDLang();
     NSUInteger n = settings ? [CLDSettings.shared importAll:settings] : 0;
     CLDLog(@"settings import: %lu keys from %@", (unsigned long)n, url.lastPathComponent);
+    if (n > 0) {
+        BOOL langChanged = ![langBefore isEqualToString:CLDLang()];
+        [NSNotificationCenter.defaultCenter postNotificationName:CLDDesignDidChangeNotification object:nil];
+        [NSNotificationCenter.defaultCenter postNotificationName:CLDNewYearDidChangeNotification object:nil];
+        CLDNewYearRefreshGlobalOverlay();
+        if (langChanged) {
+            // Re-sync localized page/subpage titles so the current screen doesn't go blank after language import.
+            if (self.page) {
+                self.page = CLDL(@"Настройки мода");
+                self.subpage = nil;
+            }
+            self.search.placeholder = CLDL(@"Поиск по настройкам");
+            NSArray<UIViewController *> *vcs = self.navigationController.viewControllers;
+            UIViewController *root = vcs.firstObject;
+            if ([root isKindOfClass:CLDSettingsViewController.class] && root != self) {
+                CLDSettingsViewController *rvc = (CLDSettingsViewController *)root;
+                rvc.page = nil;
+                rvc.subpage = nil;
+                rvc.search.text = @"";
+                rvc->_wasSearching = NO;
+                rvc.title = @"MeowTok";
+                rvc.search.placeholder = CLDL(@"Поиск по настройкам");
+                [rvc applyChrome];
+                [rvc rebuild];
+            }
+            if (vcs.count > 2 && root && root != self) {
+                [self.navigationController setViewControllers:@[root, self] animated:NO];
+            }
+        } else {
+            for (UIViewController *vc in self.navigationController.viewControllers) {
+                if ([vc isKindOfClass:CLDSettingsViewController.class]) {
+                    [(CLDSettingsViewController *)vc applyChrome];
+                    if (vc != self) [(CLDSettingsViewController *)vc rebuild];
+                }
+            }
+        }
+    }
     [self rebuild];
     [self applyChrome];
     [CLDSheet showActionsFrom:self title:(n ? CLDL(@"Настройки загружены") : CLDL(@"Не получилось"))
@@ -6081,6 +6177,17 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     [CLDStreak.shared runScheduledPassIsManual:YES dryRun:NO completion:^(NSDictionary *summary) {
         CLDSettingsViewController *s = ws;
         if (!s) return;
+        NSString *status = [summary[@"status"] isKindOfClass:NSString.class] ? summary[@"status"] : nil;
+        if ([status isEqualToString:@"offline_deferred"] || [status isEqualToString:@"already_running"]) {
+            NSString *warnMsg = [status isEqualToString:@"offline_deferred"]
+                ? CLDL(@"Нет интернета — проверка отложена")
+                : CLDL(@"Проверка уже выполняется");
+            [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeWarning];
+            [CLDSheet showActionsFrom:s title:CLDL(@"Автоогонёк") subtitle:warnMsg actions:@[CLDL(@"Понятно")]
+                              symbols:@[@"exclamationmark.triangle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+            [s rebuild];
+            return;
+        }
         NSUInteger el = [summary[@"eligible"] unsignedIntegerValue];
         NSUInteger ac = [summary[@"active"] unsignedIntegerValue];
         NSUInteger tot = [summary[@"total"] unsignedIntegerValue];
@@ -6242,16 +6349,8 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
     }];
 }
 
-// The holder edits their own custom badge: name (never a catalog badge's), description, picture.
-- (void)editMyCustom {
-    NSString *me = [CLDRegistry.shared currentUID];
-    NSArray<CLDBadgeDef *> *customs = me ? [CLDRegistry.shared customDefsForUID:me] : @[];
-    if (!customs.count) {
-        [CLDSheet showActionsFrom:self title:CLDL(@"Мой кастомный бейдж") subtitle:CLDL(@"Кастомный бейдж выдаёт создатель meowtok. Когда он у тебя появится, здесь можно будет поменять его название, описание и картинку.")
-                          actions:@[CLDL(@"Понятно")] symbols:@[@"info.circle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
-        return;
-    }
-    CLDBadgeDef *d = customs.firstObject;
+- (void)editCustomBadgeDef:(CLDBadgeDef *)d {
+    if (!d) return;
     __weak typeof(self) ws = self;
     [CLDSheet showActionsFrom:self title:d.title subtitle:CLDL(@"Кастомный бейдж: видят все. Нельзя назвать его как обычные бейджи.")
                       actions:@[CLDL(@"Название и описание"), CLDL(@"Картинка"), CLDL(@"Градиент из двух цветов"), CLDL(@"Закрыть")]
@@ -6273,6 +6372,29 @@ static UIView *CLDStyledNickView(NSString *text, UIFont *font, CLDUserStyle *st,
         } else if (i == 1) {
             [ws whenNoSheet:^{ [ws pickCustomBadgePicture:d]; } tries:0];
         }
+    }];
+}
+
+// The holder edits their own custom badge: name (never a catalog badge's), description, picture.
+- (void)editMyCustom {
+    NSString *me = [CLDRegistry.shared currentUID];
+    NSArray<CLDBadgeDef *> *customs = me ? [CLDRegistry.shared customDefsForUID:me] : @[];
+    if (!customs.count) {
+        [CLDSheet showActionsFrom:self title:CLDL(@"Мой кастомный бейдж") subtitle:CLDL(@"Кастомный бейдж выдаёт создатель meowtok. Когда он у тебя появится, здесь можно будет поменять его название, описание и картинку.")
+                          actions:@[CLDL(@"Понятно")] symbols:@[@"info.circle"] destructive:-1 onPick:^(__unused NSInteger i) {}];
+        return;
+    }
+    if (customs.count == 1) {
+        [self editCustomBadgeDef:customs.firstObject];
+        return;
+    }
+    NSMutableArray<NSString *> *titles = [NSMutableArray arrayWithCapacity:customs.count];
+    for (CLDBadgeDef *c in customs) [titles addObject:c.title ?: c.bid ?: @"?"];
+    __weak typeof(self) ws = self;
+    [CLDSheet showOptionsFrom:self title:CLDL(@"Выбери кастомный бейдж") options:titles swatches:nil selected:-1 onPick:^(NSInteger idx) {
+        if (!ws || idx < 0 || idx >= (NSInteger)customs.count) return;
+        CLDBadgeDef *picked = customs[(NSUInteger)idx];
+        [ws whenNoSheet:^{ [ws editCustomBadgeDef:picked]; } tries:0];
     }];
 }
 
@@ -6396,6 +6518,31 @@ static BOOL CLDHasAlpha(UIImage *img) {
     NSUInteger ex = [extra isKindOfClass:NSArray.class] ? [extra count] : 0;
     return ex ? [NSString stringWithFormat:CLDL(@"%lu + %lu своих"), (unsigned long)on, (unsigned long)ex] : [NSString stringWithFormat:@"%lu/%lu", (unsigned long)on, (unsigned long)CLDSponsorIDs().count];
 }
+static BOOL CLDParseSponsorTimeToken(NSString *raw, double *outSec) {
+    NSString *s = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    s = [s stringByReplacingOccurrencesOfString:@"," withString:@"."];
+    if (!s.length) return NO;
+    if ([s containsString:@":"]) {
+        NSArray<NSString *> *hm = [s componentsSeparatedByString:@":"];
+        if (hm.count < 2 || hm.count > 3) return NO;
+        double acc = 0;
+        for (NSUInteger i = 0; i < hm.count; i++) {
+            double v = -1;
+            NSScanner *sc = [NSScanner scannerWithString:hm[i]];
+            if (![sc scanDouble:&v] || !sc.isAtEnd || v < 0) return NO;
+            if (i > 0 && v >= 60.0) return NO;
+            acc = acc * 60.0 + v;
+        }
+        *outSec = acc;
+        return YES;
+    }
+    double v = -1;
+    NSScanner *sc = [NSScanner scannerWithString:s];
+    if (![sc scanDouble:&v] || !sc.isAtEnd || v < 0) return NO;
+    *outSec = v;
+    return YES;
+}
+
 - (void)submitSponsorRangeFrom:(double)st to:(double)en {
     __weak typeof(self) ws = self;
     NSArray<NSString *> *ids = CLDSponsorIDs();
@@ -6404,11 +6551,14 @@ static BOOL CLDHasAlpha(UIImage *img) {
     [CLDSheet showOptionsFrom:self title:CLDL(@"Категория рекламы") options:names swatches:nil selected:6 onPick:^(NSInteger idx) {
         if (idx < 0 || idx >= (NSInteger)ids.count) return;
         NSString *cat = ids[(NSUInteger)idx];
-        CLDSponsorClearMarkStart();
         CLDSponsorSubmitManual(st, en, cat, ^(BOOL ok, NSString *msg) {
+            BOOL rejected = !ok && ([msg isEqualToString:CLDL(@"Сначала открой видео в ленте.")] ||
+                                    [msg isEqualToString:CLDL(@"Отрезок покрывает всё видео целиком — укажи только рекламную вставку.")]);
+            if (!rejected) CLDSponsorClearMarkStart();
             [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeWarning];
-            [CLDSheet showActionsFrom:ws title:(ok ? CLDL(@"Сегмент добавлен") : CLDL(@"Сохранено локально"))
-                             subtitle:msg actions:@[CLDL(@"Готово")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
+            NSString *title = ok ? CLDL(@"Сегмент добавлен") : (rejected ? CLDL(@"Не сохранено") : CLDL(@"Сохранено локально"));
+            [CLDSheet showActionsFrom:ws title:title
+                             subtitle:msg actions:@[CLDL(@"Готово")] symbols:@[rejected ? @"exclamationmark.triangle" : @"checkmark"] destructive:-1 onPick:^(__unused NSInteger k) {}];
             [ws rebuild];
         });
     }];
@@ -6459,13 +6609,13 @@ static BOOL CLDHasAlpha(UIImage *img) {
     [CLDSheet showTextFieldFrom:self title:CLDL(@"Отрезок рекламы (секунды)")
                     placeholder:CLDL(@"например: 12-28")
                            text:prefill onDone:^(NSString *txt) {
-        NSArray<NSString *> *parts = [[txt stringByReplacingOccurrencesOfString:@" " withString:@""] componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-–—:;/"]];
-        if (parts.count < 2) {
+        NSArray<NSString *> *parts = [[txt stringByReplacingOccurrencesOfString:@" " withString:@""] componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-–—;/"]];
+        double st = 0, en = 0;
+        if (parts.count != 2 || !CLDParseSponsorTimeToken(parts[0], &st) || !CLDParseSponsorTimeToken(parts[1], &en)) {
             [CLDSheet showActionsFrom:ws title:CLDL(@"Неверный формат") subtitle:CLDL(@"Укажи начало и конец в секундах через дефис, например 12-28.")
                               actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
             return;
         }
-        double st = [parts[0] doubleValue], en = [parts[1] doubleValue];
         if (en <= st + 0.5) {
             [CLDSheet showActionsFrom:ws title:CLDL(@"Неверный отрезок") subtitle:CLDL(@"Конец рекламы должен быть больше начала минимум на 1 секунду.")
                               actions:@[CLDL(@"Понятно")] symbols:@[@"checkmark"] destructive:-1 onPick:^(__unused NSInteger i) {}];
@@ -6612,13 +6762,18 @@ static BOOL CLDHasAlpha(UIImage *img) {
 // «Пароль на TikTok»: set (password + code word), change, or switch off — the current password first.
 // 2.1.6: the code is made on the lock's own passcode screen (keypad and dots, or a letters password), then the code
 // word that can reset it.
+BOOL CLDAppLockOn(void);
 void CLDLockCreateCode(void (^done)(NSString *code));
 - (void)editAppLock {
     __weak typeof(self) ws = self;
     void (^setNew)(void) = ^{
         CLDLockCreateCode(^(NSString *pass) {
             if (pass.length < 4) return;
+            // Persist the confirmed passcode immediately so dismissing the optional code-word sheet never silently drops it.
+            CLDLockSet(pass, nil);
+            [ws rebuild];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!ws) return;
                 [CLDSheet showTextFieldFrom:ws title:CLDL(@"Кодовое слово для сброса") placeholder:CLDL(@"запомни его") text:nil onDone:^(NSString *word) {
                     CLDLockSet(pass, word);
                     [ws rebuild];
@@ -6626,11 +6781,30 @@ void CLDLockCreateCode(void (^done)(NSString *code));
             });
         });
     };
-    if (!CLDLockIsSet()) { setNew(); return; }
+    if (!CLDAppLockOn()) {
+        if (CLDLockIsSet()) {
+            CLDLockPrompt(^{
+                [CLDSettings.shared setBool:YES forKey:@"privacy.lock"];
+                [ws rebuild];
+            });
+            return;
+        }
+        setNew();
+        return;
+    }
     [CLDSheet showActionsFrom:self title:CLDL(@"Пароль на TikTok") subtitle:CLDL(@"сначала введи текущий пароль")
                       actions:@[CLDL(@"Сменить пароль"), CLDL(@"Убрать пароль")] symbols:@[@"key", @"lock.open"] destructive:1 onPick:^(NSInteger i) {
         CLDLockPrompt(^{
-            if (i == 0) setNew(); else { CLDLockSet(nil, nil); [ws rebuild]; }
+            if (i == 0) setNew();
+            else {
+                id lockedChats = [CLDSettings.shared objectForKey:@"privacy.lockedChats"];
+                if ([lockedChats isKindOfClass:NSArray.class] && [(NSArray *)lockedChats count] > 0) {
+                    [CLDSettings.shared setBool:NO forKey:@"privacy.lock"];
+                } else {
+                    CLDLockSet(nil, nil);
+                }
+                [ws rebuild];
+            }
         });
     }];
 }
@@ -6839,9 +7013,7 @@ void CLDLockCreateCode(void (^done)(NSString *code));
             return;
         }
         NSURL *have = CLDEmojiFileFor(name);
-        if (have && CLDEmojiFileUsable(have)) { [ws useEmoji:name]; return; }
-        if (have) [NSFileManager.defaultManager removeItemAtURL:have error:nil];   // an old unusable download (0.60: 404 page / CBDT)
-        if ([name isEqualToString:@"custom"]) {
+        void (^openCustomPicker)(void) = ^{
             // 0.73 (owner: «при импорте своего шрифта эмодзи либо не открывается проводник, либо всё
             // зависает»): opened once this list is really gone (not after a fixed 0.4 s), and first the
             // font files in Files → meowtok → import — the system Files window only on request.
@@ -6858,8 +7030,26 @@ void CLDLockCreateCode(void (^done)(NSString *code));
                     [s1 presentFontPicker];
                 });
             } tries:0];
+        };
+        if ([name isEqualToString:@"custom"]) {
+            if (have && CLDEmojiFileUsable(have)) {
+                [ws whenNoSheet:^{
+                    if (!ws) return;
+                    [CLDSheet showActionsFrom:ws title:CLDL(@"Свой шрифт эмодзи") subtitle:have.lastPathComponent
+                                      actions:@[CLDL(@"Выбрать новый файл"), CLDL(@"Использовать текущий")]
+                                      symbols:@[@"folder", @"checkmark"] destructive:-1 onPick:^(NSInteger act) {
+                        if (act == 0) openCustomPicker();
+                        else if (act == 1) [ws useEmoji:@"custom"];
+                    }];
+                } tries:0];
+            } else {
+                if (have) [NSFileManager.defaultManager removeItemAtURL:have error:nil];
+                openCustomPicker();
+            }
             return;
         }
+        if (have && CLDEmojiFileUsable(have)) { [ws useEmoji:name]; return; }
+        if (have) [NSFileManager.defaultManager removeItemAtURL:have error:nil];   // an old unusable download (0.60: 404 page / CBDT)
         [ws downloadEmoji:name];
     }];
 }
@@ -6903,13 +7093,14 @@ void CLDLockCreateCode(void (^done)(NSString *code));
 + (void)installEmojiFrom:(NSURL *)src name:(NSString *)name host:(CLDSettingsViewController *)host {
     NSFileManager *fm = NSFileManager.defaultManager;
     [fm createDirectoryAtURL:CLDEmojiDir() withIntermediateDirectories:YES attributes:nil error:nil];
+    // Read into memory BEFORE deleting old emoji-<name>.* files, in case `src` itself lives in CLDEmojiDir().
+    NSData *raw = [NSData dataWithContentsOfURL:src];
+    if (!raw.length) return;
     NSString *pe = src.pathExtension.lowercaseString;
     NSString *ext = [@[@"otf", @"ttc", @"otc"] containsObject:pe] ? pe : @"ttf";
     for (NSString *e in @[@"ttf", @"otf", @"ttc", @"otc"])
         [fm removeItemAtURL:[CLDEmojiDir() URLByAppendingPathComponent:[NSString stringWithFormat:@"emoji-%@.%@", name, e]] error:nil];
     NSURL *dst = [CLDEmojiDir() URLByAppendingPathComponent:[NSString stringWithFormat:@"emoji-%@.%@", name, ext]];
-    NSData *raw = [NSData dataWithContentsOfURL:src options:NSDataReadingMappedIfSafe error:nil];
-    if (!raw) return;
     BOOL android = CLDFontIsCBDT(raw);
     CLDDownloadHUD *hud = nil;
     if (android) {
@@ -6922,7 +7113,7 @@ void CLDLockCreateCode(void (^done)(NSString *code));
         // 0.69: no gaps after ❤️ / between emoji — joiner / selector / space widths fixed (any font).
         NSData *spaced = CLDEmojiFixSpacing(conv ?: raw);
         if (spaced) conv = spaced;
-        BOOL ok = conv ? [conv writeToURL:dst atomically:YES] : [fm copyItemAtURL:src toURL:dst error:nil];
+        BOOL ok = [(conv ?: raw) writeToURL:dst atomically:YES];
         BOOL usable = ok && CLDEmojiFileUsable(dst);
         dispatch_async(dispatch_get_main_queue(), ^{
             CLDSettingsViewController *s = ws;

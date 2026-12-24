@@ -346,6 +346,7 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     for (id fid in shared) if (!m[fid]) local[fid] = @{ kDeleted: @YES };
     [CLDSettings.shared setObject:local forKey:kLocalFrames];
     _localGen++;
+    CLDAnnounceNames();
     [self schedulePublish];
 }
 - (NSDictionary *)frameDefForID:(NSString *)fid {
@@ -487,6 +488,19 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     return YES;
 }
 
+- (NSString *)scopedKey:(NSString *)base {
+    NSString *uid = [self currentUID];
+    if (!uid.length) return base;
+    NSString *scoped = [NSString stringWithFormat:@"%@.%@", base, uid];
+    NSString *migKey = [NSString stringWithFormat:@"%@.mig.%@", base, uid];
+    if (![_db objectForKey:scoped] && ![_db boolForKey:migKey]) {
+        id legacy = [_db objectForKey:base];
+        if (legacy) [_db setObject:legacy forKey:scoped];
+        [_db setBool:YES forKey:migKey];
+    }
+    return scoped;
+}
+
 - (NSDictionary *)ownFrameForUID:(NSString *)uid {
     uid = [CLDRegistry normalizeUID:uid];
     if (!uid.length || ![self canCreateOwnFrameForUID:uid]) return nil;
@@ -494,7 +508,7 @@ static NSDictionary *CLDDict(id m) { return [m isKindOfClass:NSDictionary.class]
     BOOL isMe = [uid isEqualToString:[self currentUID]];
     // For the current user, local settings always win over cached server me.json so edits apply instantly.
     if (isMe) {
-        id loc = [_db objectForKey:kOwnFrame];
+        id loc = [_db objectForKey:[self scopedKey:kOwnFrame]];
         if ([loc isKindOfClass:NSDictionary.class]) {
             if ([loc[@"_deleted"] boolValue]) return nil;
             raw = loc;
@@ -556,19 +570,21 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
 
 - (void)setLocalFramePick:(NSString *)fid {
     NSString *v = fid.length ? fid : @"_none";
-    [CLDSettings.shared setObject:v forKey:kFramePick];
+    [CLDSettings.shared setObject:v forKey:[self scopedKey:kFramePick]];
     [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:self];
 }
 
 - (void)setLocalOwnFrame:(NSDictionary *)def {
+    NSString *ownKey = [self scopedKey:kOwnFrame];
+    NSString *pickKey = [self scopedKey:kFramePick];
     if (def.count) {
-        [CLDSettings.shared setObject:def forKey:kOwnFrame];
-        [CLDSettings.shared setObject:@"_own" forKey:kFramePick];
+        [CLDSettings.shared setObject:def forKey:ownKey];
+        [CLDSettings.shared setObject:@"_own" forKey:pickKey];
     } else {
         // Explicit tombstone prevents stale social.meCache ownFrame from resurrecting a deleted frame.
-        [CLDSettings.shared setObject:@{@"_deleted": @YES} forKey:kOwnFrame];
-        if ([[_db objectForKey:kFramePick] isEqualToString:@"_own"]) {
-            [CLDSettings.shared setObject:nil forKey:kFramePick];
+        [CLDSettings.shared setObject:@{@"_deleted": @YES} forKey:ownKey];
+        if ([[_db objectForKey:pickKey] isEqualToString:@"_own"]) {
+            [CLDSettings.shared setObject:nil forKey:pickKey];
         }
     }
     [NSNotificationCenter.defaultCenter postNotificationName:CLDRegistryNamesChangedNotification object:self];
@@ -584,7 +600,7 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
     BOOL isMe = [uid isEqualToString:[self currentUID]];
     // Current user's local selection always takes priority over stale server me.json cache.
     if (isMe) {
-        id loc = [_db objectForKey:kFramePick];
+        id loc = [_db objectForKey:[self scopedKey:kFramePick]];
         if ([loc isKindOfClass:NSString.class] && [(NSString *)loc length]) pick = loc;
     }
     if (!pick.length) {
@@ -598,7 +614,7 @@ static NSString *CLDFrameVisualSig(NSDictionary *f) {
     return own ? @"_own" : nil;
 }
 - (BOOL)anyFrames {
-    id locOwn = [_db objectForKey:kOwnFrame];
+    id locOwn = [_db objectForKey:[self scopedKey:kOwnFrame]];
     if ([locOwn isKindOfClass:NSDictionary.class] && ![locOwn[@"_deleted"] boolValue] && [(NSDictionary *)locOwn count]) return YES;
     id meAll = [CLDSettings.shared objectForKey:@"social.meCache"];
     if ([meAll isKindOfClass:NSDictionary.class]) {
@@ -1161,11 +1177,19 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 }
 
 - (void)publishNow {
+    [self publishNowWithCompletion:nil];
+}
+
+- (void)publishNowWithCompletion:(void (^)(BOOL ok, NSString *status))done {
+    [self publishNowAllowRetry:YES completion:done];
+}
+
+- (void)publishNowAllowRetry:(BOOL)allowRetry completion:(void (^)(BOOL ok, NSString *status))done {
     NSString *token = [self publishToken];
     NSString *su = [self serverURL];
     NSURL *api = su.length ? [NSURL URLWithString:su] : nil;
-    if (!token.length) return;
-    if (!CLDIsSafeHTTPSURL(api)) { _publishStatus = CLDL(@"укажи «Сервер значков»"); return; }
+    if (!token.length) { if (done) done(NO, CLDL(@"нет токена")); return; }
+    if (!CLDIsSafeHTTPSURL(api)) { _publishStatus = CLDL(@"укажи «Сервер значков»"); if (done) done(NO, _publishStatus); return; }
     _publishStatus = CLDL(@"публикуется…");
     NSUInteger gen = _localGen;
     NSDictionary *sent = self.mergedMap;
@@ -1175,17 +1199,57 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
     r.HTTPBody = [[self exportJSON] dataUsingEncoding:NSUTF8StringEncoding];
     [r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
     [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    @synchronized (self) {
+        if (sBadgesETag.length) [r setValue:sBadgesETag forHTTPHeaderField:@"If-Match"];
+    }
     __weak typeof(self) ws = self;
     [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSString *newETag = ([j isKindOfClass:NSDictionary.class] && [j[@"etag"] isKindOfClass:NSString.class]) ? j[@"etag"] : nil;
+        if (code == 412 && allowRetry) {
+            // Concurrent update on server: fetch latest badges.json, re-merge local diffs, and retry once.
+            CLDLog(@"registry: publish got 412 conflict — refreshing and retrying");
+            NSMutableURLRequest *getReq = [NSMutableURLRequest requestWithURL:api cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+            [[NSURLSession.sharedSession dataTaskWithRequest:getReq completionHandler:^(NSData *gd, NSURLResponse *gr, __unused NSError *ge) {
+                NSHTTPURLResponse *gh = [gr isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)gr : nil;
+                id gj = (gd && gh.statusCode == 200) ? [NSJSONSerialization JSONObjectWithData:gd options:0 error:nil] : nil;
+                NSString *freshETag = gh.allHeaderFields[@"ETag"] ?: gh.allHeaderFields[@"etag"] ?: newETag;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    CLDRegistry *s = ws;
+                    if (!s) return;
+                    @synchronized (s) {
+                        if ([freshETag isKindOfClass:NSString.class] && freshETag.length) sBadgesETag = freshETag;
+                        s->_lastFeed = nil;
+                    }
+                    if ([gj isKindOfClass:NSDictionary.class]) {
+                        NSMutableDictionary *clean = [NSMutableDictionary dictionary];
+                        [(NSDictionary *)gj enumerateKeysAndObjectsUsingBlock:^(id k, id v, __unused BOOL *stop) {
+                            if (![k isKindOfClass:NSString.class] || [k hasPrefix:@"_"]) return;
+                            NSString *u = [CLDRegistry normalizeUID:k];
+                            if (u && [v isKindOfClass:NSDictionary.class]) clean[u] = v;
+                        }];
+                        NSDictionary *rawFrames = [((NSDictionary *)gj)[@"_frames"] isKindOfClass:NSDictionary.class] ? ((NSDictionary *)gj)[@"_frames"] : @{};
+                        [CLDSettings.shared setQuietObject:rawFrames forKey:kSharedFrames];
+                        [CLDSettings.shared setQuietObject:clean forKey:kSharedMap];
+                    }
+                    [s publishNowAllowRetry:NO completion:done];
+                });
+            }] resume];
+            return;
+        }
         NSString *status = code == 200 ? CLDL(@"опубликовано")
             : code == 401 ? CLDL(@"ошибка: токен не подходит")
+            : code == 403 ? CLDL(@"ошибка: нужен токен владельца")
             : [NSString stringWithFormat:CLDL(@"ошибка %ld"), (long)code];
         dispatch_async(dispatch_get_main_queue(), ^{
             CLDRegistry *s = ws;
             if (!s) return;
             s->_publishStatus = status;
             CLDLog(@"registry: publish %@", status);
+            if (code == 200 && newETag.length) {
+                @synchronized (s) { sBadgesETag = newETag; }
+            }
             // On the server now: it is the shared list, and nothing is left unpublished
             // (unless edited again meanwhile — that goes out with the next publish).
             if (code == 200 && s->_localGen == gen) {
@@ -1196,6 +1260,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
                 @synchronized (s) { s->_lastFeed = nil; }
             }
             [NSNotificationCenter.defaultCenter postNotificationName:CLDSettingsDidChangeNotification object:nil];
+            if (done) done(code == 200, status);
         });
     }] resume];
 }
@@ -1203,20 +1268,21 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
 #pragma mark - own display choice
 
 - (BOOL)isBadgeHidden:(NSString *)bid {
-    NSArray *h = [_db arrayForKey:kHidden];
+    NSArray *h = [_db arrayForKey:[self scopedKey:kHidden]];
     return bid && [h containsObject:bid];
 }
 
 - (void)setBadge:(NSString *)bid hidden:(BOOL)hidden {
     if (!bid) return;
-    NSMutableArray *h = [[_db arrayForKey:kHidden] ?: @[] mutableCopy];
+    NSString *key = [self scopedKey:kHidden];
+    NSMutableArray *h = [[_db arrayForKey:key] ?: @[] mutableCopy];
     [h removeObject:bid];
     if (hidden) [h addObject:bid];
-    [CLDSettings.shared setObject:h forKey:kHidden];
+    [CLDSettings.shared setObject:h forKey:key];
 }
 
 - (NSString *)pickedGradient {
-    id n = [_db objectForKey:kGradPick];
+    id n = [_db objectForKey:[self scopedKey:kGradPick]];
     return [n isKindOfClass:NSString.class] && [(NSString *)n length] ? n : nil;
 }
 
@@ -1228,13 +1294,17 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
             double gt = d.grantedAt.timeIntervalSince1970;
             if (gt + 1.0 > now) now = gt + 1.0;
         }
+        [CLDSettings.shared setQuietObject:@(!bid.length) forKey:[@"social.gpCleared." stringByAppendingString:me]];
     }
-    [_db setObject:@(now) forKey:kGradPickAt];
-    [CLDSettings.shared setObject:bid ?: @"" forKey:kGradPick];
+    [_db setObject:@(now) forKey:[self scopedKey:kGradPickAt]];
+    [CLDSettings.shared setObject:bid ?: @"" forKey:[self scopedKey:kGradPick]];
 }
 
-- (BOOL)nickGradientOn { return [_db objectForKey:kGradOn] ? [_db boolForKey:kGradOn] : YES; }
-- (void)setNickGradientOn:(BOOL)on { [CLDSettings.shared setBool:on forKey:kGradOn]; }
+- (BOOL)nickGradientOn {
+    NSString *key = [self scopedKey:kGradOn];
+    return [_db objectForKey:key] ? [_db boolForKey:key] : YES;
+}
+- (void)setNickGradientOn:(BOOL)on { [CLDSettings.shared setBool:on forKey:[self scopedKey:kGradOn]]; }
 
 #pragma mark - styles
 
@@ -1319,7 +1389,7 @@ void CLDAvatarLearnUser(id user, NSString *uid);   // CLDAvatarHook.x (0.105): a
         if (![self nickGradientOn]) grad = nil;
         else {
             NSString *pick = [self pickedGradient];
-            double pickAt = [_db doubleForKey:kGradPickAt];
+            double pickAt = [_db doubleForKey:[self scopedKey:kGradPickAt]];
             for (CLDBadgeDef *d in all) {
                 if (!d.external && [d.bid isEqualToString:pick]) {
                     // Explicit user pick always wins unless a DIFFERENT badge was granted strictly later (>30s after pick)

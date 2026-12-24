@@ -129,14 +129,21 @@ struct GHRelease: Decodable, Identifiable, Hashable {
         return hex
     }
 
+    private static func isValidVersionToken(_ s: String) -> Bool {
+        s.range(of: #"^\d+(\.\d+){1,3}(-[A-Za-z0-9.]+)?$"#, options: .regularExpression) != nil
+    }
+
     var patcherVersion: String? {
-        if let f = field("patcher"), !f.isEmpty { return f }
+        if let f = field("patcher:"), !f.isEmpty, Self.isValidVersionToken(f) { return f }
         guard let name = patcherIPA?.name else { return nil }
         let re = try? NSRegularExpression(pattern: "(\\d+\\.\\d+(?:\\.\\d+)?)")
         let m = re?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name))
         return m.flatMap { Range($0.range(at: 1), in: name) }.map { String(name[$0]) }
     }
-    var tiktokVersion: String? { field("tiktok") }
+    var tiktokVersion: String? {
+        guard let f = field("tiktok:"), !f.isEmpty else { return nil }
+        return f
+    }
 
     var statusVersion: String { displayVersion.flatMap { $0.isEmpty ? nil : $0 } ?? baseVersion }
 
@@ -253,14 +260,14 @@ enum ReleaseFeed {
         return decoded
     }
 
-    static func decode(_ data: Data) throws -> [GHRelease] {
+    static func decode(_ data: Data, updateTikTokIPA: Bool = true) throws -> [GHRelease] {
         let dec = JSONDecoder()
         dec.keyDecodingStrategy = .convertFromSnakeCase
         dec.dateDecodingStrategy = .iso8601
         let all = try dec.decode([GHRelease].self, from: data)
             .filter { !$0.draft }
             .sorted { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }
-        if let found = all.compactMap(\.tiktokIPA).first {
+        if updateTikTokIPA, let found = all.compactMap(\.tiktokIPA).first {
             latestTikTokIPA = found
         }
         return all.filter { $0.modPackage != nil }
@@ -269,10 +276,10 @@ enum ReleaseFeed {
 
 enum VersionOrder {
     static func isNewer(_ a: String, than b: String) -> Bool {
-        let aParts = a.split(separator: "-", maxSplits: 1)
-        let bParts = b.split(separator: "-", maxSplits: 1)
-        let pa = aParts[0].split(separator: ".")
-        let pb = bParts[0].split(separator: ".")
+        let aParts = a.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let bParts = b.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let pa = (aParts.first ?? "").split(separator: ".")
+        let pb = (bParts.first ?? "").split(separator: ".")
         for i in 0..<max(pa.count, pb.count) {
             let x = i < pa.count ? String(pa[i]) : "0"
             let y = i < pb.count ? String(pb[i]) : "0"
@@ -286,6 +293,18 @@ enum VersionOrder {
         let aPre = aParts.count > 1 ? String(aParts[1]) : ""
         let bPre = bParts.count > 1 ? String(bParts[1]) : ""
         if aPre.isEmpty != bPre.isEmpty { return aPre.isEmpty }
-        return aPre > bPre
+        let sa = aPre.split(separator: ".")
+        let sb = bPre.split(separator: ".")
+        for i in 0..<max(sa.count, sb.count) {
+            if i >= sa.count { return false }
+            if i >= sb.count { return true }
+            let x = String(sa[i]), y = String(sb[i])
+            if let nx = Int(x), let ny = Int(y) {
+                if nx != ny { return nx > ny }
+            } else if x != y {
+                return x > y
+            }
+        }
+        return false
     }
 }

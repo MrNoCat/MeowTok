@@ -90,7 +90,7 @@ def _validate_github_repo(repo: str) -> str:
     return repo
 
 
-def _validate_https_url_with_ip(url: str) -> Tuple[str, str]:
+def _validate_https_url_with_ips(url: str) -> Tuple[str, List[str]]:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme.lower() != "https":
         raise ValueError(f"Refusing non-HTTPS URL scheme: {parsed.scheme!r}")
@@ -106,7 +106,7 @@ def _validate_https_url_with_ip(url: str) -> Tuple[str, str]:
         raise RuntimeError(f"DNS lookup failed for {host}: {e}") from e
     if not infos:
         raise RuntimeError(f"No DNS records resolved for {host}")
-    pinned_ip = None
+    pinned_ips: List[str] = []
     for _fam, _type, _proto, _canon, sockaddr in infos:
         ip = ipaddress.ip_address(sockaddr[0])
         ip_check = getattr(ip, "ipv4_mapped", None) or ip
@@ -120,25 +120,41 @@ def _validate_https_url_with_ip(url: str) -> Tuple[str, str]:
             or ip_check.is_unspecified
         ):
             raise ValueError(f"Refusing non-global IP address for {host}: {ip}")
-        if pinned_ip is None:
-            pinned_ip = str(ip)
-    assert pinned_ip is not None
-    return url, pinned_ip
+        ip_s = str(ip)
+        if ip_s not in pinned_ips:
+            pinned_ips.append(ip_s)
+    if not pinned_ips:
+        raise RuntimeError(f"No valid global IP addresses resolved for {host}")
+    return url, pinned_ips
+
+
+def _validate_https_url_with_ip(url: str) -> Tuple[str, str]:
+    validated, ips = _validate_https_url_with_ips(url)
+    return validated, ips[0]
 
 
 def _validate_https_url(url: str) -> str:
-    validated, _ip = _validate_https_url_with_ip(url)
+    validated, _ips = _validate_https_url_with_ips(url)
     return validated
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    def __init__(self, host, port=None, *, pinned_ip: Optional[str] = None, **kwargs):
+    def __init__(self, host, port=None, *, pinned_ips: Optional[List[str]] = None, **kwargs):
         super().__init__(host, port=port, **kwargs)
-        self._pinned_ip = pinned_ip
+        self._pinned_ips = pinned_ips or []
 
     def connect(self):
-        target_host = self._pinned_ip or self.host
-        sock = socket.create_connection((target_host, self.port), self.timeout, self.source_address)
+        targets = self._pinned_ips if self._pinned_ips else [self.host]
+        last_err: Optional[OSError] = None
+        sock = None
+        for target_host in targets:
+            try:
+                sock = socket.create_connection((target_host, self.port), self.timeout, self.source_address)
+                break
+            except OSError as e:
+                last_err = e
+        if sock is None:
+            raise last_err or OSError(f"Failed to connect to {self.host}")
         if self._tunnel_host:
             self.sock = sock
             self._tunnel()
@@ -146,7 +162,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, pinned_ips: Dict[str, str]):
+    def __init__(self, pinned_ips: Dict[str, List[str]]):
         super().__init__(context=ssl.create_default_context())
         self._pinned_ips = pinned_ips
 
@@ -156,27 +172,27 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         pinned = self._pinned_ips.get(host)
 
         def _factory(h, **kw):
-            return _PinnedHTTPSConnection(h, pinned_ip=pinned, **kw)
+            return _PinnedHTTPSConnection(h, pinned_ips=pinned, **kw)
 
         return self.do_open(_factory, req)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def __init__(self, pinned_ips: Dict[str, str]):
+    def __init__(self, pinned_ips: Dict[str, List[str]]):
         super().__init__()
         self._pinned_ips = pinned_ips
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _url, ip = _validate_https_url_with_ip(newurl)
+        _url, ips = _validate_https_url_with_ips(newurl)
         host = (urllib.parse.urlparse(newurl).hostname or "").strip().lower()
-        self._pinned_ips[host] = ip
+        self._pinned_ips[host] = ips
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _safe_urlopen(req: urllib.request.Request, timeout: int):
-    _url, ip = _validate_https_url_with_ip(req.full_url)
+    _url, ips = _validate_https_url_with_ips(req.full_url)
     host = (urllib.parse.urlparse(req.full_url).hostname or "").strip().lower()
-    pinned_ips = {host: ip}
+    pinned_ips = {host: ips}
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _PinnedHTTPSHandler(pinned_ips),
@@ -295,6 +311,7 @@ def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
                 if target == root:
                     raise ValueError(f"Unsafe zip file path targeting root: {fname!r}")
                 os.makedirs(os.path.dirname(target), exist_ok=True)
+                eff_comp = max(1, int(info.compress_size)) if info.compress_type != zipfile.ZIP_STORED else int(info.compress_size)
                 compressed_bytes += max(1, int(info.compress_size))
                 entry_bytes = 0
                 with zf.open(info, "r") as src, open(target, "wb") as dst:
@@ -308,7 +325,7 @@ def _extract_zip_preserve_perms(zip_path: str, dest_dir: str) -> None:
                             raise ValueError("Archive entry exceeds single-file uncompressed limit")
                         if extracted_bytes > MAX_ZIP_BYTES:
                             raise ValueError("Archive exceeds maximum uncompressed size limit")
-                        if info.compress_size > 0 and entry_bytes > (16 * 1024 * 1024) and (entry_bytes / info.compress_size) > 100:
+                        if eff_comp > 0 and entry_bytes > (16 * 1024 * 1024) and (entry_bytes / eff_comp) > 100:
                             raise ValueError("Archive entry has suspicious compression ratio (possible Zip Bomb)")
                         if extracted_bytes > (64 * 1024 * 1024) and (extracted_bytes / compressed_bytes) > 100:
                             raise ValueError("Archive aggregate compression ratio exceeds limit (possible Zip Bomb)")
@@ -330,31 +347,42 @@ def _pack_ipa(payload_parent: str, output_ipa: str, on_progress: Optional[Callab
             all_files.append((full, rel))
             total_bytes += os.path.getsize(full)
 
-    os.makedirs(os.path.dirname(os.path.abspath(output_ipa)), exist_ok=True)
+    out_dir = os.path.dirname(os.path.abspath(output_ipa))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_ipa = tempfile.mkstemp(prefix=".meowtok_pack_", suffix=".ipa", dir=out_dir)
+    os.close(fd)
     written = 0
-    with zipfile.ZipFile(output_ipa, "w", allowZip64=True) as zf:
-        for full, rel in all_files:
-            ext = os.path.splitext(rel)[1].lower()
-            comp = zipfile.ZIP_STORED if ext in STORED_EXTS else zipfile.ZIP_DEFLATED
-            zi = zipfile.ZipInfo(rel)
-            zi.create_system = 3  # Unix
-            # Detect Mach-O binary so iOS keeps executable bit (+x)
-            is_exec = False
-            try:
-                with open(full, "rb") as f:
-                    head = f.read(4)
-                if head in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
-                    is_exec = True
-            except OSError:
-                pass
-            mode = 0o100755 if is_exec else 0o100644
-            zi.external_attr = (mode & 0xFFFF) << 16
-            zi.compress_type = comp
-            with open(full, "rb") as src, zf.open(zi, "w", force_zip64=True) as dst:
-                shutil.copyfileobj(src, dst, length=1024 * 1024)
-            written += os.path.getsize(full)
-            if on_progress and total_bytes > 0:
-                on_progress(written, total_bytes)
+    try:
+        with zipfile.ZipFile(tmp_ipa, "w", allowZip64=True) as zf:
+            for full, rel in all_files:
+                ext = os.path.splitext(rel)[1].lower()
+                comp = zipfile.ZIP_STORED if ext in STORED_EXTS else zipfile.ZIP_DEFLATED
+                zi = zipfile.ZipInfo(rel)
+                zi.create_system = 3  # Unix
+                # Detect Mach-O binary so iOS keeps executable bit (+x)
+                is_exec = False
+                try:
+                    with open(full, "rb") as f:
+                        head = f.read(4)
+                    if head in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+                        is_exec = True
+                except OSError:
+                    pass
+                mode = 0o100755 if is_exec else 0o100644
+                zi.external_attr = (mode & 0xFFFF) << 16
+                zi.compress_type = comp
+                with open(full, "rb") as src, zf.open(zi, "w", force_zip64=True) as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+                written += os.path.getsize(full)
+                if on_progress and total_bytes > 0:
+                    on_progress(written, total_bytes)
+        os.replace(tmp_ipa, output_ipa)
+    except Exception:
+        try:
+            os.remove(tmp_ipa)
+        except OSError:
+            pass
+        raise
 
 
 def _apply_icons(app_dir: Path, plist: dict, icons_dir: Path) -> List[str]:
@@ -365,7 +393,7 @@ def _apply_icons(app_dir: Path, plist: dict, icons_dir: Path) -> List[str]:
         return []
     for f in pngs:
         shutil.copy2(icons_dir / f, app_dir / f)
-    names = sorted({re.sub(r"@[23]x\.png$", "", f) for f in pngs})
+    names = sorted({re.sub(r"(?:@[23]x)?\.png$", "", f) for f in pngs})
     alt = {
         n.replace("cld_icon_", ""): {"CFBundleIconFiles": [n], "UIPrerenderedIcon": False}
         for n in names

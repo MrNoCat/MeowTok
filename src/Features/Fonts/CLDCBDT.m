@@ -216,14 +216,15 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
             return nil;
         }
     }
-    // typical height → strike size
+    // typical height → strike size (compute median strictly over positive heights to avoid typ == 0 -> ppem == 1 overflow)
     uint32_t hist[256] = {0}, count = 0;
-    for (uint32_t g = 0; g < N; g++) if (pngLen[g]) { hist[gh[g]]++; count++; }
+    for (uint32_t g = 0; g < N; g++) if (pngLen[g] && gh[g] > 0) { hist[gh[g]]++; count++; }
     if (!count) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
     uint32_t acc = 0, typ = 0;
-    for (int h = 0; h < 256; h++) { acc += hist[h]; if (acc * 2 >= count) { typ = (uint32_t)h; break; } }
-    uint16_t ppem = (uint16_t)MAX(1, lround(typ / 0.92));
-    int16_t originY = (int16_t)-lround(0.10 * ppem);
+    for (int h = 1; h < 256; h++) { acc += hist[h]; if (acc * 2 >= count) { typ = (uint32_t)h; break; } }
+    if (typ == 0) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
+    uint16_t ppem = (uint16_t)MAX(1L, MIN(65535L, lround(typ / 0.92)));
+    int16_t originY = (int16_t)MAX(-32768L, MIN(32767L, -lround(0.10 * ppem)));
     // sbix
     NSMutableData *sbix = [NSMutableData data];
     W16(sbix, 1); W16(sbix, 1); W32(sbix, 1); W32(sbix, 12);
@@ -247,7 +248,10 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     for (uint32_t g = 0; g < N; g++) {
         uint32_t i = g < nH ? g : (uint32_t)nH - 1;
         uint16_t adv = (uint16_t)(nH && 4 * i + 2 <= hmtx->len ? U16(b + hmtx->off + 4 * i) : upem);
-        if (pngLen[g]) adv = (uint16_t)lround((double)upem * gw[g] / ppem);
+        if (pngLen[g]) {
+            long rawAdv = lround((double)upem * gw[g] / ppem);
+            adv = (uint16_t)MAX(0L, MIN(65535L, rawAdv));
+        }
         maxAdv = MAX(maxAdv, adv);
         W16(hm, adv); W16(hm, 0);
     }
@@ -261,17 +265,24 @@ NSData *CLDConvertCBDTToSbix(NSData *font) {
     NSMutableData *glyf = [NSMutableData data];
     uint32_t *starts = calloc((size_t)N + 1, 4);
     if (!starts) { free(tabs); free(pngOff); free(pngLen); free(gw); free(gh); return nil; }
-    int16_t yLow = (int16_t)lround((double)originY * upem / ppem), bxMax = 0, byMin = 0, byMax = 0;
+    long yLowRaw = lround((double)originY * upem / ppem);
+    int16_t yLow = (int16_t)MAX(-32768L, MIN(32767L, yLowRaw)), bxMax = 0, byMin = 0, byMax = 0;
     for (uint32_t g = 0; g < N; g++) {
         starts[g] = (uint32_t)glyf.length;
         if (!pngLen[g]) continue;
-        int16_t x1 = (int16_t)lround((double)upem * gw[g] / ppem), y0 = yLow, y1 = (int16_t)(yLow + lround((double)upem * gh[g] / ppem));
+        long x1Raw = lround((double)upem * gw[g] / ppem);
+        long y1Raw = (long)yLow + lround((double)upem * gh[g] / ppem);
+        int16_t x1 = (int16_t)MAX(0L, MIN(32767L, x1Raw));
+        int16_t y0 = yLow;
+        int16_t y1 = (int16_t)MAX((long)y0, MIN(32767L, y1Raw));
+        long dyRaw = (long)y1 - (long)y0;
+        if (dyRaw > 32767L) { y1 = (int16_t)(y0 + 32767); dyRaw = 32767L; }
         W16(glyf, 1); W16(glyf, 0); W16(glyf, (uint16_t)y0); W16(glyf, (uint16_t)x1); W16(glyf, (uint16_t)y1);   // 1 contour + box
         W16(glyf, 1); W16(glyf, 0);                                                                              // endPts {1}, no instructions
         uint8_t fl[2] = {1, 1};                                                                                  // 2 on-curve points, 16-bit deltas
         [glyf appendBytes:fl length:2];
         W16(glyf, 0); W16(glyf, (uint16_t)x1);                                                                    // x: 0 → x1
-        W16(glyf, (uint16_t)y0); W16(glyf, (uint16_t)(y1 - y0));                                                  // y: y0 → y1
+        W16(glyf, (uint16_t)y0); W16(glyf, (uint16_t)(int16_t)dyRaw);                                             // y: y0 → y1
         bxMax = MAX(bxMax, x1); byMin = MIN(byMin, y0); byMax = MAX(byMax, y1);
     }
     starts[N] = (uint32_t)glyf.length;

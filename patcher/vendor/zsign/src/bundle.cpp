@@ -675,8 +675,10 @@ bool ZBundle::ModifyBundleInfo(const string& strBundleId, const string& strBundl
 	if (!strBundleId.empty()) {
 		string strOldBundleId = jvInfo["CFBundleIdentifier"];
 		jvInfo["CFBundleIdentifier"] = strBundleId;
-		ZLog::PrintV(">>> BundleId: \t%s -> %s\n", strOldBundleId.c_str(), strBundleId.c_str());
-		ModifyPluginsBundleId(strOldBundleId, strBundleId);
+		ZLog::PrintV(">>> BundleId: \t%s -> %s, Plugin\n", strOldBundleId.c_str(), strBundleId.c_str());
+		if (strOldBundleId != strBundleId) {
+			ModifyPluginsBundleId(strOldBundleId, strBundleId);
+		}
 	}
 
 	if (!strDisplayName.empty()) {
@@ -916,6 +918,9 @@ bool ZBundle::SignFolder(list<ZSignAsset>* pSignAssets,
 						bool bEnableCache,
 						bool bRemoveProvision)
 {
+	if (NULL == pSignAssets || pSignAssets->empty()) {
+		return false;
+	}
 	m_pSignAssets = pSignAssets;
 	return SignFolder(&m_pSignAssets->front(), strFolder, strBundleId, strBundleVersion, strDisplayName, arrInjectDylibs, arrRemoveDylibNames, bForce, bWeakInject, bEnableCache, bRemoveProvision);
 }

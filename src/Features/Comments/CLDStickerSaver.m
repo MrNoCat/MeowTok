@@ -14,6 +14,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "CLDLogger.h"
 #import "CLDSettings.h"
+#import "CLDSafeKV.h"
 #import <objc/message.h>
 
 // 0.84 (owner: «видео стикеры или даже просто анимированные качаются фотом — пофикси наконец»): the
@@ -42,7 +43,10 @@ NSArray<UIImage *> *CLDFramesOfImage(id img, NSArray<NSNumber *> **delays) {
     else if ([img respondsToSelector:cntB] && [img respondsToSelector:atB]) n = ((NSUInteger (*)(id, SEL))objc_msgSend)(img, cntB);
     if (n < 2) return nil;
     double total = 0;
-    if (!yy) { @try { total = [[img valueForKey:@"allFramesDuration"] doubleValue]; } @catch (__unused NSException *e) {} }
+    if (!yy) {
+        id durObj = CLDSafeKV(img, @"allFramesDuration");
+        if ([durObj respondsToSelector:@selector(doubleValue)]) total = [durObj doubleValue];
+    }
     NSMutableArray *frames = [NSMutableArray array], *ds = [NSMutableArray array];
     for (NSUInteger i = 0; i < MIN(n, (NSUInteger)600); i++) {
         @autoreleasepool {
@@ -51,9 +55,13 @@ NSArray<UIImage *> *CLDFramesOfImage(id img, NSArray<NSNumber *> **delays) {
             double d = 0;
             if (yy && [img respondsToSelector:durA]) d = ((NSTimeInterval (*)(id, SEL, NSUInteger))objc_msgSend)(img, durA, i);
             if (!fi && f) {
-                @try { fi = [f valueForKey:@"image"]; } @catch (__unused NSException *e) {}
-                @try { d = [[f valueForKey:@"duration"] doubleValue]; } @catch (__unused NSException *e) {}
-                if (d <= 0) { @try { d = [[f valueForKey:@"delay"] doubleValue]; } @catch (__unused NSException *e) {} }
+                fi = CLDSafeKV(f, @"image");
+                id dur = CLDSafeKV(f, @"duration");
+                if ([dur respondsToSelector:@selector(doubleValue)]) d = [dur doubleValue];
+                if (d <= 0) {
+                    id del = CLDSafeKV(f, @"delay");
+                    if ([del respondsToSelector:@selector(doubleValue)]) d = [del doubleValue];
+                }
             }
             if (![fi isKindOfClass:UIImage.class]) continue;
             [frames addObject:fi];
@@ -107,20 +115,29 @@ static NSArray<UIImage *> *CLDImageFrames(NSData *d, NSArray<NSNumber *> **delay
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, NULL);
     if (!src) return nil;
     size_t n = MIN(CGImageSourceGetCount(src), (size_t)600);
+    // Bound decoded frames (<= 180) and pixel dimension (<= 720 px) to prevent jetsam OOM on large animated stickers.
+    size_t step = n > 180 ? (n + 179) / 180 : 1;
+    NSDictionary *thumbOpts = @{
+        (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (id)kCGImageSourceThumbnailMaxPixelSize: @720,
+        (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+    };
     NSMutableArray *frames = [NSMutableArray array], *ds = [NSMutableArray array];
-    for (size_t i = 0; i < n; i++) {
-        CGImageRef cg = CGImageSourceCreateImageAtIndex(src, i, NULL);
-        if (!cg) continue;
-        [frames addObject:[UIImage imageWithCGImage:cg]];
-        CGImageRelease(cg);
-        double delay = 0.1;
-        NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, i, NULL));
-        for (NSString *k in @[(id)kCGImagePropertyGIFDictionary, (id)kCGImagePropertyPNGDictionary, @"{WebP}"]) {
-            NSDictionary *sub = p[k];
-            NSNumber *v = sub[@"UnclampedDelayTime"] ?: sub[@"DelayTime"];
-            if ([v isKindOfClass:NSNumber.class] && v.doubleValue > 0.005) { delay = v.doubleValue; break; }
+    for (size_t i = 0; i < n; i += step) {
+        @autoreleasepool {
+            CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, i, (__bridge CFDictionaryRef)thumbOpts);
+            if (!cg) continue;
+            [frames addObject:[UIImage imageWithCGImage:cg]];
+            CGImageRelease(cg);
+            double delay = 0.1;
+            NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, i, NULL));
+            for (NSString *k in @[(id)kCGImagePropertyGIFDictionary, (id)kCGImagePropertyPNGDictionary, @"{WebP}"]) {
+                NSDictionary *sub = p[k];
+                NSNumber *v = sub[@"UnclampedDelayTime"] ?: sub[@"DelayTime"];
+                if ([v isKindOfClass:NSNumber.class] && v.doubleValue > 0.005) { delay = v.doubleValue; break; }
+            }
+            [ds addObject:@(delay * (double)step)];
         }
-        [ds addObject:@(delay)];
     }
     CFRelease(src);
     if (delays) *delays = ds;
@@ -171,21 +188,26 @@ static void CLDFramesToMP4(NSArray<UIImage *> *frames, NSArray<NSNumber *> *dela
     double one = 0;
     for (NSNumber *dl in useDelays) one += dl.doubleValue;
     int loops = one > 0 ? MAX(1, MIN(10, (int)ceil(3.0 / one))) : 1;
-    for (int l = 0; l < loops; l++) {
+    BOOL aborted = NO;
+    for (int l = 0; l < loops && !aborted; l++) {
         for (NSUInteger i = 0; i < useFrames.count; i++) {
             int waitTicks = 0;
             while (!in.readyForMoreMediaData && waitTicks++ < 5000) {
                 if (w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
                 usleep(2000);
             }
-            if (!in.readyForMoreMediaData || w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) break;
+            if (!in.readyForMoreMediaData || w.status == AVAssetWriterStatusFailed || w.status == AVAssetWriterStatusCancelled) { aborted = YES; break; }
             CVPixelBufferRef pb = CLDPixelBuffer(useFrames[i], size);
-            if (pb) { [ad appendPixelBuffer:pb withPresentationTime:CMTimeMakeWithSeconds(t, 600)]; CVPixelBufferRelease(pb); }
+            if (pb) {
+                BOOL okAppend = [ad appendPixelBuffer:pb withPresentationTime:CMTimeMakeWithSeconds(t, 600)];
+                CVPixelBufferRelease(pb);
+                if (!okAppend) { aborted = YES; break; }
+            }
             double step = (i < useDelays.count) ? [useDelays[i] doubleValue] : 0.1;
             t += MAX(step, 1.0 / 60.0);
         }
     }
-    if (w.status != AVAssetWriterStatusWriting) {
+    if (aborted || w.status != AVAssetWriterStatusWriting) {
         [NSFileManager.defaultManager removeItemAtURL:out error:nil];
         if (done) done(nil);
         return;

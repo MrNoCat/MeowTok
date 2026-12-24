@@ -1514,6 +1514,8 @@ static void CLDSpotifyLoadPlaylistsAndPick(NSString *tok, CLDDownloadHUD *hud, B
                 [NSUserDefaults.standardUserDefaults setObject:pl[@"name"] forKey:kPrefSpotifyPlaylistTitle];
                 if (completion) completion(YES);
             }
+        } onCancel:^{
+            if (completion) completion(NO);
         }];
     });
 }
@@ -1984,6 +1986,9 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
 @end
 
 @implementation CLDYandexAuthVC
+- (void)dealloc {
+    _webView.navigationDelegate = nil;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -2107,7 +2112,7 @@ static void CLDSpotifyAddFromTikTok(id musicModel, NSArray *externalModels, id a
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    if (self.isBeingDismissed && !_finished) {
+    if ((self.isBeingDismissed || self.presentingViewController == nil) && !_finished) {
         _finished = YES;
         void (^cb)(BOOL) = self.onFinish;
         self.onFinish = nil;
@@ -2380,6 +2385,8 @@ static void CLDYandexPickPlaylist(void (^completion)(BOOL ready)) {
                     }
                 });
             }
+        } onCancel:^{
+            if (completion) completion(NO);
         }];
     });
 }
@@ -2723,6 +2730,8 @@ static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSStr
                             else {
                                 [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                             }
+                        } onCancel:^{
+                            [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                         }];
                     } else {
                         [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
@@ -2759,6 +2768,8 @@ static void CLDYandexUploadAudioToPlaylist(NSURL *fileURL, NSNumber *kind, NSStr
                                 } else {
                                     [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                                 }
+                            } onCancel:^{
+                                [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
                             }];
                         } else {
                             [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];

@@ -39,9 +39,11 @@ static BOOL CLDBubbleTooEarly(id mgr, NSString *what) {
             if (autoDismiss && stay < 6) [config setValue:@6.0 forKey:@"stayTime"];
         }
     } @catch (__unused NSException *e) {}
+    // Clear previous guard before %orig so switching mention stickers can dismiss the prior bubble cleanly.
+    if (gShownBy == self) gShownBy = nil;
+    %orig;
     gShownBy = self;
     gShownAt = CACurrentMediaTime();
-    %orig;
 }
 - (void)dismissBubble {
     if (CLDBubbleTooEarly(self, @"dismiss")) return;

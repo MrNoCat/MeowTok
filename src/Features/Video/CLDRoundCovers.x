@@ -102,7 +102,7 @@ static void CLDShapeCover(UIView *iv) {
         if (cover == 1) {
             objc_setAssociatedObject(self, kCoverKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             CLDShapeCover((UIImageView *)self);
-        } else if (cover == 0 && objc_getAssociatedObject(self, kCoverKey)) {
+        } else if (cover == 0 && (objc_getAssociatedObject(self, kCoverKey) || objc_getAssociatedObject(self, kSavedKey))) {
             // A reused cell now shows something else (an avatar, a sticker): take ours off.
             objc_setAssociatedObject(self, kCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             CLDRound((UIView *)self, NO);
@@ -139,7 +139,24 @@ static void CLDShapeCover(UIView *iv) {
 - (void)layoutSubviews {
     %orig;
     if (!gOn) return;
-    @try { CLDShapeCover((UIView *)self); } @catch (__unused NSException *e) {}
+    @try {
+        int cover = CLDCoverURL((UIImageView *)self);
+        if (cover == 0) {
+            if (objc_getAssociatedObject(self, kCoverKey) || objc_getAssociatedObject(self, kSavedKey)) {
+                objc_setAssociatedObject(self, kCoverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                CLDRound((UIView *)self, NO);
+                for (UIView *v = ((UIView *)self).superview; v; v = v.superview) {
+                    if ([v isKindOfClass:UICollectionViewCell.class]) {
+                        CLDRound(((UICollectionViewCell *)v).contentView, NO);
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+        if (cover == 1) objc_setAssociatedObject(self, kCoverKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CLDShapeCover((UIView *)self);
+    } @catch (__unused NSException *e) {}
 }
 %end
 
@@ -147,18 +164,28 @@ static void CLDShapeCover(UIView *iv) {
 // chat messages get the covers' corner radius. Image views ≥ 60 pt inside those rows only
 // (avatars there are smaller and already round).
 static const void *kStickerRoundKey = &kStickerRoundKey;
+static NSHashTable<UIView *> *gRoundedStickers;
+static BOOL gStickersOn = NO;
 static BOOL gStickersEverRounded = NO;   // off and never on this session: no walk at all
 static void CLDRoundStickersIn(UIView *root, int depth, BOOL on) {
     if (!on && !gStickersEverRounded) return;
     for (UIView *v in root.subviews) {
         if ([v isKindOfClass:UIImageView.class] && v.bounds.size.width >= 60 && v.bounds.size.height >= 60) {
             NSArray *saved = objc_getAssociatedObject(v, kStickerRoundKey);
+            CGFloat minSide = MIN(v.bounds.size.width, v.bounds.size.height);
+            // Skip circular avatars (e.g. shared profile cards in DM whose avatar is >= 60 pt).
+            if (v.layer.cornerRadius >= minSide * 0.45 && fabs(v.layer.cornerRadius - gRadius) > 0.5) {
+                if (saved) objc_setAssociatedObject(v, kStickerRoundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                continue;
+            }
             if (on) {
                 gStickersEverRounded = YES;
                 if (!saved) objc_setAssociatedObject(v, kStickerRoundKey, @[@(v.layer.cornerRadius), @(v.layer.masksToBounds)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (v.layer.cornerRadius != gRadius) v.layer.cornerRadius = gRadius;
                 v.layer.cornerCurve = kCACornerCurveContinuous;
                 v.layer.masksToBounds = YES;
+                if (!gRoundedStickers) gRoundedStickers = [NSHashTable weakObjectsHashTable];
+                [gRoundedStickers addObject:v];
             } else if (saved) {   // 2.1.1: switched off — a reused row gives its corners back
                 v.layer.cornerRadius = [saved[0] doubleValue];
                 v.layer.masksToBounds = [saved[1] boolValue];
@@ -198,15 +225,32 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
     %init;
     CLDReadCoverSettings();
+    gStickersOn = CLDStickersOn();
     [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(__unused NSNotification *n) {
-        BOOL was = gOn; CGFloat r = gRadius;
+        BOOL was = gOn, wasStickers = gStickersOn; CGFloat r = gRadius;
         CLDReadCoverSettings();
-        if (was == gOn && r == gRadius) return;
-        for (UIView *v in gRounded.allObjects) {
-            if (gOn) { v.layer.cornerRadius = gRadius; }
-            else CLDRound(v, NO);
+        gStickersOn = CLDStickersOn();
+        if (was != gOn || r != gRadius) {
+            for (UIView *v in gRounded.allObjects) {
+                if (gOn) { v.layer.cornerRadius = gRadius; }
+                else CLDRound(v, NO);
+            }
+            if (!gOn) [gRounded removeAllObjects];
         }
-        if (!gOn) [gRounded removeAllObjects];
+        if (wasStickers != gStickersOn || r != gRadius) {
+            for (UIView *v in gRoundedStickers.allObjects) {
+                NSArray *saved = objc_getAssociatedObject(v, kStickerRoundKey);
+                if (!saved) continue;
+                if (gStickersOn) {
+                    v.layer.cornerRadius = gRadius;
+                } else {
+                    v.layer.cornerRadius = [saved[0] doubleValue];
+                    v.layer.masksToBounds = [saved[1] boolValue];
+                    objc_setAssociatedObject(v, kStickerRoundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+            if (!gStickersOn) [gRoundedStickers removeAllObjects];
+        }
     }];
 }

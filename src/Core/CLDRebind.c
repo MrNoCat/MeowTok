@@ -113,9 +113,9 @@ static int CLDRebindImage(CLDRebinding *rb, size_t count, const struct mach_head
     if (leEnd < leStart) return 0;
     uint64_t symBytes = (uint64_t)symtabCmd->nsyms * sizeof(struct nlist_64);
     uint64_t indBytes = (uint64_t)dysymtabCmd->nindirectsyms * sizeof(uint32_t);
-    if (symtabCmd->symoff < leStart || symBytes > leEnd - symtabCmd->symoff) return 0;
-    if (symtabCmd->stroff < leStart || (uint64_t)symtabCmd->strsize > leEnd - symtabCmd->stroff) return 0;
-    if (dysymtabCmd->indirectsymoff < leStart || indBytes > leEnd - dysymtabCmd->indirectsymoff) return 0;
+    if (symtabCmd->symoff < leStart || symtabCmd->symoff > leEnd || symBytes > leEnd - symtabCmd->symoff) return 0;
+    if (symtabCmd->stroff < leStart || symtabCmd->stroff > leEnd || (uint64_t)symtabCmd->strsize > leEnd - symtabCmd->stroff) return 0;
+    if (dysymtabCmd->indirectsymoff < leStart || dysymtabCmd->indirectsymoff > leEnd || indBytes > leEnd - dysymtabCmd->indirectsymoff) return 0;
 
     uintptr_t base = (uintptr_t)slide + (uintptr_t)linkedit->vmaddr - (uintptr_t)linkedit->fileoff;
     const struct nlist_64 *symtab = (const struct nlist_64 *)(base + symtabCmd->symoff);

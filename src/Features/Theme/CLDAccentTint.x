@@ -130,11 +130,11 @@ static CGColorRef CLDTintCG(CGColorRef cg) {
     if (!gTint || gInTint || !cg) return cg;
     if (CGColorSpaceGetModel(CGColorGetColorSpace(cg)) != kCGColorSpaceModelRGB || CGColorGetNumberOfComponents(cg) < 4) return cg;
     const CGFloat *p = CGColorGetComponents(cg);
-    CGFloat r = p[0], g = p[1], b = p[2], a = p[3], h, s, v;
+    CGFloat r = MAX(0.0, MIN(1.0, p[0])), g = MAX(0.0, MIN(1.0, p[1])), b = MAX(0.0, MIN(1.0, p[2])), a = MAX(0.0, MIN(1.0, p[3])), h, s, v;
     CLDRGBtoHSB(r, g, b, &h, &s, &v);
     CLDBand band = CLDBandOf(h, s, v);
     if (band == CLDBandNone && (!gSurf || s > (v <= 0.30 ? 0.30 : 0.07))) return cg;
-    uint32_t key = ((uint32_t)(r * 255) << 24) | ((uint32_t)(g * 255) << 16) | ((uint32_t)(b * 255) << 8) | (uint32_t)(a * 255);
+    uint32_t key = ((uint32_t)lround(r * 255.0) << 24) | ((uint32_t)lround(g * 255.0) << 16) | ((uint32_t)lround(b * 255.0) << 8) | (uint32_t)lround(a * 255.0);
     os_unfair_lock_lock(&gCacheLock);
     UIColor *m = gCGCache[@(key)];
     os_unfair_lock_unlock(&gCacheLock);
@@ -287,10 +287,15 @@ static void CLDInstallColorFactories(void) {
 }
 
 // Visible views re-resolve their dynamic colours (the wrapped TUX tokens) right away.
+extern BOOL CLDSystemSheetUp(void);
 static void CLDRepaintVisible(void) {
+    if (CLDSystemSheetUp()) return;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
         if (![sc isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            if (w.hidden || [w.layer.name hasPrefix:@"cld."]) continue;
+            NSString *wn = NSStringFromClass(w.class);
+            if ([wn containsString:@"Keyboard"] || [wn containsString:@"TextEffects"] || [wn containsString:@"StatusBar"] || [wn hasPrefix:@"CLD"]) continue;
             UIUserInterfaceStyle was = w.overrideUserInterfaceStyle;
             UIUserInterfaceStyle cur = w.traitCollection.userInterfaceStyle;
             w.overrideUserInterfaceStyle = cur == UIUserInterfaceStyleDark ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
@@ -762,6 +767,7 @@ static UIColor *CLDDarkChrome(CGColorRef color, id delegate) {
 // original picture back and is never tinted again. A cell configured off screen is only
 // known by its context on -didMoveToWindow, hence the two steps.
 static const void *kOrigImgKey = &kOrigImgKey;   // the picture before we made it a template
+static const void *kOrigTintKey = &kOrigTintKey; // original tintColor before we overrode it for a brand icon
 static const void *kNoTintKey = &kNoTintKey;     // this view shows artwork: leave it alone
 
 static BOOL CLDInArtworkContext(UIView *v) {
@@ -780,16 +786,27 @@ static BOOL CLDInArtworkContext(UIView *v) {
 
 %hook UIImageView
 - (void)setImage:(UIImage *)image {
+    UIImageView *iv = (UIImageView *)self;
+    if (CLDOwnView(iv)) { %orig(image); return; }
     CLDBand band = gTint && !objc_getAssociatedObject(self, kNoTintKey) ? CLDIconBand(image) : CLDBandNone;
     UIImage *img = image;
-    if (band != CLDBandNone && ((UIView *)self).window && CLDInArtworkContext((UIView *)self)) {
+    if (band != CLDBandNone && iv.window && CLDInArtworkContext(iv)) {
         objc_setAssociatedObject(self, kNoTintKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         band = CLDBandNone;
     }
     objc_setAssociatedObject(self, kOrigImgKey, band != CLDBandNone ? image : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (band != CLDBandNone) {
-        ((UIImageView *)self).tintColor = CLDBandColor(band);
+        if (!objc_getAssociatedObject(self, kOrigTintKey)) {
+            objc_setAssociatedObject(self, kOrigTintKey, iv.tintColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        iv.tintColor = CLDBandColor(band);
         img = [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    } else {
+        id savedTint = objc_getAssociatedObject(self, kOrigTintKey);
+        if (savedTint) {
+            objc_setAssociatedObject(self, kOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            iv.tintColor = [savedTint isKindOfClass:UIColor.class] ? savedTint : nil;
+        }
     }
     %orig(img);
 }
@@ -799,7 +816,7 @@ static BOOL CLDInArtworkContext(UIView *v) {
     if (!orig || !((UIView *)self).window || !CLDInArtworkContext((UIView *)self)) return;
     objc_setAssociatedObject(self, kNoTintKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, kOrigImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    ((UIImageView *)self).image = orig;   // back through the hook, now marked: untouched
+    ((UIImageView *)self).image = orig;   // back through the hook, now marked: restores tintColor & leaves untouched
 }
 - (void)setTintColor:(UIColor *)color {
     %orig(CLDOwnView((UIView *)self) ? color : CLDTextToneAny(color));   // see «text and glyphs» below

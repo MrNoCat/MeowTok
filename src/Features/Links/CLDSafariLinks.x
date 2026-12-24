@@ -96,8 +96,8 @@ static void CLDOpenLater(NSURL *web, double delay) {
     });
 }
 
-%group SceneLinks
-%hook CLDSceneDelegate
+%group SceneOpenURL
+%hook CLDSceneDelegateOpen
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
     NSMutableSet *rest = [NSMutableSet set];
     for (UIOpenURLContext *c in contexts) {
@@ -108,6 +108,11 @@ static void CLDOpenLater(NSURL *web, double delay) {
     }
     if (rest.count) %orig(scene, rest);
 }
+%end
+%end
+
+%group SceneWillConnect
+%hook CLDSceneDelegateConnect
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     %orig;
     @try {
@@ -139,13 +144,19 @@ void CLDShowSafariGuide(UIViewController *from) {
 
 static void CLDMaybeShowGuide(void) {
     if (!CLDSafariExtensionInstalled() || [CLDSettings.shared boolForKey:@"safari.guideShown2"]) return;
+    static int tries = 0;
+    if (tries >= 6) return;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        if (++tries < 6) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDMaybeShowGuide(); });
+        return;
+    }
     UIWindow *w = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
         if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *x in ((UIWindowScene *)s).windows) if (x.isKeyWindow) w = x;
     UIViewController *top = w.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
     if (!top || top.isBeingPresented || top.isBeingDismissed) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDMaybeShowGuide(); });
+        if (++tries < 6) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ CLDMaybeShowGuide(); });
         return;
     }
     [CLDSettings.shared setBool:YES forKey:@"safari.guideShown2"];
@@ -161,8 +172,16 @@ BOOL CLDModDisabled(void);
     NSString *name = [roles isKindOfClass:NSArray.class] && [roles.firstObject isKindOfClass:NSDictionary.class] ? roles.firstObject[@"UISceneDelegateClassName"] : nil;
     // A Swift class name in Info.plist may be «Module.Class»: NSClassFromString takes that form too.
     Class sd = name.length ? NSClassFromString(name) : nil;
-    if (sd && (class_getInstanceMethod(sd, @selector(scene:openURLContexts:)) || class_getInstanceMethod(sd, @selector(scene:willConnectToSession:options:)))) {
-        %init(SceneLinks, CLDSceneDelegate = sd);
+    BOOL hookedAny = NO;
+    if (sd && class_getInstanceMethod(sd, @selector(scene:openURLContexts:))) {
+        %init(SceneOpenURL, CLDSceneDelegateOpen = sd);
+        hookedAny = YES;
+    }
+    if (sd && class_getInstanceMethod(sd, @selector(scene:willConnectToSession:options:))) {
+        %init(SceneWillConnect, CLDSceneDelegateConnect = sd);
+        hookedAny = YES;
+    }
+    if (hookedAny) {
         CLDLog(@"safari link: meowtok:// on %@", name);
     } else CLDLog(@"safari link: no scene delegate to take meowtok:// (%@)", name ?: @"-");
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue

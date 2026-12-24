@@ -9,7 +9,7 @@
 #import "CLDSettings.h"
 #import "CLDTheme.h"
 
-static const void *kCountKey = &kCountKey, *kLastKey = &kLastKey, *kLabelKey = &kLabelKey;
+static const void *kCountKey = &kCountKey, *kLastKey = &kLastKey, *kLabelKey = &kLabelKey, *kGenKey = &kGenKey;
 
 static BOOL CLDStoryCountOn(void) {
     id v = [CLDSettings.shared objectForKey:@"story.likeCount"];
@@ -22,16 +22,18 @@ static void CLDStoryLikePop(UIView *btn) {
     CFTimeInterval now = CACurrentMediaTime();
     NSNumber *last = objc_getAssociatedObject(btn, kLastKey);
     NSInteger n = (last && now - last.doubleValue < 2.0) ? [objc_getAssociatedObject(btn, kCountKey) integerValue] + 1 : 1;
+    NSUInteger gen = [objc_getAssociatedObject(btn, kGenKey) unsignedIntegerValue] + 1;
     objc_setAssociatedObject(btn, kCountKey, @(n), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(btn, kLastKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(btn, kGenKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     UILabel *l = objc_getAssociatedObject(btn, kLabelKey);
     if (!l || l.superview != host) {
+        [l removeFromSuperview];
         l = [UILabel new];
         l.userInteractionEnabled = NO;
         l.textAlignment = NSTextAlignmentCenter;
         l.font = [UIFont systemFontOfSize:20 weight:UIFontWeightHeavy];
-        l.textColor = CLDTheme.shared.accentBright;
         l.layer.shadowColor = UIColor.blackColor.CGColor;
         l.layer.shadowOpacity = 0.35;
         l.layer.shadowRadius = 3;
@@ -39,18 +41,27 @@ static void CLDStoryLikePop(UIView *btn) {
         [host addSubview:l];
         objc_setAssociatedObject(btn, kLabelKey, l, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    l.textColor = CLDTheme.shared.accentBright;
+    [l.layer removeAllAnimations];
+    l.transform = CGAffineTransformIdentity;
     l.text = [NSString stringWithFormat:@"%ld", (long)n];
     [l sizeToFit];
     CGRect b = btn.frame;
     l.center = CGPointMake(CGRectGetMidX(b), CGRectGetMinY(b) - l.bounds.size.height / 2.0 - 6);
-    [host bringSubviewToFront:l];
-    [l.layer removeAllAnimations];
+    if (host.subviews.lastObject != l) [host bringSubviewToFront:l];
     l.alpha = 1;
     l.transform = CGAffineTransformMakeScale(0.6, 0.6);
-    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ l.transform = CGAffineTransformIdentity; } completion:nil];
-    [UIView animateWithDuration:0.45 delay:1.2 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseIn
-                     animations:^{ l.alpha = 0; l.transform = CGAffineTransformMakeTranslation(0, -10); } completion:nil];
+    __weak UIView *wbtn = btn;
+    __weak UILabel *wl = l;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *sb = wbtn;
+        UILabel *sl = wl;
+        if (!sb || !sl || [objc_getAssociatedObject(sb, kGenKey) unsignedIntegerValue] != gen) return;
+        [UIView animateWithDuration:0.45 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{ sl.alpha = 0; sl.transform = CGAffineTransformMakeTranslation(0, -10); } completion:nil];
+    });
 }
 
 %hook TTKStoryLikeButton

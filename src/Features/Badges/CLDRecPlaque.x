@@ -46,6 +46,8 @@ static NSString *CLDHeaderUID(UIView *header) {
         if (![r isKindOfClass:UIViewController.class]) continue;
         NSString *n = NSStringFromClass(r.class);
         if ([n containsString:@"ProfileHome"]) return [CLDRegistry.shared currentUID];
+        // Don't leak the previously viewed profile's UID into another user's profile before its user model arrives.
+        if ([n containsString:@"ProfileOther"]) return nil;
         if ([n containsString:@"Profile"]) break;
     }
     id uid = CLDRegistry.shared.lastViewed[@"uid"];
@@ -323,7 +325,7 @@ static CGFloat CLDChipIcon(CGFloat h) { return MAX(12, MIN(16, h - 10)); }
     } else {
         NSDictionary *fi = [CLDRegistry.shared frameInfoForUID:self.uid];
         NSString *ft = [fi[@"title"] isKindOfClass:NSString.class] && [fi[@"title"] length] ? fi[@"title"] : nil;
-        if (!ft.length || [ft hasPrefix:@"_"]) ft = CLDL(@"Ангельское свечение");
+        if (!ft.length || [ft isEqualToString:@"_own"] || [ft isEqualToString:@"_none"]) ft = CLDL(@"Ангельское свечение");
         title = [NSString stringWithFormat:CLDL(@"Рамка «%@»"), ft];
         [lines addObject:CLDL(@"Рамка аватара MeowTok. Повторяет форму аватарки и видна всем пользователям мода.")];
         if ([fi[@"own"] boolValue]) [lines addObject:CLDL(@"Личная кастомная рамка пользователя.")];
@@ -776,10 +778,10 @@ static NSArray<NSString *> *CLDPlateKinds(NSString *uid) {
 static NSString *CLDFrameDisplayNameForUID(NSString *uid) {
     NSDictionary *fi = uid.length ? [CLDRegistry.shared frameInfoForUID:uid] : nil;
     NSString *t = [fi[@"title"] isKindOfClass:NSString.class] ? fi[@"title"] : nil;
-    if (t.length && ![t hasPrefix:@"_"]) return t;
+    if (t.length && ![t isEqualToString:@"_own"] && ![t isEqualToString:@"_none"]) return t;
     NSString *fid = [fi[@"frame"] isKindOfClass:NSString.class] ? fi[@"frame"] : [CLDRegistry.shared frameIDForUID:uid];
     if ([fid isEqualToString:@"_own"]) return CLDL(@"Своя рамка");
-    if ([fid isEqualToString:@"rays"] || !fid.length || [fid hasPrefix:@"_"]) return CLDL(@"Ангельское свечение");
+    if ([fid isEqualToString:@"rays"] || !fid.length || [fid isEqualToString:@"_none"]) return CLDL(@"Ангельское свечение");
     return fid;
 }
 static NSString *CLDPlateTitle(NSString *kind, NSString *uid) {
@@ -1010,6 +1012,8 @@ static void CLDLayoutCapsules(UIView *header) {
                 adv.contentInset = in;
                 if (adv.contentOffset.x <= 0) adv.contentOffset = CGPointMake(-in.left, adv.contentOffset.y);
                 objc_setAssociatedObject(adv, kAdvInsetKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            } else if (room > 0.5 && fabs(adv.contentOffset.x) < 1.0 && !adv.isTracking && !adv.isDragging && !adv.isDecelerating) {
+                adv.contentOffset = CGPointMake(-adv.contentInset.left, adv.contentOffset.y);
             }
             // in the list's content space: left of TikTok's first chip, which now starts after them
             CGFloat cx = 16 - room;
@@ -1236,6 +1240,9 @@ static BOOL gInBioMeasure;
         objc_setAssociatedObject(v, kBioPlatesKey, plates > 0 ? @(plates) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (plates > 0 && CLDSocialRec(uid) && ![CLDPlatedUIDs() containsObject:uid]) {
             [CLDPlatedUIDs() addObject:uid];   // the recommendation is a plate here now: the profile's badge row drops it
+            dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil]; });
+        } else if (plates <= 0 && uid.length && [CLDPlatedUIDs() containsObject:uid]) {
+            [CLDPlatedUIDs() removeObject:uid];   // no bio plates room anymore: let the classic badge row show rec again
             dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:@"CLDSocialChanged" object:nil]; });
         }
         CGFloat gap = look ? kBioGapH : 0, foot = (caps ? kCapRowH : 0) + gap + plates;

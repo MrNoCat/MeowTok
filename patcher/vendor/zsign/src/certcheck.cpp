@@ -189,7 +189,7 @@ static CertFileType DetectFileType(const string& path, const string& data)
 	size_t dotPos = path.rfind('.');
 	if (dotPos != string::npos) {
 		ext = path.substr(dotPos);
-		transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+		transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
 	}
 
 	if (ext == ".mobileprovision" || ext == ".provisionprofile") return CERT_FILE_PROVISION;
@@ -247,7 +247,7 @@ static X509* LoadFromProvision(const string& data)
 	dataStart += 6;
 	string cleanB64;
 	for (size_t i = dataStart; i < dataEnd; i++) {
-		if (!isspace(xmlContent[i])) cleanB64 += xmlContent[i];
+		if (!std::isspace((unsigned char)xmlContent[i])) cleanB64 += xmlContent[i];
 	}
 
 	BIO* b64Bio = BIO_new(BIO_f_base64());
@@ -286,7 +286,22 @@ static X509* LoadFromP12(const string& data, const string& password, STACK_OF(X5
 	if (!p12) return NULL;
 	X509* cert = NULL;
 	EVP_PKEY* pkey = NULL;
-	if (PKCS12_parse(p12, password.c_str(), &pkey, &cert, ca) != 1) { PKCS12_free(p12); return NULL; }
+	int parsed = PKCS12_parse(p12, password.c_str(), &pkey, &cert, ca);
+	if (parsed != 1 && password.empty()) {
+		ERR_clear_error();
+		parsed = PKCS12_parse(p12, NULL, &pkey, &cert, ca);
+	}
+	if (parsed != 1) { PKCS12_free(p12); return NULL; }
+	if (!cert && pkey && ca && *ca) {
+		for (int i = 0; i < sk_X509_num(*ca); i++) {
+			X509* cand = sk_X509_value(*ca, i);
+			if (cand && X509_check_private_key(cand, pkey) == 1) {
+				X509_up_ref(cand);
+				cert = cand;
+				break;
+			}
+		}
+	}
 	if (pkey) EVP_PKEY_free(pkey);
 	PKCS12_free(p12);
 	return cert;
@@ -612,21 +627,26 @@ static OCSPResult PerformOCSP(X509* cert, X509* issuer)
 	size_t he = resp.find("\r\n\r\n");
 	if (he == string::npos) { OCSP_CLOSE_SOCKET(sock); result.errorDetail = "Invalid response"; return result; }
 
+	bool hasContentLength = false;
 	long contentLength = 0;
 	{
-		size_t clPos = resp.find("Content-Length:");
-		if (clPos == string::npos) clPos = resp.find("content-length:");
-		if (clPos != string::npos && clPos < he) contentLength = atol(resp.c_str() + clPos + 15);
+		string hdrLower = resp.substr(0, he);
+		transform(hdrLower.begin(), hdrLower.end(), hdrLower.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+		size_t clPos = hdrLower.find("content-length:");
+		if (clPos != string::npos) {
+			hasContentLength = true;
+			contentLength = atol(resp.c_str() + clPos + 15);
+		}
 	}
-	if (contentLength < 0 || (size_t)contentLength > kMaxOCSPBytes) {
+	if (hasContentLength && (contentLength < 0 || (size_t)contentLength > kMaxOCSPBytes)) {
 		OCSP_CLOSE_SOCKET(sock); result.errorDetail = "Response too large"; return result;
 	}
 	size_t bodyHave = resp.size() - he - 4;
-	while (contentLength > 0 && bodyHave < (size_t)contentLength && resp.size() < kMaxOCSPBytes + he + 4) {
+	while ((hasContentLength ? (bodyHave < (size_t)contentLength) : true) && bodyHave < kMaxOCSPBytes) {
 		ssize_t br = recv(sock, rb, sizeof(rb), 0);
 		if (br <= 0) break;
 		resp.append(rb, br);
-		bodyHave += br;
+		bodyHave += (size_t)br;
 	}
 	OCSP_CLOSE_SOCKET(sock);
 

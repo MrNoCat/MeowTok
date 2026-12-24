@@ -106,6 +106,54 @@ static CLDBeatTrack *CLDAnalyse(NSURL *file) {
     return bt;
 }
 
+@interface CLDBeatDownloadDelegate : NSObject <NSURLSessionDownloadDelegate>
+@property (nonatomic, copy) NSString *key;
+@property (nonatomic, assign) BOOL finished;
+@end
+@implementation CLDBeatDownloadDelegate
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    if (!CLDIsSafeHTTPSURL(request.URL)) {
+        completionHandler(nil);
+        [task cancel];
+        return;
+    }
+    completionHandler(request);
+}
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didWriteData:(int64_t)bytesWritten totalBytesWritten:(int64_t)totalBytesWritten totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (totalBytesWritten > 4 * 1024 * 1024 ||
+        (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > 4 * 1024 * 1024)) {
+        [downloadTask cancel];
+    }
+}
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)loc {
+    self.finished = YES;
+    NSURLResponse *resp = downloadTask.response;
+    NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+    unsigned long long actualSize = loc ? [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize] : 0;
+    CLDBeatTrack *bt = nil;
+    if (loc && code >= 200 && code < 300 && actualSize > 0 && actualSize <= 4ULL * 1024ULL * 1024ULL) {
+        NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-beat-%@.m4a", NSUUID.UUID.UUIDString]]];
+        [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+        if ([NSFileManager.defaultManager copyItemAtURL:loc toURL:tmp error:nil]) {
+            @try { bt = CLDAnalyse(tmp); } @catch (__unused NSException *e) {}
+            [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
+        }
+    }
+    NSString *key = self.key;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (key) [gLoading removeObject:key];
+        if (bt && key) { [gTracks setObject:bt forKey:key]; static int n; if (n++ < 4) CLDLog(@"beat: %lu beats found", (unsigned long)bt.times.count); }
+    });
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(__unused NSError *)error {
+    if (!self.finished) {
+        NSString *key = self.key;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (key) [gLoading removeObject:key]; });
+    }
+    [session finishTasksAndInvalidate];
+}
+@end
+
 static CFTimeInterval gLiveBeatAt;
 static void CLDBeatPrepare(id aweme) {
     if (!CLDBeatOn() || !aweme) return;
@@ -143,24 +191,15 @@ static void CLDBeatPrepare(id aweme) {
         if (!CLDIsSafeHTTPSURL(safeU)) return;
         [gLoading addObject:key];
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:safeU];
+        req.timeoutInterval = 12.0;
         [req setValue:@"com.ss.iphone.ugc.Ame/TikTok" forHTTPHeaderField:@"User-Agent"];
-        NSURLSessionDownloadTask *t = [NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
-            CLDBeatTrack *bt = nil;
-            long long size = resp.expectedContentLength;
-            unsigned long long actualSize = loc ? [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize] : 0;
-            if (loc && !err && (size < 0 || size < 4 * 1024 * 1024) && actualSize > 0 && actualSize <= 4ULL * 1024ULL * 1024ULL) {
-                NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-beat-%lu.m4a", (unsigned long)key.hash]]];
-                [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
-                if ([NSFileManager.defaultManager moveItemAtURL:loc toURL:tmp error:nil]) {
-                    @try { bt = CLDAnalyse(tmp); } @catch (__unused NSException *e) {}
-                    [NSFileManager.defaultManager removeItemAtURL:tmp error:nil];
-                }
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [gLoading removeObject:key];
-                if (bt) { [gTracks setObject:bt forKey:key]; static int n; if (n++ < 4) CLDLog(@"beat: %lu beats found", (unsigned long)bt.times.count); }
-            });
-        }];
+        CLDBeatDownloadDelegate *del = [CLDBeatDownloadDelegate new];
+        del.key = key;
+        NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        cfg.timeoutIntervalForRequest = 12.0;
+        cfg.timeoutIntervalForResource = 20.0;
+        NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg delegate:del delegateQueue:nil];
+        NSURLSessionDownloadTask *t = [sess downloadTaskWithRequest:req];
         t.priority = NSURLSessionTaskPriorityLow;
         [t resume];
     });
@@ -223,7 +262,18 @@ static void CLDBeatFromSlider(UISlider *s) {
 %hook AWEPlayInteractionAuthorElement
 - (void)containerWillDisplay {
     %orig;
-    @try { if (CLDBeatOn()) CLDBeatPrepare([[(id)self valueForKey:@"viewModel"] valueForKey:@"model"]); } @catch (__unused NSException *e) {}
+    if (!CLDBeatOn()) return;
+    @try {
+        UIView *v = [self respondsToSelector:@selector(view)] ? CLDSafeKV(self, @"view") : ([self isKindOfClass:UIView.class] ? (UIView *)self : nil);
+        id model = CLDSafeKV(CLDSafeKV(self, @"viewModel"), @"model");
+        if (!model) return;
+        if ([v isKindOfClass:UIView.class]) {
+            if (!v.window || !v.window.isKeyWindow) return;
+            CGRect r = [v convertRect:v.bounds toView:v.window];
+            if (!CGRectIntersectsRect(v.window.bounds, r)) return;
+        }
+        CLDBeatPrepare(model);
+    } @catch (__unused NSException *e) {}
 }
 %end
 

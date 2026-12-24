@@ -27,7 +27,7 @@ BOOL CLDPerfMode(void);   // 2.1.40: «Режим производительно
 // Uses kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly (never included in backups).
 NSString *CLDSecretGet(NSString *account);
 BOOL CLDSecretSet(NSString *account, NSString *value);   // nil deletes
-void CLDSecretDelete(NSString *account);
+BOOL CLDSecretDelete(NSString *account);
 NSString *CLDSecretMigrateFromDefaults(NSString *account, NSUserDefaults *defaults, NSString *legacyKey);
 
 // Strict HTTPS URL validator (blocks cleartext http://, file://, credentials in URL, loopback/private IPs).

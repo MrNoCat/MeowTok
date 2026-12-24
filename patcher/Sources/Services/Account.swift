@@ -153,7 +153,8 @@ enum AccountAPI {
 
     @discardableResult
     static func call(_ method: String, _ path: String, body: [String: Any]? = nil,
-                     auth: Bool = false, bearerOverride: String? = nil) async throws -> (Data, Int) {
+                     auth: Bool = false, bearerOverride: String? = nil,
+                     allowedStatuses: Set<Int> = []) async throws -> (Data, Int) {
         var req = URLRequest(url: try url(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = method
         if let body {
@@ -170,7 +171,7 @@ enum AccountAPI {
         let (data, resp) = try await SafeHTTP.data(for: req, maxBytes: 2 * 1024 * 1024, allowHTTPSRedirects: false)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 && auth { throw AccountError.loginRequired }
-        if code >= 400 && code != 410 && code != 404 {
+        if !((200...299).contains(code) || allowedStatuses.contains(code)) {
             let e = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw AccountError.server(e ?? String(code))
         }
@@ -197,7 +198,7 @@ enum AccountAPI {
     static func user(_ uid: String) async throws -> PublicUser? {
         if isGitHubOnly { return nil }
         guard isSafeID(uid) else { return nil }
-        let (d, code) = try await call("GET", "/u/\(uid).json")
+        let (d, code) = try await call("GET", "/u/\(uid).json", allowedStatuses: [404])
         return code == 200 ? try decode(PublicUser.self, d) : nil
     }
 }
@@ -248,12 +249,16 @@ final class AccountStore: ObservableObject {
 
     private var pending: (code: String, secret: String)?
     private var pollTask: Task<Void, Never>?
+    private var loginGen: Int = 0
     private var people: [String: PublicUser] = [:]
 
     init() {
         if let d = UserDefaults.standard.data(forKey: "account.user") { user = try? JSONDecoder().decode(AccountUser.self, from: d) }
         isOwner = UserDefaults.standard.bool(forKey: "account.owner")
-        if AccountAPI.session == nil { user = nil }
+        if AccountAPI.session == nil {
+            store(nil, owner: false)
+            setVerified(false)
+        }
     }
 
     var loggedIn: Bool { user != nil }
@@ -313,12 +318,20 @@ final class AccountStore: ObservableObject {
     // MARK: Login
 
     func login() async {
+        guard !loggingIn else { return }
+        guard !AccountAPI.isGitHubOnly else {
+            fail(AccountError.server("unavailable"))
+            return
+        }
         error = nil
         loggingIn = true
+        loginGen &+= 1
+        let gen = loginGen
         let secret = Data((0..<32).map { _ in UInt8.random(in: 0...255) }).map { String(format: "%02x", $0) }.joined()
         let h = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
         do {
             let (d, _) = try await AccountAPI.call("POST", "/account/login/start", body: ["h": h])
+            guard gen == loginGen else { return }
             guard let code = (try JSONSerialization.jsonObject(with: d) as? [String: Any])?["code"] as? String,
                   AccountAPI.isSafeID(code) else { throw AccountError.server("code") }
             var comps = URLComponents()
@@ -328,16 +341,21 @@ final class AccountStore: ObservableObject {
             guard let url = comps.url else { throw AccountError.server("code") }
             pending = (code, secret)
             let opened = await UIApplication.shared.open(url)
+            guard gen == loginGen else { return }
             if !opened { pending = nil; throw AccountError.noMeowTok }
             poll()
         } catch {
+            guard gen == loginGen else { return }
+            pending = nil
             loggingIn = false
             fail(error)
         }
     }
 
     func cancelLogin() {
+        loginGen &+= 1
         pollTask?.cancel()
+        pollTask = nil
         if let p = pending { Task { try? await AccountAPI.call("POST", "/account/login/cancel", body: ["code": p.code]) } }
         pending = nil
         loggingIn = false
@@ -357,6 +375,7 @@ final class AccountStore: ObservableObject {
             }
             return true
         case "account", "tg-linked":
+            linkingTelegram = false
             Task { await refresh() }
             return true
         default:
@@ -389,13 +408,18 @@ final class AccountStore: ObservableObject {
     private var claiming = false
     private func claim() async {
         guard let p = pending, !claiming else { return }
+        let gen = loginGen
         claiming = true
         defer { claiming = false }
         do {
-            let (d, code) = try await AccountAPI.call("POST", "/account/login/claim", body: ["code": p.code, "secret": p.secret])
+            let (d, code) = try await AccountAPI.call("POST", "/account/login/claim",
+                                                      body: ["code": p.code, "secret": p.secret],
+                                                      allowedStatuses: [202, 410])
+            guard gen == loginGen, pending?.code == p.code else { return }
             if code == 202 { return }
             pending = nil
             pollTask?.cancel()
+            pollTask = nil
             loggingIn = false
             if code == 410 {
                 let e = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["error"] as? String
@@ -409,30 +433,45 @@ final class AccountStore: ObservableObject {
             setVerified(c.verified ?? false)
             Haptics.success()
             await onAccountChange?()
+        } catch is URLError {
+            // Transient network error while resuming from MeowTok — keep pending so poll() retries.
+            return
         } catch {
+            guard gen == loginGen else { return }
             pending = nil
+            pollTask?.cancel()
+            pollTask = nil
             loggingIn = false
             fail(error)
         }
     }
 
     func refresh() async {
-        guard !AccountAPI.isGitHubOnly, AccountAPI.session != nil else { return }
+        guard !AccountAPI.isGitHubOnly, let sess = AccountAPI.session else { return }
         lastRefresh = Date()
         do {
             struct Me: Decodable { let user: AccountUser; let owner: Bool; let verified: Bool? }
             let (d, _) = try await AccountAPI.call("GET", "/account/me", auth: true)
+            guard AccountAPI.session == sess else { return }
             let me = try AccountAPI.decode(Me.self, d)
             withAnimation(.spring()) { store(me.user, owner: me.owner) }
             setVerified(me.verified ?? false)
         } catch AccountError.loginRequired {
+            guard AccountAPI.session == sess else { return }
             AccountAPI.clearSession()
             withAnimation(.spring()) { store(nil, owner: false) }
+            setVerified(false)
             await onAccountChange?()
         } catch {}
     }
 
     func logout() {
+        loginGen &+= 1
+        pollTask?.cancel()
+        pollTask = nil
+        pending = nil
+        loggingIn = false
+        linkingTelegram = false
         let oldSession = AccountAPI.session
         // Clear local Keychain session synchronously so offline/force-quit logout never leaves live credentials behind.
         AccountAPI.clearSession()
@@ -462,8 +501,12 @@ final class AccountStore: ObservableObject {
                   (scheme == "tg" || (scheme == "https" && url.host?.lowercased() == "t.me")) else {
                 throw AccountError.server("url")
             }
-            linkingTelegram = true
-            await UIApplication.shared.open(url)
+            let opened = await UIApplication.shared.open(url)
+            if opened {
+                linkingTelegram = true
+            } else {
+                throw AccountError.server("open")
+            }
         } catch { fail(error) }
     }
 
@@ -485,6 +528,8 @@ final class AccountStore: ObservableObject {
         if case AccountError.loginRequired = e {
             AccountAPI.clearSession()
             withAnimation(.spring()) { store(nil, owner: false) }
+            setVerified(false)
+            Task { await onAccountChange?() }
         }
         error = e.localizedDescription
         Haptics.error()

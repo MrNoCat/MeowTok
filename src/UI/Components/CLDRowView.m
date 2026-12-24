@@ -521,7 +521,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     }
     if (_below) return MAX(60.0, titleH + 32.0) + bh + 16;
     if (_subtitle.superview && ![self folded]) {
-        CGFloat w = baseW - 60 - 16 - (_chevron ? 24 : 0) - (_valueLabel ? 96 : 0);
+        CGFloat w = baseW - 60 - 16 - (_toggle ? 60 : 0) - (_chevron ? 24 : 0) - (_preview ? 52 : 0) - (_valueLabel ? 96 : 0);
         UIFont *subFont = _subtitle.font ?: [t bodyFontOfSize:13.0 weight:UIFontWeightRegular];
         CGFloat h = [_subtitle.text boundingRectWithSize:CGSizeMake(MAX(60, w), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
                                               attributes:@{NSFontAttributeName: subFont} context:nil].size.height;
@@ -549,14 +549,16 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     if (self.onToggle) self.onToggle(_toggle.isOn);
 }
 - (void)fire {
+    CFTimeInterval now = CACurrentMediaTime();
     if (_toggle && !self.onTap) {
+        if (now - _lastTapAt < 0.22) return;
+        _lastTapAt = now;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         [_toggle setOn:!_toggle.isOn animated:YES];
         [self toggleChanged];
         return;
     }
     // Prevent accidental rapid double-tap from pushing duplicate screens or double-opening sheets
-    CFTimeInterval now = CACurrentMediaTime();
     if (now - _lastTapAt < 0.24) return;
     _lastTapAt = now;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
@@ -703,7 +705,7 @@ static BOOL CLDM3(void) { return CLDTheme.shared.design == CLDDesignMaterial; }
     _chip.frame = CGRectMake(pad, (H - chip) / 2, chip, chip);
 
     CGFloat rightX = W - pad;
-    if (_toggle)   { _toggle.frame = CGRectMake(rightX - 48, (H - 36) / 2, 48, 36); rightX -= 52; }
+    if (_toggle)   { _toggle.frame = CGRectMake(rightX - 52, (H - 36) / 2, 52, 36); rightX -= 56; }
     if (_chevron)  { _chevron.frame = CGRectMake(rightX - 9, (H - 15) / 2, 9, 15); rightX -= 22; }
     if (_preview) {
         CGSize ps = _preview.bounds.size;
@@ -1080,6 +1082,7 @@ static const NSInteger kTilePicTag = 0x71E1, kTileNameTag = 0x71E2;
 }
 - (void)tapped:(UITapGestureRecognizer *)g {
     NSInteger i = g.view.tag;
+    if (i == _chosen) return;
     [[UISelectionFeedbackGenerator new] selectionChanged];
     _chosen = i;
     _needsStyle = YES;

@@ -11,6 +11,7 @@
 // eats -motionEnded: can't hide it); began/ended of one shake are debounced into one toggle.
 #import <UIKit/UIKit.h>
 #import <CoreMotion/CoreMotion.h>
+#import <stdatomic.h>
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 
@@ -27,12 +28,15 @@
 + (instancetype)shared;
 - (BOOL)floating;
 - (void)toggle;
+- (void)landAnimated:(BOOL)animated;
 - (CMMotionManager *)motionManager;
 @end
 
 @implementation CLDZeroG {
     NSMutableArray<CLDFloatBody *> *_bodies;
     UIView *_stage;
+    NSArray<CLDFloatBody *> *_landingBodies;
+    UIView *_landingStage;
     __weak UIView *_liftedRoot;
     CADisplayLink *_link;
     CMMotionManager *_motion;
@@ -61,10 +65,26 @@ static UIView *CLDTopRootView(UIWindow *win) {
 }
 
 - (BOOL)floating { return _bodies != nil; }
-- (CMMotionManager *)motionManager { return _motion; }
+- (CMMotionManager *)motionManager {
+    if (!_motion) _motion = [CMMotionManager new];
+    return _motion;
+}
+
+- (void)finalizeLandingNow {
+    NSArray<CLDFloatBody *> *lb = _landingBodies;
+    UIView *ls = _landingStage;
+    _landingBodies = nil;
+    _landingStage = nil;
+    for (CLDFloatBody *b in lb) {
+        [b.snap.layer removeAllAnimations];
+        if (b.view) b.view.alpha = b.origAlpha;
+    }
+    [ls removeFromSuperview];
+}
 
 - (void)toggle {
-    if (_bodies) [self land]; else [self lift];
+    if (_bodies) [self landAnimated:!UIAccessibilityIsReduceMotionEnabled()];
+    else if (!UIAccessibilityIsReduceMotionEnabled()) [self lift];
 }
 
 static BOOL CLDFloatable(UIView *v) {
@@ -102,6 +122,8 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
 // touches and TikTok's state stay as they were), and the snapshots fly; landing puts them
 // back over the originals, then the originals return.
 - (void)lift {
+    [self finalizeLandingNow];
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
     UIWindow *win = nil;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
         if (![sc isKindOfClass:UIWindowScene.class]) continue;
@@ -156,13 +178,14 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
         b.view.alpha = 0;
     }
     _bodies = bodies;
-    if (!_motion) _motion = [CMMotionManager new];
-    if (_motion.deviceMotionAvailable) {
-        _motion.deviceMotionUpdateInterval = 1.0 / 60;
-        [_motion startDeviceMotionUpdates];
+    CMMotionManager *mm = [self motionManager];
+    if (mm.deviceMotionAvailable) {
+        mm.deviceMotionUpdateInterval = 1.0 / 60;
+        [mm startDeviceMotionUpdates];
     }
     _last = 0;
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(step:)];
+    if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred];
     CLDLog(@"zero-g: %lu views afloat", (unsigned long)bodies.count);
@@ -228,22 +251,37 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
     }
 }
 
-- (void)land {
+- (void)landAnimated:(BOOL)animated {
     _reliftAt = 0;
     [_link invalidate];
     _link = nil;
     [_motion stopDeviceMotionUpdates];
+    [self finalizeLandingNow];
     NSArray<CLDFloatBody *> *bodies = _bodies;
     UIView *stage = _stage;
     _bodies = nil;
     _stage = nil;
+    if (!bodies.count && !stage) return;
+    if (!animated) {
+        for (CLDFloatBody *b in bodies) if (b.view) b.view.alpha = b.origAlpha;
+        [stage removeFromSuperview];
+        return;
+    }
+    _landingBodies = bodies;
+    _landingStage = stage;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    __weak typeof(self) ws = self;
     [UIView animateWithDuration:0.9 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.4
                         options:UIViewAnimationOptionBeginFromCurrentState
                      animations:^{ for (CLDFloatBody *b in bodies) b.snap.transform = CGAffineTransformIdentity; }
                      completion:^(__unused BOOL f) {
-        for (CLDFloatBody *b in bodies) if (b.view) b.view.alpha = b.origAlpha;
-        [stage removeFromSuperview];
+        CLDZeroG *s = ws;
+        if (s && s->_landingStage == stage) {
+            [s finalizeLandingNow];
+        } else {
+            for (CLDFloatBody *b in bodies) if (b.view) b.view.alpha = b.origAlpha;
+            [stage removeFromSuperview];
+        }
     }];
 }
 
@@ -252,25 +290,37 @@ static BOOL CLDIsVideoSurface(UIView *v, CGFloat area, CGFloat screenArea) {
 // One shake = one toggle (began/ended and both routes below are debounced). Landing works
 // even after the switch was turned off mid-float.
 // 2.1.22 (owner: «Невесомость врубается после каждого шороха»): iOS calls a light jolt a shake too. It now takes a real
-// shake: the strongest jolt of the last 0.8 s must reach 2 g (the phone's own accelerometer, read at 30 Hz only while
-// «Невесомость» is on).
-static CMMotionManager *gShakeMeter;
-static double gShakePeak;
-static CFTimeInterval gShakePeakAt;
+// shake: the strongest jolt of the last 0.8 s must reach 2 g (the phone's own accelerometer, read at 30 Hz on a serial
+// background queue sharing CLDZeroG's single CMMotionManager).
+static BOOL gShakeMeterActive = NO;
+static NSOperationQueue *gShakeQueue;
+static _Atomic double gShakePeak = 0.0;
+static _Atomic double gShakePeakAt = 0.0;
 static void CLDShakeMeter(BOOL on) {
-    if (on && !gShakeMeter) {
-        gShakeMeter = [CMMotionManager new];
-        if (!gShakeMeter.accelerometerAvailable) { gShakeMeter = nil; return; }
-        gShakeMeter.accelerometerUpdateInterval = 1.0 / 30;
-        [gShakeMeter startAccelerometerUpdatesToQueue:NSOperationQueue.mainQueue withHandler:^(CMAccelerometerData *d, __unused NSError *e) {
+    CMMotionManager *mm = [CLDZeroG.shared motionManager];
+    if (on && !gShakeMeterActive) {
+        if (!mm.accelerometerAvailable) return;
+        if (!gShakeQueue) {
+            gShakeQueue = [NSOperationQueue new];
+            gShakeQueue.maxConcurrentOperationCount = 1;
+            gShakeQueue.qualityOfService = NSQualityOfServiceUtility;
+        }
+        gShakeMeterActive = YES;
+        mm.accelerometerUpdateInterval = 1.0 / 30;
+        [mm startAccelerometerUpdatesToQueue:gShakeQueue withHandler:^(CMAccelerometerData *d, __unused NSError *e) {
             if (!d) return;
             double g = sqrt(d.acceleration.x * d.acceleration.x + d.acceleration.y * d.acceleration.y + d.acceleration.z * d.acceleration.z);
-            CFTimeInterval now = CACurrentMediaTime();
-            if (g > gShakePeak || now - gShakePeakAt > 0.8) { gShakePeak = g; gShakePeakAt = now; }
+            double now = CACurrentMediaTime();
+            double prev = atomic_load_explicit(&gShakePeak, memory_order_relaxed);
+            double prevAt = atomic_load_explicit(&gShakePeakAt, memory_order_relaxed);
+            if (g > prev || now - prevAt > 0.8) {
+                atomic_store_explicit(&gShakePeak, g, memory_order_relaxed);
+                atomic_store_explicit(&gShakePeakAt, now, memory_order_relaxed);
+            }
         }];
-    } else if (!on && gShakeMeter) {
-        [gShakeMeter stopAccelerometerUpdates];
-        gShakeMeter = nil;
+    } else if (!on && gShakeMeterActive) {
+        gShakeMeterActive = NO;
+        [mm stopAccelerometerUpdates];
     }
 }
 
@@ -279,8 +329,10 @@ static void CLDZeroGShake(void) {
     CFTimeInterval now = CACurrentMediaTime();
     if (now - lastToggle < 1.2) return;
     @try {
-        if (![CLDZeroG.shared floating] && ![CLDSettings.shared boolForKey:@"fun.zeroG"]) return;
-        if (gShakeMeter && (gShakePeak < 2.0 || now - gShakePeakAt > 0.8)) return;   // a light jolt, not a shake
+        if (![CLDZeroG.shared floating] && (![CLDSettings.shared boolForKey:@"fun.zeroG"] || UIAccessibilityIsReduceMotionEnabled())) return;
+        double peak = atomic_load_explicit(&gShakePeak, memory_order_relaxed);
+        double peakAt = atomic_load_explicit(&gShakePeakAt, memory_order_relaxed);
+        if (gShakeMeterActive && (peak < 2.0 || now - peakAt > 0.8)) return;   // a light jolt, not a shake
         lastToggle = now;
         [CLDZeroG.shared toggle];
     } @catch (__unused NSException *e) {}
@@ -322,22 +374,35 @@ BOOL CLDModDisabled(void);
     if (CLDModDisabled()) return;
     %init;
     dispatch_async(dispatch_get_main_queue(), ^{
-        BOOL want = [CLDSettings.shared boolForKey:@"fun.zeroG"] && !CLDPerfMode();
-        CLDShakeMeter(want && UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
-        [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) {
-            BOOL on = [CLDSettings.shared boolForKey:@"fun.zeroG"] && !CLDPerfMode();
+        BOOL (^wantZeroG)(void) = ^{
+            return (BOOL)([CLDSettings.shared boolForKey:@"fun.zeroG"] && !CLDPerfMode() && !UIAccessibilityIsReduceMotionEnabled());
+        };
+        CLDShakeMeter(wantZeroG() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) {
+            BOOL on = wantZeroG();
             CLDShakeMeter(on && UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
-            if (!on && [CLDZeroG.shared floating]) [CLDZeroG.shared toggle];
+            if (!on && [CLDZeroG.shared floating]) [CLDZeroG.shared landAnimated:YES];
         }];
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) {
+        [nc addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) {
+            BOOL on = wantZeroG();
+            CLDShakeMeter(on && UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
+            if (!on && [CLDZeroG.shared floating]) [CLDZeroG.shared landAnimated:NO];
+        }];
+        [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) {
             CLDShakeMeter(NO);
-            if ([CLDZeroG.shared floating]) [CLDZeroG.shared toggle];
         }];
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(__unused NSNotification *n) {
-            CLDShakeMeter([CLDSettings.shared boolForKey:@"fun.zeroG"] && !CLDPerfMode());
+        [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) {
+            CLDShakeMeter(NO);
+            if ([CLDZeroG.shared floating]) [CLDZeroG.shared landAnimated:NO];
+        }];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *n) {
+            CLDShakeMeter(wantZeroG());
         }];
     });
 }

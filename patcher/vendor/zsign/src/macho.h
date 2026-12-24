@@ -21,6 +21,7 @@ public:
 				string strInfoSHA256, 
 				const string& strCodeResourcesData);
 	bool InjectDylib(bool bWeakInject, const char* szDylibFile);
+	bool EnsureRPath(const char* szRPath);
 	void RemoveDylibs(const set<string>& setDylibs);
 
 private:

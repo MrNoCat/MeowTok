@@ -137,6 +137,7 @@ extern NSString * const CLDBadgesFeedURL;       // default badges server URL; em
 - (void)setPublishToken:(NSString *)token;      // empty → forget
 - (NSString *)publishStatus;                    // last result, for the panel
 - (void)publishNow;
+- (void)publishNowWithCompletion:(void (^)(BOOL ok, NSString *status))done;
 // Owner: give custom badge `cid` of `uid` a picture (square-cropped to 96 px PNG, uploaded to
 // the badges server next to badges.json). done(ok, message) on the main queue.
 - (void)setImage:(UIImage *)image forCustomBadge:(NSString *)cid uid:(NSString *)uid done:(void (^)(BOOL ok, NSString *msg))done;

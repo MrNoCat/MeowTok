@@ -31,13 +31,22 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 /// A key missing from a table falls back to English, then to Russian — `scripts/check-l10n.py` keeps them complete.
 enum L10n {
     static let key = "app.language"
+    private static let lock = NSLock()
+    private static var _language: AppLanguage = UserDefaults.standard.string(forKey: key).flatMap(AppLanguage.init) ?? .en
 
-    static var language: AppLanguage = UserDefaults.standard.string(forKey: key).flatMap(AppLanguage.init) ?? .en {
-        didSet { UserDefaults.standard.set(language.rawValue, forKey: key) }
+    static var language: AppLanguage {
+        get { lock.lock(); defer { lock.unlock() }; return _language }
+        set {
+            lock.lock()
+            _language = newValue
+            lock.unlock()
+            UserDefaults.standard.set(newValue.rawValue, forKey: key)
+        }
     }
 
     static func lookup(_ ru: String) -> String {
-        switch language {
+        let lang = language
+        switch lang {
         case .ru: return ru
         case .en: return Strings.en[ru] ?? ru
         case .be: return Strings.be[ru] ?? Strings.en[ru] ?? ru

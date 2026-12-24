@@ -113,7 +113,7 @@ static void CLDRingPushPlanar(uintptr_t source, float *const *data, int channels
     }
     atomic_store_explicit(&gSourceAt, now, memory_order_relaxed);
     atomic_store_explicit(&gRingRate, (uint32_t)rate, memory_order_relaxed);
-    const float *l = data[0], *r = channels >= 2 ? data[1] : NULL;
+    const float *l = data[0], *r = (channels >= 2 && data[1]) ? data[1] : NULL;
     uint64_t w = atomic_load_explicit(&gWritten, memory_order_relaxed);
     for (int i = 0; i < frames; i++) gRing[(w + i) & (RING - 1)] = r ? (l[i] + r[i]) * 0.5f : l[i];
     atomic_store_explicit(&gWritten, w + (uint64_t)frames, memory_order_release);
@@ -185,7 +185,8 @@ void *CLDSponsorEngineWrap(void *inner) {
     c->magic = CLD_CHAIN_MAGIC;
     if (w) { c->innerCopy = *w; c->inner = &c->innerCopy; }
     atomic_store(&c->rate, 44100);
-    atomic_store(&c->channels, 2);
+    // Default to 1 channel until open() confirms stereo/multi-channel (avoids out-of-bounds read of data[1] on mono).
+    atomic_store(&c->channels, 1);
     return &c->pub;
 }
 BOOL CLDSponsorAudioWanted(void) { return atomic_load_explicit(&gWanted, memory_order_relaxed); }
@@ -266,17 +267,32 @@ static OSStatus CLDRender(void *ref, AudioUnitRenderActionFlags *flags, const Au
     return st;
 }
 
+static CLDWrapped gWrappedUnits[MAX_UNITS];
+static int gWrappedNext = 0;
+static CLDWrapped *CLDWrappedSlot(AudioUnit u, AURenderCallback proc, void *refCon) {
+    os_unfair_lock_lock(&gFmtLock);
+    int slot = -1;
+    for (int i = 0; i < MAX_UNITS; i++) {
+        if (gWrappedUnits[i].unit == u) { slot = i; break; }
+        if (!gWrappedUnits[i].unit && slot < 0) slot = i;
+    }
+    if (slot < 0) slot = gWrappedNext++ % MAX_UNITS;
+    gWrappedUnits[slot].proc = proc;
+    gWrappedUnits[slot].refCon = refCon;
+    gWrappedUnits[slot].unit = u;
+    CLDWrapped *w = &gWrappedUnits[slot];
+    os_unfair_lock_unlock(&gFmtLock);
+    return w;
+}
+
 static OSStatus cld_AudioUnitSetProperty(AudioUnit u, AudioUnitPropertyID pid, AudioUnitScope scope, AudioUnitElement el, const void *data, UInt32 size) {
     if (pid == kAudioUnitProperty_StreamFormat && scope == kAudioUnitScope_Input && el == 0 && data && size >= sizeof(AudioStreamBasicDescription))
         CLDUnitFormatSet(u, (const AudioStreamBasicDescription *)data);
     if (pid == kAudioUnitProperty_SetRenderCallback && data && size >= sizeof(AURenderCallbackStruct)) {
         const AURenderCallbackStruct *cb = (const AURenderCallbackStruct *)data;
         if (cb->inputProc && cb->inputProc != CLDRender) {
-            CLDWrapped *w = calloc(1, sizeof *w);   // kept for the unit's life (a few per app run)
+            CLDWrapped *w = CLDWrappedSlot(u, cb->inputProc, cb->inputProcRefCon);
             if (w) {
-                w->proc = cb->inputProc;
-                w->refCon = cb->inputProcRefCon;
-                w->unit = u;
                 AURenderCallbackStruct mine = { CLDRender, w };
                 OSStatus st = AudioUnitSetProperty(u, pid, scope, el, &mine, sizeof mine);
                 if (st == noErr) return st;
@@ -616,6 +632,8 @@ void CLDSponsorAudioSetLearned(NSArray<NSDictionary *> *items) {
             gLearnedRefs[i].n = 0;
         }
         gLearnedCount = 0;
+        memset(gCandAt, 0, sizeof gCandAt);
+        memset(gCandO, 0, sizeof gCandO);
         for (NSDictionary *it in copy) {
             if (gLearnedCount >= MAX_LEARNED_REFS) break;
             if (![it isKindOfClass:NSDictionary.class]) continue;
@@ -906,6 +924,61 @@ static NSArray<NSDictionary *> *CLDPreScanFile(NSString *path, uint64_t myGen, B
     return hits;
 }
 
+@interface CLDPreScanDelegate : NSObject <NSURLSessionDownloadDelegate>
+@property (nonatomic, assign) uint64_t gen;
+@property (nonatomic, copy) BOOL (^enabled)(NSString *sid);
+@property (nonatomic, copy) void (^done)(NSArray<NSDictionary *> *hits);
+@end
+@implementation CLDPreScanDelegate
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    if (atomic_load(&gScanGen) != self.gen || !CLDIsSafeHTTPSURL(request.URL)) {
+        completionHandler(nil);
+        [task cancel];
+        return;
+    }
+    completionHandler(request);
+}
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didWriteData:(int64_t)bytesWritten totalBytesWritten:(int64_t)totalBytesWritten totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (atomic_load(&gScanGen) != self.gen ||
+        totalBytesWritten > 5 * 1024 * 1024 ||
+        (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > 5 * 1024 * 1024)) {
+        [downloadTask cancel];
+    }
+}
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didFinishDownloadingToURL:(NSURL *)loc {
+    if (!loc || atomic_load(&gScanGen) != self.gen) return;
+    NSURLResponse *resp = downloadTask.response;
+    NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+    if (code < 200 || code >= 300) return;
+    unsigned long long actualSize = [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize];
+    if (actualSize == 0 || actualSize > 5ULL * 1024 * 1024) return;
+    NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-prescan-%@.mp4", NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+    if (![NSFileManager.defaultManager copyItemAtURL:loc toURL:[NSURL fileURLWithPath:dst] error:nil]) return;
+    uint64_t myGen = self.gen;
+    BOOL (^enCopy)(NSString *) = self.enabled;
+    void (^doneCopy)(NSArray<NSDictionary *> *) = self.done;
+    dispatch_async(gScanQ, ^{
+        NSArray<NSDictionary *> *hits = nil;
+        @try {
+            hits = CLDPreScanFile(dst, myGen, enCopy);
+        } @catch (__unused NSException *ex) {
+            hits = nil;
+        } @finally {
+            [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
+        }
+        if (hits.count && atomic_load(&gScanGen) == myGen && doneCopy) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (atomic_load(&gScanGen) == myGen) doneCopy(hits);
+            });
+        }
+    });
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(__unused NSError *)error {
+    [session finishTasksAndInvalidate];
+}
+@end
+
 void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid), void (^completion)(NSArray<NSDictionary *> *hits)) {
     if (!urlStr.length || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
     CLDAudioInstall();
@@ -917,34 +990,15 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.timeoutInterval = 8.0;
     [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" forHTTPHeaderField:@"User-Agent"];
-    BOOL (^enCopy)(NSString *) = [enabled copy];
-    void (^doneCopy)(NSArray<NSDictionary *> *) = [completion copy];
-    NSURLSessionDownloadTask *task = [NSURLSession.sharedSession downloadTaskWithRequest:req completionHandler:^(NSURL *loc, NSURLResponse *resp, NSError *err) {
-        if (err || !loc || atomic_load(&gScanGen) != myGen) return;
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        if (code < 200 || code >= 300) return;
-        if (resp.expectedContentLength > 5 * 1024 * 1024) return;
-        unsigned long long actualSize = [[NSFileManager.defaultManager attributesOfItemAtPath:loc.path error:nil] fileSize];
-        if (actualSize == 0 || actualSize > 5ULL * 1024 * 1024) return;
-        NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"cld-prescan-%@.mp4", NSUUID.UUID.UUIDString]];
-        [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
-        if (![NSFileManager.defaultManager copyItemAtURL:loc toURL:[NSURL fileURLWithPath:dst] error:nil]) return;
-        dispatch_async(gScanQ, ^{
-            NSArray<NSDictionary *> *hits = nil;
-            @try {
-                hits = CLDPreScanFile(dst, myGen, enCopy);
-            } @catch (__unused NSException *ex) {
-                hits = nil;
-            } @finally {
-                [NSFileManager.defaultManager removeItemAtPath:dst error:nil];
-            }
-            if (hits.count && atomic_load(&gScanGen) == myGen && doneCopy) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (atomic_load(&gScanGen) == myGen) doneCopy(hits);
-                });
-            }
-        });
-    }];
+    CLDPreScanDelegate *del = [CLDPreScanDelegate new];
+    del.gen = myGen;
+    del.enabled = enabled;
+    del.done = completion;
+    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    cfg.timeoutIntervalForRequest = 8.0;
+    cfg.timeoutIntervalForResource = 12.0;
+    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg delegate:del delegateQueue:nil];
+    NSURLSessionDownloadTask *task = [sess downloadTaskWithRequest:req];
     task.priority = NSURLSessionTaskPriorityLow;
     BOOL shouldStart = NO;
     @synchronized (NSProcessInfo.processInfo) {
@@ -954,7 +1008,7 @@ void CLDSponsorAudioPreScanURL(NSString *urlStr, BOOL (^enabled)(NSString *sid),
         }
     }
     if (shouldStart) [task resume];
-    else [task cancel];
+    else { [task cancel]; [sess invalidateAndCancel]; }
 }
 
 #pragma mark - beats (2.1.6, «Вибрация в такт»)

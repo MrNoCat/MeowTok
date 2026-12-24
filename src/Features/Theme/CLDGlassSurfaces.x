@@ -19,6 +19,7 @@
 
 static const void *kGlassBGKey = &kGlassBGKey;      // on the panel's view: our glass view
 static const void *kWasColorKey = &kWasColorKey;    // on a view we cleared: its colour before
+static const void *kClearedSetKey = &kClearedSetKey; // on panel root: weak set of every cleared descendant (incl. table cells)
 
 static BOOL CLDGlassOn(void) { return CLDTheme.shared.design == CLDDesignGlass; }
 
@@ -53,13 +54,19 @@ static void CLDPanelPaint(UIView *bg, CLDPanelMode mode, BOOL light) {
         if (c) bg.backgroundColor = c;
     } else if (mode == CLDPanelGlass && [bg isKindOfClass:UIVisualEffectView.class]) {
         UIColor *ad = CLDAdaptiveColor();
+        BOOL reduceTrans = UIAccessibilityIsReduceTransparencyEnabled();
         CGFloat r = -1, g0 = -1, b = -1, a = -1;
         if (ad) [ad getRed:&r green:&g0 blue:&b alpha:&a];
-        NSString *sig = [NSString stringWithFormat:@"%ld:%d:%d:%.2f,%.2f,%.2f", (long)mode, light, CLDTheme.hasNativeGlass, r, g0, b];
+        NSString *sig = [NSString stringWithFormat:@"%ld:%d:%d:%d:%.2f,%.2f,%.2f", (long)mode, light, CLDTheme.hasNativeGlass, reduceTrans, r, g0, b];
         if ([sig isEqualToString:objc_getAssociatedObject(bg, kPaintSigKey)]) return;
         objc_setAssociatedObject(bg, kPaintSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        UIColor *tint = ad ? [ad colorWithAlphaComponent:light ? 0.22 : 0.3] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.28];
         UIVisualEffectView *g = (UIVisualEffectView *)bg;
+        if (reduceTrans) {
+            g.effect = nil;
+            g.backgroundColor = ad ? CLDPanelTone(light) : (light ? [UIColor colorWithWhite:0.96 alpha:0.98] : [UIColor colorWithWhite:0.10 alpha:0.98]);
+            return;
+        }
+        UIColor *tint = ad ? [ad colorWithAlphaComponent:light ? 0.22 : 0.3] : [UIColor colorWithWhite:light ? 1 : 0 alpha:light ? 0.35 : 0.28];
         if (CLDTheme.hasNativeGlass) g.effect = [CLDTheme glassEffectTint:tint clear:NO interactive:NO];
         else {
             g.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark];
@@ -81,13 +88,14 @@ static BOOL CLDIsPanelFill(UIView *v, CGSize panel) {
     return s.width >= panel.width * 0.9 && s.height >= 40;
 }
 
-static void CLDClearFills(UIView *v, CGSize panel, int depth, BOOL on) {
+static void CLDClearFills(UIView *v, CGSize panel, int depth, BOOL on, NSHashTable<UIView *> *tracked) {
     if (!v || depth < 0) return;
     UIColor *was = objc_getAssociatedObject(v, kWasColorKey);
     if (on) {
         if (CLDIsPanelFill(v, panel)) {
             if (!was) objc_setAssociatedObject(v, kWasColorKey, v.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             v.backgroundColor = UIColor.clearColor;
+            if (tracked) [tracked addObject:v];
         }
     } else if (was) {
         v.backgroundColor = was;
@@ -95,8 +103,20 @@ static void CLDClearFills(UIView *v, CGSize panel, int depth, BOOL on) {
     }
     for (UIView *s in v.subviews) {
         if ([s isKindOfClass:UIVisualEffectView.class] && objc_getAssociatedObject(s, kGlassBGKey)) continue;
-        CLDClearFills(s, panel, depth - 1, on);
+        CLDClearFills(s, panel, depth - 1, on, tracked);
     }
+}
+
+static void CLDRestoreTrackedFills(UIView *root) {
+    NSHashTable<UIView *> *tracked = objc_getAssociatedObject(root, kClearedSetKey);
+    for (UIView *v in tracked.allObjects) {
+        UIColor *was = objc_getAssociatedObject(v, kWasColorKey);
+        if (was) {
+            v.backgroundColor = was;
+            objc_setAssociatedObject(v, kWasColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    [tracked removeAllObjects];
 }
 
 // The sheet itself: the first opaque, panel-wide view from the top (the panel's view may also cover
@@ -123,7 +143,8 @@ static void CLDGlassPanel(UIViewController *vc) {
         g = nil;
     }
     if (mode == CLDPanelNone) {
-        CLDClearFills(root, root.bounds.size, 9, NO);
+        CLDRestoreTrackedFills(root);
+        CLDClearFills(root, root.bounds.size, 9, NO, nil);
         [gPanels removeObject:vc];
         return;
     }
@@ -154,7 +175,12 @@ static void CLDGlassPanel(UIViewController *vc) {
     g.layer.cornerRadius = MAX(sheet.layer.cornerRadius, 14);
     g.layer.cornerCurve = kCACornerCurveContinuous;
     g.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    CLDClearFills(sheet, root.bounds.size, 9, YES);
+    NSHashTable<UIView *> *tracked = objc_getAssociatedObject(root, kClearedSetKey);
+    if (!tracked) {
+        tracked = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(root, kClearedSetKey, tracked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CLDClearFills(sheet, root.bounds.size, 9, YES, tracked);
     if (!gPanels) gPanels = [NSHashTable weakObjectsHashTable];
     [gPanels addObject:vc];
 }
@@ -179,7 +205,12 @@ static void CLDGlassPanel(UIViewController *vc) {
         for (UIResponder *r = ((UIView *)self).nextResponder; r; r = r.nextResponder) {
             if (![NSStringFromClass(r.class) isEqualToString:@"TTKCommentPanelViewController"]) continue;
             UIView *panel = ((UIViewController *)r).view;
-            CLDClearFills((UIView *)self, panel.bounds.size, 4, YES);
+            NSHashTable<UIView *> *tracked = objc_getAssociatedObject(panel, kClearedSetKey);
+            if (!tracked) {
+                tracked = [NSHashTable weakObjectsHashTable];
+                objc_setAssociatedObject(panel, kClearedSetKey, tracked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            CLDClearFills((UIView *)self, panel.bounds.size, 4, YES, tracked);
             break;
         }
     } @catch (__unused NSException *e) {}
@@ -209,24 +240,28 @@ BOOL CLDModDisabled(void);
                              animations:^{ CLDPanelPaint(g, mode, light); } completion:nil];
         }
     }];
-    // A style change reaches open panels at once (including panels behind Settings).
-    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
-                                                usingBlock:^(__unused NSNotification *n) {
+    // A style / transparency change reaches open panels at once (including panels behind Settings).
+    void (^refreshOpenPanels)(NSNotification *) = ^(__unused NSNotification *n) {
         for (UIViewController *vc in gPanels.allObjects) {
             if (vc.isViewLoaded) [vc.view setNeedsLayout];
         }
         for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
             if (![sc isKindOfClass:UIWindowScene.class]) continue;
             for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-                UIViewController *top = w.rootViewController;
-                while (top.presentedViewController) top = top.presentedViewController;
-                NSMutableArray *q = [NSMutableArray arrayWithObject:top ?: [UIViewController new]];
-                for (int i = 0; q.count && i < 60; i++) {
-                    UIViewController *vc = q.firstObject; [q removeObjectAtIndex:0];
-                    if ([NSStringFromClass(vc.class) isEqualToString:@"TTKCommentPanelViewController"]) [vc.view setNeedsLayout];
+                NSMutableArray<UIViewController *> *q = [NSMutableArray array];
+                for (UIViewController *cur = w.rootViewController; cur; cur = cur.presentedViewController) {
+                    [q addObject:cur];
+                }
+                for (NSUInteger i = 0; i < q.count && i < 120; i++) {
+                    UIViewController *vc = q[i];
+                    if ([NSStringFromClass(vc.class) isEqualToString:@"TTKCommentPanelViewController"] && vc.isViewLoaded) [vc.view setNeedsLayout];
                     [q addObjectsFromArray:vc.childViewControllers];
                 }
             }
         }
-    }];
+    };
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:refreshOpenPanels];
+    [nc addObserverForName:CLDDesignDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:refreshOpenPanels];
+    [nc addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:refreshOpenPanels];
 }

@@ -69,6 +69,9 @@
     self.layer.cornerRadius = [self shownRadius];
     self.layer.cornerCurve = kCACornerCurveContinuous;
     if (d != CLDDesignGlass) [self dropGlass];
+    if (d != CLDDesignNewYear || _bare) {
+        [_nySheen removeFromSuperlayer]; _nySheen = nil;
+    }
     // 2.1.38 (owner: «понижение прозрачности не должно влиять»): iOS makes Apple's glass opaque with «Понижение
     // прозрачности», so the menu's cards are the drawn veil again (2.1.36 used Apple's glass on iOS 26+).
     if (d == CLDDesignGlass && _light) {

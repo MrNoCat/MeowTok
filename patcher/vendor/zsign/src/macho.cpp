@@ -91,7 +91,7 @@ bool ZMachO::OpenFile(const char* szPath)
 				fat_arch* pFatArch = (fat_arch*)(m_pBase + sizeof(fat_header) + sizeof(fat_arch) * i);
 				uint32_t uOffset = (FAT_MAGIC == magic) ? pFatArch->offset : LE(pFatArch->offset);
 				uint32_t uArchLength = (FAT_MAGIC == magic) ? pFatArch->size : LE(pFatArch->size);
-				if ((size_t)uOffset > m_sSize || (size_t)uArchLength > m_sSize - (size_t)uOffset || uArchLength < sizeof(mach_header)) {
+				if ((uOffset % 4u) != 0 || (size_t)uOffset > m_sSize || (size_t)uArchLength > m_sSize - (size_t)uOffset || uArchLength < sizeof(mach_header)) {
 					ZLog::ErrorV(">>> Fat mach-o arch slice out of bounds!\n");
 					CloseFile();
 					FreeArchOes();
@@ -336,6 +336,16 @@ bool ZMachO::InjectDylib(bool bWeakInject, const char* szDylibFile)
 		}
 	}
 	ZLog::Warn(">>> Success!\n");
+	return true;
+}
+
+bool ZMachO::EnsureRPath(const char* szRPath)
+{
+	for (size_t i = 0; i < m_arrArchOes.size(); i++) {
+		if (!m_arrArchOes[i]->EnsureRPath(szRPath)) {
+			return false;
+		}
+	}
 	return true;
 }
 

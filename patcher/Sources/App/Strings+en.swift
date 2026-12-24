@@ -351,5 +351,7 @@ extension Strings {
         "Подожди завершения предыдущей сборки…": "Wait for the previous build to finish…",
         "Файл профиля слишком большой или пустой.": "Provisioning profile file is too large or empty.",
         "Файл сертификата слишком большой или пустой.": "Certificate file is too large or empty.",
+        "Не удалось сохранить Info.plist": "Failed to save Info.plist",
+        "Не удалось обновить Info.plist расширения мода": "Failed to update mod extension Info.plist",
 ]
 }

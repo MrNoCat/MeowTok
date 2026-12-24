@@ -60,8 +60,11 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
         self.contentMode = UIViewContentModeRedraw;
         self.isAccessibilityElement = YES;
         self.accessibilityLabel = CLDL(@"Как выглядит лента");
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed:) name:CLDSettingsDidChangeNotification object:nil];
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reduceMotionChanged:) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        for (NSString *name in @[CLDSettingsDidChangeNotification, CLDDesignDidChangeNotification, @"CLDNewYearDidChangeNotification", @"CLDAdaptiveDidChangeNotification"]) {
+            [nc addObserver:self selector:@selector(changed:) name:name object:nil];
+        }
+        [nc addObserver:self selector:@selector(reduceMotionChanged:) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     }
     return self;
 }
@@ -100,7 +103,8 @@ static UIColor *CLDMix(UIColor *a, UIColor *b, CGFloat t) {
         [self setNeedsDisplay];
         return;
     }
-    if (!moves || _link) return;
+    if (!moves) { [self setNeedsDisplay]; return; }
+    if (_link) return;
     CLDArtTicker *t = [CLDArtTicker new];
     t.view = self;
     _link = [CADisplayLink displayLinkWithTarget:t selector:@selector(tick:)];

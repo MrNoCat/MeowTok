@@ -55,10 +55,45 @@ static __weak CLDSeekWaveView *gLiveWave;
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldRefreshWave) name:CLDSettingsDidChangeNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldRefreshWave) name:@"CLDAdaptiveDidChangeNotification" object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldUpdateSponsorMarks) name:@"CLDSponsorBlocksDidUpdateNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldSyncFlowAnimation) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(cldSyncFlowAnimation) name:UIApplicationWillEnterForegroundNotification object:nil];
     }
     return self;
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self cldSyncFlowAnimation];
+}
+- (void)setHidden:(BOOL)hidden {
+    [super setHidden:hidden];
+    [self cldSyncFlowAnimation];
+}
+- (void)setGhosted:(BOOL)ghosted {
+    _ghosted = ghosted;
+    [self cldSyncFlowAnimation];
+}
+- (void)cldSyncFlowAnimation {
+    CLDSettings *st = CLDSettings.shared;
+    NSInteger style = [st integerForKey:@"seekWave.style"];
+    NSInteger spdIdx = [st objectForKey:@"seekWave.speed"] ? [st integerForKey:@"seekWave.speed"] : 2;
+    BOOL bg = (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground);
+    BOOL wantFlow = (spdIdx != 0 && style != 3 && !bg && self.window != nil && !self.hidden && !_ghosted && self.bounds.size.width >= 4 && !UIAccessibilityIsReduceMotionEnabled());
+    if (!wantFlow) {
+        [_wave removeAnimationForKey:@"cld.flow"];
+        return;
+    }
+    if ([_wave animationForKey:@"cld.flow"]) return;
+    CFTimeInterval dur = spdIdx == 1 ? 3.0 : spdIdx == 3 ? 0.85 : 1.7;
+    CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
+    flow.fromValue = @(_wave.position.x);
+    flow.toValue = @(_wave.position.x - kLambda);
+    flow.duration = dur;
+    flow.repeatCount = HUGE_VALF;
+    flow.removedOnCompletion = NO;
+    CLDCapRate(flow, 60);
+    [_wave addAnimation:flow forKey:@"cld.flow"];
+}
 - (void)cldUpdateSponsorMarks {
     CGSize s = self.bounds.size;
     [CATransaction begin];
@@ -125,7 +160,6 @@ static UIColor *CLDSeekWaveColor(void) {
     NSInteger style = [st integerForKey:@"seekWave.style"];   // 0 wave, 1 zigzag, 2 dashed, 3 straight
     NSInteger ampIdx = [st objectForKey:@"seekWave.amp"] ? [st integerForKey:@"seekWave.amp"] : 1;
     NSInteger thkIdx = [st objectForKey:@"seekWave.thick"] ? [st integerForKey:@"seekWave.thick"] : 1;
-    NSInteger spdIdx = [st objectForKey:@"seekWave.speed"] ? [st integerForKey:@"seekWave.speed"] : 2;
     NSInteger knobIdx = [st integerForKey:@"seekWave.knob"];  // 0 bar, 1 dot, 2 hidden
 
     UIColor *c = CLDSeekWaveColor();
@@ -165,17 +199,6 @@ static UIColor *CLDSeekWaveColor(void) {
     _wave.frame = CGRectMake(0, 0, s.width + kLambda, s.height);
     _wave.path = p.CGPath;
     [_wave removeAnimationForKey:@"cld.flow"];
-    if (spdIdx != 0 && style != 3) {
-        CFTimeInterval dur = spdIdx == 1 ? 3.0 : spdIdx == 3 ? 0.85 : 1.7;
-        CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"position.x"];
-        flow.fromValue = @(_wave.position.x);
-        flow.toValue = @(_wave.position.x - kLambda);
-        flow.duration = dur;
-        flow.repeatCount = HUGE_VALF;
-        flow.removedOnCompletion = NO;
-        CLDCapRate(flow, 60);
-        [_wave addAnimation:flow forKey:@"cld.flow"];
-    }
     UIBezierPath *r = [UIBezierPath bezierPath];
     [r moveToPoint:CGPointMake(0, mid)];
     [r addLineToPoint:CGPointMake(s.width, mid)];
@@ -184,13 +207,12 @@ static UIColor *CLDSeekWaveColor(void) {
 
     BOOL nyFX = CLDNewYearEnabled() && CLDNewYearFXEnabled();
     _knob.hidden = (knobIdx == 2);
+    // Avoid dynamic shadowOpacity on the 400+ vertex animating CAShapeLayer (forces 60fps offscreen blur);
+    // keep the festive glow on the lightweight star knob instead.
+    _wave.shadowOpacity = 0;
     if (nyFX) {
         CLDNewYearPalette pal = CLDNewYearCurrentPalette();
         UIColor *gold = [CLDTheme colorFromHex:pal.accent];
-        _wave.shadowColor = gold.CGColor;
-        _wave.shadowOpacity = 0.65;
-        _wave.shadowRadius = 4.0;
-        _wave.shadowOffset = CGSizeZero;
         _knob.backgroundColor = UIColor.clearColor.CGColor;
         _knob.contents = (__bridge id)CLDNewYearStarImage(16, gold).CGImage;
         _knob.contentsScale = UIScreen.mainScreen.scale;
@@ -200,10 +222,11 @@ static UIColor *CLDSeekWaveColor(void) {
         _knob.shadowOpacity = 0.9;
         _knob.shadowRadius = 4.0;
         _knob.shadowOffset = CGSizeZero;
+        _knob.shadowPath = [UIBezierPath bezierPathWithOvalInRect:_knob.bounds].CGPath;
     } else {
-        _wave.shadowOpacity = 0;
         _knob.contents = nil;
         _knob.shadowOpacity = 0;
+        _knob.shadowPath = nil;
         _knob.backgroundColor = c.CGColor;
         if (knobIdx == 1) {
             CGFloat d = MAX(9, line + 5);
@@ -215,6 +238,7 @@ static UIColor *CLDSeekWaveColor(void) {
         }
     }
     [CATransaction commit];
+    [self cldSyncFlowAnimation];
     [self placeOver:0];
 }
 
@@ -375,6 +399,7 @@ static UIImage *CLDClearThumb(void) {
 }
 static __thread BOOL gSettingThumb = NO;
 static NSHashTable<UISlider *> *gWaveBars;
+static const void *kOrigThumbsKey = &kOrigThumbsKey;
 
 static void CLDSeekWaveUpdate(UISlider *bar) {
     CLDSeekWaveView *w = objc_getAssociatedObject(bar, kSeekWaveKey);
@@ -384,6 +409,16 @@ static void CLDSeekWaveUpdate(UISlider *bar) {
             objc_setAssociatedObject(bar, kSeekWaveKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(bar, kSeekWaveKey2, nil, OBJC_ASSOCIATION_ASSIGN);
             CLDHideTracks(bar, NO);
+            NSDictionary *origThumbs = objc_getAssociatedObject(bar, kOrigThumbsKey);
+            if (origThumbs) {
+                gSettingThumb = YES;
+                for (NSNumber *st in origThumbs) {
+                    id img = origThumbs[st];
+                    [bar setThumbImage:[img isKindOfClass:UIImage.class] ? img : nil forState:st.unsignedIntegerValue];
+                }
+                gSettingThumb = NO;
+                objc_setAssociatedObject(bar, kOrigThumbsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
         }
         return;
     }
@@ -403,6 +438,14 @@ static void CLDSeekWaveUpdate(UISlider *bar) {
     w.fraction = CLDFractionOf(bar);
     CLDHideTracks(bar, YES);
     if ([bar thumbImageForState:UIControlStateNormal] != CLDClearThumb()) {
+        if (!objc_getAssociatedObject(bar, kOrigThumbsKey)) {
+            NSMutableDictionary *orig = [NSMutableDictionary dictionary];
+            for (NSNumber *st in @[@(UIControlStateNormal), @(UIControlStateHighlighted), @(UIControlStateSelected)]) {
+                UIImage *img = [bar thumbImageForState:st.unsignedIntegerValue];
+                orig[st] = img ?: NSNull.null;
+            }
+            objc_setAssociatedObject(bar, kOrigThumbsKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         gSettingThumb = YES;
         for (NSNumber *st in @[@(UIControlStateNormal), @(UIControlStateHighlighted), @(UIControlStateSelected)])
             [bar setThumbImage:CLDClearThumb() forState:st.unsignedIntegerValue];
@@ -474,4 +517,8 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        for (UISlider *bar in gWaveBars.allObjects) CLDSeekWaveUpdate(bar);
+    }];
 }

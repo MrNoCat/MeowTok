@@ -37,11 +37,23 @@ static CALayer *CLDShade(UIView *cell) {
     return s;
 }
 
+static NSHashTable<UIView *> *gBentCells;
+
 static void CLDFlat(UIView *cell) {
     if (!CATransform3DIsIdentity(cell.layer.transform)) cell.layer.transform = CATransform3DIdentity;
     if (cell.layer.zPosition != 0) cell.layer.zPosition = 0;
     CALayer *s = objc_getAssociatedObject(cell, kShadeKey);
     if (s && s.opacity != 0) s.opacity = 0;
+    [gBentCells removeObject:cell];
+}
+
+static void CLDFlattenAllBent(void) {
+    if (!gBentCells.count) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (UIView *c in gBentCells.allObjects) CLDFlat(c);
+    [gBentCells removeAllObjects];
+    [CATransaction commit];
 }
 
 // The pages on screen: a table's / collection's visible cells, or a plain pager's page-tall children.
@@ -98,12 +110,20 @@ static void CLDScrollApply(UIScrollView *tv) {
     CGFloat y = shown ? shown.bounds.origin.y : tv.contentOffset.y;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (UIView *cell in CLDPages(tv)) {
+    NSArray<UIView *> *pages = CLDPages(tv);
+    if (gBentCells.count) {
+        for (UIView *old in gBentCells.allObjects) {
+            if (![pages containsObject:old]) CLDFlat(old);
+        }
+    }
+    for (UIView *cell in pages) {
         if (mode == 0 || NO /* 2.1.31: Reduce Motion does not change the mod (owner) */) { CLDFlat(cell); continue; }
         // Use untransformed center/bounds (cell.frame includes layer.transform and would strobe every frame).
         CGFloat origY = cell.center.y - cell.bounds.size.height * 0.5;
         CGFloat p = (origY - y) / H;
         if (fabs(p) < 0.003 || fabs(p) >= 1) { CLDFlat(cell); continue; }
+        if (!gBentCells) gBentCells = [NSHashTable weakObjectsHashTable];
+        [gBentCells addObject:cell];
         if (mode == 1) {
             // Stack: the page above (p < 0) is the one being covered — held in place, sinking and dimming.
             if (p < 0) {
@@ -178,6 +198,7 @@ static void CLDFeedMoved(UIScrollView *sv, BOOL animated) {
             objc_setAssociatedObject(sv, kTouchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             for (UIView *c in CLDPages(sv)) CLDFlat(c);
         }
+        CLDFlattenAllBent();
         return;
     }
     if (!CLDIsFeed(sv)) return;
@@ -216,5 +237,6 @@ BOOL CLDModDisabled(void);
             for (UIView *c in CLDPages(tv)) CLDFlat(c);
             [CATransaction commit];
         }
+        CLDFlattenAllBent();
     }];
 }

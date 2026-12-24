@@ -128,11 +128,20 @@ static void CLDForceTUXSwitches(void) {
         const char *name = ivar_getName(ivars[i]);
         const char *enc = ivar_getTypeEncoding(ivars[i]);
         ptrdiff_t off = ivar_getOffset(ivars[i]);
-        // Only write to explicitly single-byte BOOL/char ivars within validated instance bounds (never isa/OOB).
-        if (name && strncmp(name, "_isLiquidGlass", 14) == 0 && enc && (enc[0] == 'B' || enc[0] == 'c') && enc[1] == '\0' &&
-            off >= (ptrdiff_t)sizeof(Class) && (size_t)off < instSize) {
+        if (!name || strncmp(name, "_isLiquidGlass", 14) != 0) continue;
+        if (off < (ptrdiff_t)sizeof(Class) || (size_t)off >= instSize) continue;
+        BOOL explicitBool = (enc && (enc[0] == 'B' || enc[0] == 'c') && enc[1] == '\0');
+        // Swift `Bool?` (Optional<Bool>) ivars carry empty/NULL ObjC type encoding and store 0=false, 1=true, 2=nil.
+        BOOL swiftOptBool = (!enc || enc[0] == '\0');
+        if (explicitBool) {
             *((uint8_t *)(__bridge void *)ex + off) = 1;
             set++;
+        } else if (swiftOptBool) {
+            uint8_t cur = *((uint8_t *)(__bridge void *)ex + off);
+            if (cur <= 2) {
+                *((uint8_t *)(__bridge void *)ex + off) = 1;
+                set++;
+            }
         }
     }
     free(ivars);

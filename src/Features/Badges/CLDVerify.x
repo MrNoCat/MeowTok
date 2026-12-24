@@ -176,14 +176,16 @@ static NSString *CLDVLiveCode(NSString *uid) {
 static void CLDVPost(NSString *path, NSDictionary *body, void (^done)(NSInteger status, NSDictionary *j)) {
     NSString *base = CLDSocialServerBase();
     if (!base) { done(0, nil); return; }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[base stringByAppendingString:path]]];
+    NSURL *reqURL = [NSURL URLWithString:[base stringByAppendingString:path]];
+    if (!CLDIsSafeHTTPSURL(reqURL)) { done(0, nil); return; }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:reqURL];
     req.HTTPMethod = @"POST";
     req.timeoutInterval = 60;   // a check reads TikTok first
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:nil];
     [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        id j = (d && d.length <= 256 * 1024) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         CLDLog(@"verify: POST %@ → %ld %@", path, (long)code, [j isKindOfClass:NSDictionary.class] ? (j[@"error"] ?: @"") : @"");
         dispatch_async(dispatch_get_main_queue(), ^{ done(code, [j isKindOfClass:NSDictionary.class] ? j : nil); });
     }] resume];
@@ -206,7 +208,9 @@ static void CLDVerifyAsk(BOOL fresh, void (^done)(NSString *code, NSString *err)
         }
         CLDVSet(@"holder", uid, j[@"holder"]);
         CLDVSet(@"code", uid, code);
-        CLDVSet(@"until", uid, [NSString stringWithFormat:@"%.0f", [j[@"until"] doubleValue]]);
+        id untilVal = j[@"until"];
+        double untilSec = [untilVal respondsToSelector:@selector(doubleValue)] ? [untilVal doubleValue] : 0;
+        CLDVSet(@"until", uid, [NSString stringWithFormat:@"%.0f", untilSec]);
         CLDVerifyTakeConfig(j);
         done(code, nil);
     });
@@ -216,12 +220,13 @@ static void CLDVerifyAsk(BOOL fresh, void (^done)(NSString *code, NSString *err)
 
 static NSString *gCodeCid, *gCodeAweme;   // the comment with the code, once it is known
 
-// A pointer TikTok handed a block: an object only if it is one (a tagged pointer, or a live block of the heap).
+// A pointer TikTok handed a block: reject tagged/negative/unaligned/raw-malloc pointers BEFORE ARC retains.
+// Neither NSError nor AWECommentModel is ever a tagged pointer.
 static id CLDObjectOrNil(void *p) {
-    if (!p || (uintptr_t)p < 0x100000) return nil;
-    if ((intptr_t)p >= 0 && malloc_zone_from_ptr(p) == NULL) return nil;
-    id o = (__bridge id)p;
-    return [o isKindOfClass:NSObject.class] ? o : nil;
+    if (!p || (intptr_t)p <= 0 || (uintptr_t)p < 0x100000 || ((uintptr_t)p & 7) != 0) return nil;
+    if (malloc_zone_from_ptr(p) == NULL || malloc_size(p) < sizeof(Class)) return nil;
+    __unsafe_unretained id uo = (__bridge id)p;
+    return [uo isKindOfClass:NSObject.class] ? uo : nil;
 }
 static NSString *CLDCommentIDIn(id o) {
     Class cm = objc_getClass("AWECommentModel");
@@ -418,7 +423,7 @@ typedef NS_ENUM(NSInteger, CLDStepState) { CLDStepWaiting, CLDStepRunning, CLDSt
     UILabel *_titleL, *_subL, *_codeL;
     CLDVerifyStep *_sCode, *_sPost, *_sSeen, *_sGone;
     UIButton *_primary, *_manual, *_close;
-    BOOL _running, _verified;
+    BOOL _running, _verified, _dismissed;
     int _tries;
     CGFloat _progress;
 }
@@ -509,7 +514,8 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     _close.frame = CGRectMake(in + half + 8, y, half, 44); y += 44;
     CGFloat bottom = MAX(self.safeAreaInsets.bottom, 8);
     CGFloat H = y + 16;
-    _card.frame = CGRectMake(side, b.size.height - H - bottom, W, H);
+    _card.bounds = CGRectMake(0, 0, W, H);
+    _card.center = CGPointMake(side + W / 2.0, b.size.height - H / 2.0 - bottom);
     [self setProgress:-1];
 }
 - (void)setProgress:(CGFloat)p {
@@ -538,6 +544,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     if (CLDVerifyIsVerified()) [self showVerified];
 }
 - (void)dismiss {
+    _dismissed = YES;
     if (gShown == self) gShown = nil;
     [UIView animateWithDuration:0.3 animations:^{
         self->_dim.alpha = 0;
@@ -563,6 +570,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     if (msg) step.detail.text = msg;
     [_primary setTitle:CLDL(@"Повторить") forState:UIControlStateNormal];
     _primary.enabled = YES; _primary.alpha = 1;
+    _manual.enabled = YES; _manual.alpha = 1;
     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
     [self relayout];
 }
@@ -575,6 +583,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     _running = YES;
     _tries = 0;
     _primary.enabled = NO; _primary.alpha = 0.5;
+    _manual.enabled = NO; _manual.alpha = 0.5;
     for (CLDVerifyStep *s in @[_sCode, _sPost, _sSeen, _sGone]) { s.state = CLDStepWaiting; s.detail.text = nil; }
     _sCode.state = CLDStepRunning;
     [self setProgress:0.1];
@@ -582,7 +591,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     __weak typeof(self) ws = self;
     CLDVerifyAsk(NO, ^(NSString *code, NSString *err) {
         CLDVerifyWindow *s = ws;
-        if (!s) return;
+        if (!s || s->_dismissed) return;
         if (!code) { [s fail:s->_sCode message:err]; return; }
         s->_sCode.state = CLDStepDone;
         s->_sCode.detail.text = code;
@@ -603,10 +612,13 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     __weak typeof(self) ws = self;
     CLDVerifyPostComment(aweme, CLDVerifyWording(code), ^(BOOL sent, NSString *cid, NSString *err) {
         CLDVerifyWindow *s = ws;
-        if (!sent) { if (s) [s fail:s->_sPost message:err]; return; }
+        if (!sent) { if (s && !s->_dismissed) [s fail:s->_sPost message:err]; return; }
+        if (!s || s->_dismissed) {
+            if (cid.length && aweme.length) CLDVerifyDeleteComment(cid, aweme);
+            return;
+        }
         gCodeAweme = aweme;
         gCodeCid = cid;
-        if (!s) return;
         s->_sPost.state = CLDStepDone;
         [s setProgress:0.55];
         s->_sSeen.state = CLDStepRunning;
@@ -619,13 +631,13 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     __weak typeof(self) ws = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CLDVerifyWindow *s = ws;
-        if (!s || s->_verified) return;
+        if (!s || s->_verified || s->_dismissed) return;
         s->_tries++;
         s->_sSeen.detail.text = [NSString stringWithFormat:CLDL(@"проверка %d из 10"), s->_tries];
         [s relayout];
         CLDVerifyCheck(^(NSInteger result, NSString *msg) {
             CLDVerifyWindow *t = ws;
-            if (!t) return;
+            if (!t || t->_dismissed) return;
             if (result == 1) {
                 t->_sSeen.state = CLDStepDone;
                 t->_sSeen.detail.text = nil;
@@ -634,6 +646,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
                 [t relayout];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     CLDVerifyWindow *u = ws;
+                    if (!u || u->_dismissed) return;
                     [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
                     [u showVerified];
                 });
@@ -645,6 +658,7 @@ static UIButton *CLDVButton(NSString *title, BOOL filled) {
     });
 }
 - (void)manualTap {
+    if (_running) return;
     __weak typeof(self) ws = self;
     CLDVerifyAsk(NO, ^(NSString *code, NSString *err) {
         CLDVerifyWindow *s = ws;

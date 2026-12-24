@@ -126,8 +126,10 @@ static UIFont *CLDAdjust(UIFont *f) {
     CGFloat size = f.pointSize;
     // A scaled size is ours — but TikTok builds its comment face (TikTok…VF-SemiBold) AT the
     // size of a font we already scaled, so that face still gets the family (not the scale).
+    // When gScale == 1.0, our custom face (e.g. Nunito with emoji cascade list) has no +0.003 scale marker —
+    // return f untouched so emoji cascade descriptors are never stripped!
     BOOL scaled = CLDIsScaled(size);
-    if (size <= 0 || (scaled && CLDIsOurFace(f))) return f;
+    if (size <= 0 || ((scaled || gScale == 1.0) && CLDIsOurFace(f))) return f;
     // Every font creation and every text set lands here: the result per (face, size) is
     // cached (settings are fixed for the session, so an entry never goes stale).
     static NSCache<NSString *, UIFont *> *cache;
@@ -142,14 +144,18 @@ static UIFont *CLDAdjust(UIFont *f) {
     if (hit) return hit;
     if (!CLDIsTextFont(f)) return f;
     gReentrant = YES;
-    if (gScale != 1.0 && !scaled) {
-        size = round(size * gScale * 100.0) / 100.0 + 0.003;
-        f = [f fontWithSize:size] ?: f;
+    UIFont *out = nil;
+    @try {
+        if (gScale != 1.0 && !scaled) {
+            size = round(size * gScale * 100.0) / 100.0 + 0.003;
+            f = [f fontWithSize:size] ?: f;
+        }
+        out = CLDRestyle(f, size);
+    } @finally {
+        gReentrant = NO;
     }
-    UIFont *out = CLDRestyle(f, size);
-    gReentrant = NO;
     if (out) [cache setObject:out forKey:key];
-    return out;
+    return out ?: f;
 }
 
 // 0.84: the global font for any face (the typing animation copies letters before a label hook ran).

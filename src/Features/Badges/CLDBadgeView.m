@@ -281,17 +281,20 @@ static void CLDSetGlyph(UIImageView *glyph, CLDBadgeDef *def) {
     // Big enough to be the whole badge (it is the mask of the badge's gradient since 0.45).
     glyph.image = CLDBadgeSymbol(def, 48);
     glyph.tag = 1;
+    glyph.accessibilityIdentifier = nil;
     if (!def.imageURL) return;
     NSString *want = def.imageURL;
     glyph.accessibilityIdentifier = want;
     __weak UIImageView *wg = glyph;
     CLDBadgeImage(want, ^(UIImage *img) {
         UIImageView *g = wg;
-        if (!g || ![g.accessibilityIdentifier isEqualToString:want]) return;   // reused for another badge
+        if (!img || !g || ![g.accessibilityIdentifier isEqualToString:want]) return;   // reused for another badge
         g.image = def.hasTint ? CLDTinted(img, def.tintHex) : [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
         g.tag = 2;
-        [g.superview setNeedsLayout];
-        [g.superview.superview setNeedsLayout];
+        for (UIView *p = g.superview; p; p = p.superview) {
+            [p setNeedsLayout];
+            if ([p isKindOfClass:CLDBadgeView.class]) break;
+        }
     });
 }
 
@@ -701,29 +704,6 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
     // 2.1.17 (owner: «переделай плашки при нажатии на бейджи, сделай более MD3 и не слопно»): the badge in the shared
     // Material 3 info card — its own picture (a glyph in its gradient), its name, what it is for, when it was given.
     CLDBadgeDef *d = defs.firstObject;
-    UIImageView *probe = [UIImageView new];
-    CLDSetGlyph(probe, d);
-    UIImage *pic = probe.image;
-    if (pic && probe.tag != 2) {   // a glyph: drawn in the badge's own gradient, as big as the popup shows it
-        pic = CLDBadgeSymbol(d, 96) ?: pic;
-        UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
-        CGSize sz = CGSizeMake(96, 96);
-        pic = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextRef c = ctx.CGContext;
-            UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-            CGRect r = CGRectMake(0, 0, sz.width, sz.height);
-            CGContextSaveGState(c);
-            CGContextTranslateCTM(c, 0, sz.height); CGContextScaleCTM(c, 1, -1);
-            CGContextClipToMask(c, r, m.CGImage);
-            CGContextScaleCTM(c, 1, -1); CGContextTranslateCTM(c, 0, -sz.height);
-            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-            CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)@[(id)c1.CGColor, (id)c2.CGColor], NULL);
-            CGContextDrawLinearGradient(c, g, CGPointZero, CGPointMake(sz.width, sz.height), 0);
-            CGGradientRelease(g); CGColorSpaceRelease(cs);
-            CGContextRestoreGState(c);
-        }];
-        pic = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-    } else pic = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
     NSMutableArray *meta = [NSMutableArray array];
     if (d.grantedAt) {
         NSDateFormatter *f = [NSDateFormatter new];
@@ -732,8 +712,54 @@ void CLDBadgeParticles(UIView *row, NSArray<CLDBadgeDef *> *defs);
         [meta addObject:[CLDL(@"Выдан: ") stringByAppendingString:[f stringFromDate:d.grantedAt]]];
     } else if (d.external) [meta addObject:CLDL(@"Значок другого мода")];
     if ([d.bid isEqualToString:@"supporter"]) [meta addObject:CLDL(@"Вместе с ним — рамка «Ангельское свечение».")];
-    [CLDInfoCard showWithIcon:pic tint:[CLDTheme colorFromHex:d.c1] title:d.title
-                         body:d.desc.length ? d.desc : CLDL(@"Кастомный бейдж MeowTok.") details:meta];
+    NSString *body = d.desc.length ? d.desc : CLDL(@"Кастомный бейдж MeowTok.");
+    UIColor *tint = [CLDTheme colorFromHex:d.c1];
+
+    void (^presentWithImage)(UIImage *, BOOL) = ^(UIImage *rawPic, BOOL isCustomPic) {
+        UIImage *pic = rawPic;
+        if (pic && !isCustomPic) {   // a glyph: drawn in the badge's own gradient, as big as the popup shows it
+            pic = CLDBadgeSymbol(d, 96) ?: pic;
+            UIColor *c1 = [CLDTheme colorFromHex:d.c1], *c2 = [CLDTheme colorFromHex:d.c2];
+            CGSize sz = CGSizeMake(96, 96);
+            pic = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                CGContextRef c = ctx.CGContext;
+                UIImage *m = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                CGRect r = CGRectMake(0, 0, sz.width, sz.height);
+                CGContextSaveGState(c);
+                CGContextTranslateCTM(c, 0, sz.height); CGContextScaleCTM(c, 1, -1);
+                CGContextClipToMask(c, r, m.CGImage);
+                CGContextScaleCTM(c, 1, -1); CGContextTranslateCTM(c, 0, -sz.height);
+                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)@[(id)c1.CGColor, (id)c2.CGColor], NULL);
+                CGContextDrawLinearGradient(c, g, CGPointZero, CGPointMake(sz.width, sz.height), 0);
+                CGGradientRelease(g); CGColorSpaceRelease(cs);
+                CGContextRestoreGState(c);
+            }];
+            pic = [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        } else if (pic) {
+            pic = d.hasTint ? CLDTinted(pic, d.tintHex) : [pic imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
+        [CLDInfoCard showWithIcon:pic tint:tint title:d.title body:body details:meta];
+    };
+
+    if (d.imageURL.length) {
+        __block BOOL presented = NO;
+        CLDBadgeImage(d.imageURL, ^(UIImage *img) {
+            if (presented || !img) return;
+            presented = YES;
+            presentWithImage(img, YES);
+        });
+        if (!presented) {
+            // If not synchronously cached, give network a brief window before falling back to the symbol.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (presented) return;
+                presented = YES;
+                presentWithImage(CLDBadgeSymbol(d, 48), NO);
+            });
+        }
+    } else {
+        presentWithImage(CLDBadgeSymbol(d, 48), NO);
+    }
     (void)win;
 }
 

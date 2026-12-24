@@ -143,7 +143,10 @@ static UIImage *CLDDecodeImageData(NSData *d) {
 @property (nonatomic, assign) BOOL busy;
 @property (nonatomic, assign) BOOL abortedForLimit;
 @property (nonatomic, copy)   NSString *audioFileName;   // non-nil = this download is the sound
-@property (nonatomic, strong) NSMutableArray<NSString *> *videoFallbacks;   // 2.1.1: next URLs if a file has no sound
+@property (nonatomic, strong) NSMutableArray<NSString *> *videoFallbacks;   // 2.1.1: next URLs if a file has no sound / fails
+@property (nonatomic, strong) NSURL *bestVideoURL;       // best valid video seen so far (kept across fallback attempts)
+@property (nonatomic, assign) BOOL bestVideoPhotosOK;
+@property (nonatomic, assign) BOOL bestVideoHasAudio;
 @end
 
 // UIImageWriteToSavedPhotosAlbum with its answer.
@@ -300,7 +303,7 @@ static NSInteger CLDGearHeight(NSString *gear) {
         for (AWEURLModel *m in @[ v.downloadNoWatermarkURL ?: (id)NSNull.null, v.h264URL ?: (id)NSNull.null, v.playURL ?: (id)NSNull.null ]) {
             if ([m isKindOfClass:NSNull.class]) continue;
             NSArray *lists[2] = {
-                [m respondsToSelector:NSSelectorFromString(@"originURLList")] ? [m valueForKey:@"originURLList"] : nil,
+                CLDSafeKV(m, @"originURLList"),
                 m.URLList
             };
             for (int li = 0; li < 2; li++) {
@@ -317,12 +320,21 @@ static NSInteger CLDGearHeight(NSString *gear) {
     return out.array;
 }
 
+static NSURL *CLDSafeMediaURL(NSString *raw);
+
 - (void)downloadVideoFromAweme:(AWEAwemeModel *)aweme {
     if (self.busy) { return; }
-    NSMutableArray<NSString *> *all = [[CLDDownloader videoURLCandidatesForAweme:aweme] mutableCopy];
-    NSString *urlStr = all.firstObject ?: [CLDDownloader noWatermarkURLForAweme:aweme];
+    NSMutableArray<NSString *> *all = [NSMutableArray array];
+    for (NSString *cand in [CLDDownloader videoURLCandidatesForAweme:aweme]) {
+        if (CLDSafeMediaURL(cand)) [all addObject:cand];
+    }
+    if (!all.count) {
+        NSString *fallback = [CLDDownloader noWatermarkURLForAweme:aweme];
+        if (CLDSafeMediaURL(fallback)) [all addObject:fallback];
+    }
+    NSString *urlStr = all.firstObject;
     if (!urlStr) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Нет ссылки на видео")]; return; }
-    if (all.count) [all removeObjectAtIndex:0];
+    [all removeObjectAtIndex:0];
     self.videoFallbacks = all.count > 12 ? [[all subarrayWithRange:NSMakeRange(0, 12)] mutableCopy] : all;
     self.audioFileName = nil;
     [self startURL:urlStr expected:[CLDDownloader expectedSizeForAweme:aweme] title:CLDL(@"Видео") subtitle:CLDL(@"без водяного знака")];
@@ -375,15 +387,24 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
 
 - (void)downloadAudioFromAweme:(AWEAwemeModel *)aweme {
     if (self.busy) { return; }
-    NSString *urlStr = nil, *name = nil;
+    NSMutableOrderedSet<NSString *> *urls = [NSMutableOrderedSet orderedSet];
+    NSString *name = nil;
     long long size = 0;
     @try {
         AWEMusicModel *m = aweme.music;
-        for (NSString *u in m.playURL.URLList) { if (CLDSafeMediaURL(u)) { urlStr = u; break; } }
+        NSArray *lists[2] = { CLDSafeKV(m.playURL, @"originURLList"), m.playURL.URLList };
+        for (int li = 0; li < 2; li++) {
+            NSArray *lst = lists[li];
+            if (![lst isKindOfClass:NSArray.class]) continue;
+            for (id u in lst) if ([u isKindOfClass:NSString.class] && CLDSafeMediaURL(u)) [urls addObject:u];
+        }
         name = m.musicName;
         size = m.playURL.remoteFileSize;
     } @catch (NSException *e) { CLDLog(@"resolve audio failed: %@", e.reason); }
+    NSString *urlStr = urls.firstObject;
     if (!urlStr) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:@"Нет ссылки на звук"]; return; }
+    NSMutableArray<NSString *> *mirrors = [[urls.array subarrayWithRange:NSMakeRange(1, urls.count - 1)] mutableCopy];
+    self.videoFallbacks = mirrors.count > 8 ? [[mirrors subarrayWithRange:NSMakeRange(0, 8)] mutableCopy] : mirrors;
 
     NSString *ext = [NSURL URLWithString:urlStr].pathExtension.lowercaseString;
     if (![@[@"mp3", @"m4a", @"aac", @"wav"] containsObject:ext]) ext = @"m4a";
@@ -403,11 +424,11 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
 
 - (void)startURL:(NSString *)urlStr expected:(long long)expected title:(NSString *)title subtitle:(NSString *)subtitle {
     NSURL *url = CLDSafeMediaURL(urlStr);
-    if (!url) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Некорректная ссылка")]; return; }
+    if (!url) { self.videoFallbacks = nil; self.audioFileName = nil; [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Некорректная ссылка")]; return; }
     int64_t limit = self.audioFileName ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
-    if (expected > limit) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Файл слишком большой")]; return; }
+    if (expected > limit) { self.videoFallbacks = nil; self.audioFileName = nil; [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Файл слишком большой")]; return; }
     uint64_t needSpace = (uint64_t)(expected > 0 ? expected * 2LL : 20LL * 1024 * 1024) + (80ULL * 1024 * 1024);
-    if (!CLDHasFreeDiskSpace(needSpace)) { [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Недостаточно места на диске")]; return; }
+    if (!CLDHasFreeDiskSpace(needSpace)) { self.videoFallbacks = nil; self.audioFileName = nil; [[CLDDownloadHUD showInKeyWindow] failWithTitle:CLDL(@"Недостаточно места на диске")]; return; }
 
     self.busy = YES;
     self.abortedForLimit = NO;
@@ -440,7 +461,58 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     return NO;
 }
 
-- (void)finishBusy { self.busy = NO; self.abortedForLimit = NO; self.audioFileName = nil; self.hud = nil; self.videoFallbacks = nil; }
+- (void)finishBusy {
+    if (self.bestVideoURL) {
+        [NSFileManager.defaultManager removeItemAtURL:self.bestVideoURL error:nil];
+        self.bestVideoURL = nil;
+    }
+    self.bestVideoPhotosOK = NO;
+    self.bestVideoHasAudio = NO;
+    self.busy = NO;
+    self.abortedForLimit = NO;
+    self.audioFileName = nil;
+    self.hud = nil;
+    self.videoFallbacks = nil;
+}
+
+- (void)exportAndSaveVideo:(NSURL *)dst photosOK:(BOOL)photosOK {
+    if (!photosOK) {
+        // Last-resort fast transcode for ByteVC1 (hev1) / AV1 streams rejected by Photos
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:dst options:nil];
+        AVAssetExportSession *exp = [AVAssetExportSession exportSessionWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
+        if (exp) {
+            NSURL *compat = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+                             [NSString stringWithFormat:@"meowtok_compat_%@.mp4", NSUUID.UUID.UUIDString]]];
+            [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
+            exp.outputURL = compat;
+            exp.outputFileType = AVFileTypeMPEG4;
+            exp.shouldOptimizeForNetworkUse = YES;
+            [exp exportAsynchronouslyWithCompletionHandler:^{
+                if (exp.status == AVAssetExportSessionStatusCompleted) {
+                    [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                    [self saveVideoToPhotos:compat];
+                } else {
+                    [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
+                    [self saveVideoToPhotos:dst];
+                }
+            }];
+            return;
+        }
+    }
+    [self saveVideoToPhotos:dst];
+}
+
+- (BOOL)useBestRetainedVideoIfAny {
+    NSURL *best = self.bestVideoURL;
+    if (!best) return NO;
+    BOOL photosOK = self.bestVideoPhotosOK;
+    self.bestVideoURL = nil;
+    self.bestVideoPhotosOK = NO;
+    self.bestVideoHasAudio = NO;
+    CLDLog(@"download: fallbacks exhausted, saving best retained video");
+    [self exportAndSaveVideo:best photosOK:photosOK];
+    return YES;
+}
 
 #pragma mark - Photo posts
 
@@ -459,31 +531,34 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
         if (![photos isKindOfClass:NSArray.class]) return nil;
         for (id p in photos) {
             NSMutableArray<NSString *> *urls = [NSMutableArray array];
-            NSMutableArray *models = [NSMutableArray array];
-            for (NSString *key in @[@"originPhotoURL", @"displayImage", @"downloadURL", @"photoRankedURLModels", @"labelLarge", @"thumbnailPhotoURL"]) {
+            // Keep tier priority intact (originPhotoURL first, thumbnailPhotoURL strictly last so
+            // carousel thumbnails stay at urls.lastObject and thumbnails never outrank full-res originals).
+            for (NSString *key in @[@"originPhotoURL", @"displayImage", @"photoRankedURLModels", @"labelLarge", @"thumbnailPhotoURL"]) {
                 id m = CLDSafeKV(p, key);
-                if ([m isKindOfClass:NSArray.class]) [models addObjectsFromArray:[(NSArray *)m subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)6, [(NSArray *)m count]))]];
-                else if (m) [models addObject:m];
-            }
-            for (id m in models) {
-                for (NSString *lk in @[@"originURLList", @"URLList", @"urlList"]) {
-                    id list = CLDSafeKV(m, lk);
-                    for (id u in [list isKindOfClass:NSArray.class] ? list : @[]) {
-                        if ([u isKindOfClass:NSString.class] && [(NSString *)u hasPrefix:@"http"] && ![urls containsObject:u]) {
-                            [urls addObject:u];
+                NSArray *tierModels = [m isKindOfClass:NSArray.class]
+                    ? [(NSArray *)m subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)6, [(NSArray *)m count]))]
+                    : (m ? @[m] : @[]);
+                NSMutableArray<NSString *> *tierURLs = [NSMutableArray array];
+                for (id tm in tierModels) {
+                    for (NSString *lk in @[@"originURLList", @"URLList", @"urlList"]) {
+                        id list = CLDSafeKV(tm, lk);
+                        for (id u in [list isKindOfClass:NSArray.class] ? list : @[]) {
+                            if ([u isKindOfClass:NSString.class] && [(NSString *)u hasPrefix:@"http"] && ![urls containsObject:u] && ![tierURLs containsObject:u]) {
+                                [tierURLs addObject:u];
+                            }
                         }
                     }
                 }
-            }
-            // Prefer standard JPEG/PNG URLs over WebP/AVIF/HEIC when multiple formats exist for the same photo
-            if (urls.count > 1) {
-                [urls sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-                    NSString *la = a.lowercaseString, *lb = b.lowercaseString;
-                    BOOL aStd = [la containsString:@".jpeg"] || [la containsString:@".jpg"] || [la containsString:@".png"];
-                    BOOL bStd = [lb containsString:@".jpeg"] || [lb containsString:@".jpg"] || [lb containsString:@".png"];
-                    if (aStd != bStd) return aStd ? NSOrderedAscending : NSOrderedDescending;
-                    return NSOrderedSame;
-                }];
+                if (tierURLs.count > 1) {
+                    [tierURLs sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+                        NSString *la = a.lowercaseString, *lb = b.lowercaseString;
+                        BOOL aStd = [la containsString:@".jpeg"] || [la containsString:@".jpg"] || [la containsString:@".png"];
+                        BOOL bStd = [lb containsString:@".jpeg"] || [lb containsString:@".jpg"] || [lb containsString:@".png"];
+                        if (aStd != bStd) return aStd ? NSOrderedAscending : NSOrderedDescending;
+                        return NSOrderedSame;
+                    }];
+                }
+                [urls addObjectsFromArray:tierURLs];
             }
             if (urls.count) [out addObject:urls];
         }
@@ -597,7 +672,8 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 0;
     if (status < 200 || status >= 300) {
         CLDLog(@"download http %ld", (long)status);
-        if (!self.audioFileName && [self tryNextVideoFallback]) return;
+        if ([self tryNextVideoFallback]) return;
+        if (!self.audioFileName && [self useBestRetainedVideoIfAny]) return;
         [self.hud failWithTitle:[NSString stringWithFormat:CLDL(@"Сервер ответил %ld"), (long)status]];
         [self finishBusy];
         return;
@@ -618,7 +694,8 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     [NSFileManager.defaultManager moveItemAtURL:location toURL:dst error:&moveErr];
     if (moveErr) {
         if (isAudio) [NSFileManager.defaultManager removeItemAtURL:dst.URLByDeletingLastPathComponent error:nil];
-        if (!isAudio && [self tryNextVideoFallback]) return;
+        if ([self tryNextVideoFallback]) return;
+        if (!isAudio && [self useBestRetainedVideoIfAny]) return;
         [self.hud failWithTitle:CLDL(@"Ошибка файла")];
         [self finishBusy];
         return;
@@ -627,7 +704,8 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
     int64_t limit = isAudio ? kCLDMaxAudioBytes : kCLDMaxVideoBytes;
     if (fsize < 4096 || (int64_t)fsize > limit) {
         [NSFileManager.defaultManager removeItemAtURL:(isAudio ? dst.URLByDeletingLastPathComponent : dst) error:nil];
-        if (!isAudio && [self tryNextVideoFallback]) return;
+        if ([self tryNextVideoFallback]) return;
+        if (!isAudio && [self useBestRetainedVideoIfAny]) return;
         [self.hud failWithTitle:CLDL(@"Пустой файл с сервера")];
         [self finishBusy];
         return;
@@ -638,6 +716,7 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!validAudio) {
                     [NSFileManager.defaultManager removeItemAtURL:dst.URLByDeletingLastPathComponent error:nil];
+                    if ([self tryNextVideoFallback]) return;
                     [self.hud failWithTitle:CLDL(@"Некорректный аудиофайл")];
                     [self finishBusy];
                     return;
@@ -655,34 +734,41 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
             if ((!hasVideo || !hasAudio || !photosOK) && self.videoFallbacks.count > 0) {
                 CLDLog(@"download: stream video=%d audio=%d photosOK=%d — trying fallback (%lu left)",
                        hasVideo, hasAudio, photosOK, (unsigned long)self.videoFallbacks.count);
-                if ([self tryNextVideoFallback]) {
+                // Keep the best valid video seen so far instead of deleting a high-res silent/HEVC clip before fallbacks succeed.
+                if (hasVideo) {
+                    int scoreNew = (hasAudio ? 2 : 0) + (photosOK ? 1 : 0);
+                    int scoreOld = self.bestVideoURL ? ((self.bestVideoHasAudio ? 2 : 0) + (self.bestVideoPhotosOK ? 1 : 0)) : -1;
+                    if (scoreNew > scoreOld) {
+                        if (self.bestVideoURL) [NSFileManager.defaultManager removeItemAtURL:self.bestVideoURL error:nil];
+                        self.bestVideoURL = dst;
+                        self.bestVideoHasAudio = hasAudio;
+                        self.bestVideoPhotosOK = photosOK;
+                    } else {
+                        [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                    }
+                } else {
                     [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-                    return;
                 }
+                if ([self tryNextVideoFallback]) return;
             }
-            if (!photosOK && hasVideo) {
-                // Last-resort fast transcode for ByteVC1 (hev1) / AV1 streams rejected by Photos
-                AVAssetExportSession *exp = [AVAssetExportSession exportSessionWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
-                if (exp) {
-                    NSURL *compat = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-                                     [NSString stringWithFormat:@"meowtok_compat_%@.mp4", NSUUID.UUID.UUIDString]]];
-                    [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
-                    exp.outputURL = compat;
-                    exp.outputFileType = AVFileTypeMPEG4;
-                    exp.shouldOptimizeForNetworkUse = YES;
-                    [exp exportAsynchronouslyWithCompletionHandler:^{
-                        if (exp.status == AVAssetExportSessionStatusCompleted) {
-                            [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
-                            [self saveVideoToPhotos:compat];
-                        } else {
-                            [NSFileManager.defaultManager removeItemAtURL:compat error:nil];
-                            [self saveVideoToPhotos:dst];
-                        }
-                    }];
-                    return;
-                }
+            if (!hasVideo) {
+                [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                if ([self useBestRetainedVideoIfAny]) return;
+                [self.hud failWithTitle:CLDL(@"Ошибка файла")];
+                [self finishBusy];
+                return;
             }
-            [self saveVideoToPhotos:dst];
+            // Clear any older retained candidate now that we are saving `dst` (or prefer retained if it has audio and `dst` does not).
+            if (self.bestVideoURL && self.bestVideoHasAudio && !hasAudio) {
+                [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+                [self useBestRetainedVideoIfAny];
+                return;
+            }
+            if (self.bestVideoURL && ![self.bestVideoURL isEqual:dst]) {
+                [NSFileManager.defaultManager removeItemAtURL:self.bestVideoURL error:nil];
+                self.bestVideoURL = nil;
+            }
+            [self exportAndSaveVideo:dst photosOK:photosOK];
         });
     });
 }
@@ -694,7 +780,8 @@ static const NSUInteger kCLDMaxPhotoBytes = 25U * 1024 * 1024;
             dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Файл слишком большой")]; [self finishBusy]; });
             return;
         }
-        if (!self.audioFileName && [self tryNextVideoFallback]) return;
+        if ([self tryNextVideoFallback]) return;
+        if (!self.audioFileName && [self useBestRetainedVideoIfAny]) return;
         dispatch_async(dispatch_get_main_queue(), ^{ [self.hud failWithTitle:CLDL(@"Ошибка загрузки")]; [self finishBusy]; });
     }
 }

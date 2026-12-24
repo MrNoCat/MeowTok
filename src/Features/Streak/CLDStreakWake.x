@@ -15,25 +15,29 @@
 - (void)evaluateScheduleTriggerWithReason:(NSString *)reason;
 @end
 
-static void CLDStreakWakeRun(NSString *why, void (^done)(void)) {
+static void CLDStreakWakeRun(NSString *why, void (^done)(BOOL expired)) {
     __block BOOL finished = NO;
     __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
-    void (^finish)(void) = ^{
+    void (^finish)(BOOL) = ^(BOOL expired) {
         dispatch_block_t end = ^{
             if (finished) return;
             finished = YES;
-            if (done) done();
+            if (done) done(expired);
             if (task != UIBackgroundTaskInvalid) { [UIApplication.sharedApplication endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }
         };
         if (NSThread.isMainThread) end(); else dispatch_async(dispatch_get_main_queue(), end);
     };
-    if (!CLDStreak.shared.isEnabled) { finish(); return; }
-    task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"meowtok.streak" expirationHandler:^{ finish(); }];
+    if (!CLDStreak.shared.isEnabled) { finish(NO); return; }
+    task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"meowtok.streak" expirationHandler:^{ finish(YES); }];
+    if (finished && task != UIBackgroundTaskInvalid) {
+        [UIApplication.sharedApplication endBackgroundTask:task];
+        task = UIBackgroundTaskInvalid;
+    }
     static int said;
     if (said++ < 6) CLDLog(@"streak wake: %@ (app %ld)", why, (long)UIApplication.sharedApplication.applicationState);
     @try { [CLDStreak.shared evaluateScheduleTriggerWithReason:why]; } @catch (__unused NSException *e) {}
     // Keep background fetch/push wake short enough to avoid iOS throttling while giving streak sends time to complete.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ finish(NO); });
 }
 
 %group WakeFetch
@@ -43,7 +47,11 @@ static void CLDStreakWakeRun(NSString *why, void (^done)(void)) {
     __block BOOL theirsDone = NO, oursDone = NO, passed = NO;
     void (^maybe)(void) = ^{ if (theirsDone && oursDone && !passed) { passed = YES; if (completion) completion(theirs); } };
     %orig(app, ^(UIBackgroundFetchResult r) { dispatch_async(dispatch_get_main_queue(), ^{ theirs = r; theirsDone = YES; maybe(); }); });
-    CLDStreakWakeRun(@"фоновое обновление iOS", ^{ oursDone = YES; maybe(); });
+    CLDStreakWakeRun(@"фоновое обновление iOS", ^(BOOL expired) {
+        oursDone = YES;
+        if (expired && !passed) { passed = YES; if (completion) completion(theirs); return; }
+        maybe();
+    });
 }
 %end
 %end
@@ -56,7 +64,11 @@ static void CLDStreakWakeRun(NSString *why, void (^done)(void)) {
     __block BOOL theirsDone = NO, oursDone = NO, passed = NO;
     void (^maybe)(void) = ^{ if (theirsDone && oursDone && !passed) { passed = YES; if (completion) completion(theirs); } };
     %orig(app, info, ^(UIBackgroundFetchResult r) { dispatch_async(dispatch_get_main_queue(), ^{ theirs = r; theirsDone = YES; maybe(); }); });
-    CLDStreakWakeRun(@"пуш в фоне", ^{ oursDone = YES; maybe(); });
+    CLDStreakWakeRun(@"пуш в фоне", ^(BOOL expired) {
+        oursDone = YES;
+        if (expired && !passed) { passed = YES; if (completion) completion(theirs); return; }
+        maybe();
+    });
 }
 %end
 %end

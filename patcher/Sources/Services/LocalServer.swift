@@ -23,6 +23,7 @@ final class LocalServer {
     private var listener: NWListener?
     private var file: URL?
     private var fileSize: Int64 = 0
+    private var totalBytesSent: Int64 = 0
     private var onEvent: ((Event) -> Void)?
     private var generation: Int = 0
     private var connections: [ObjectIdentifier: NWConnection] = [:]
@@ -80,6 +81,7 @@ final class LocalServer {
         connections.removeAll()
         file = nil
         fileSize = 0
+        totalBytesSent = 0
         onEvent = nil
     }
 
@@ -151,14 +153,34 @@ final class LocalServer {
         var end: Int64 = fileSize - 1
         var partial = false
         if let range = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
-            let spec = range.split(separator: "=").last.map(String.init) ?? ""
-            let ab = spec.split(separator: "-", omittingEmptySubsequences: false).map { Int64($0.trimmingCharacters(in: .whitespaces)) }
-            if ab.count == 2, let a = ab[0], a >= 0, a < fileSize {
-                let candidateEnd = ab[1].map { min($0, fileSize - 1) } ?? (fileSize - 1)
-                if a <= candidateEnd {
-                    start = a
-                    end = candidateEnd
-                    partial = true
+            let value = range.dropFirst(6).trimmingCharacters(in: .whitespaces)
+            if value.lowercased().hasPrefix("bytes="), !value.contains(",") {
+                let spec = String(value.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                let parts = spec.split(separator: "-", omittingEmptySubsequences: false)
+                if parts.count == 2 {
+                    let s0 = parts[0].trimmingCharacters(in: .whitespaces)
+                    let s1 = parts[1].trimmingCharacters(in: .whitespaces)
+                    if let a = Int64(s0), a >= 0, a < fileSize {
+                        if s1.isEmpty {
+                            start = a
+                            end = fileSize - 1
+                            partial = true
+                        } else if let b = Int64(s1), b >= a {
+                            start = a
+                            end = min(b, fileSize - 1)
+                            partial = true
+                        } else {
+                            return respondRangeNotSatisfiable(conn)
+                        }
+                    } else if s0.isEmpty, let suffix = Int64(s1), suffix > 0 {
+                        start = max(0, fileSize - suffix)
+                        end = fileSize - 1
+                        partial = true
+                    } else {
+                        return respondRangeNotSatisfiable(conn)
+                    }
+                } else {
+                    return respondRangeNotSatisfiable(conn)
                 }
             }
         }
@@ -193,16 +215,17 @@ final class LocalServer {
                 conn.cancel()
                 return
             }
-            if err != nil {
+            if let err {
                 try? handle.close()
                 self.closeConn(conn)
+                self.onEvent?(.interrupted(sent: 0, total: length, err.localizedDescription))
                 return
             }
-            self.pump(conn, gen: gen, handle: handle, remaining: length, sent: 0, total: length, rangeEnd: end, lastProgressReport: 0)
+            self.pump(conn, gen: gen, handle: handle, remaining: length, sent: 0, total: length, rangeStart: start, rangeEnd: end, partial: partial, lastProgressReport: 0)
         })
     }
 
-    private func pump(_ conn: NWConnection, gen: Int, handle: FileHandle, remaining: Int64, sent: Int64, total: Int64, rangeEnd: Int64, lastProgressReport: CFAbsoluteTime) {
+    private func pump(_ conn: NWConnection, gen: Int, handle: FileHandle, remaining: Int64, sent: Int64, total: Int64, rangeStart: Int64, rangeEnd: Int64, partial: Bool, lastProgressReport: CFAbsoluteTime) {
         guard gen == generation else {
             try? handle.close()
             closeConn(conn)
@@ -210,7 +233,8 @@ final class LocalServer {
         }
         if remaining <= 0 {
             try? handle.close()
-            let finishedFull = rangeEnd >= fileSize - 1
+            // Avoid declaring finished on a small tail/header probe range from installd, while allowing >50% resumes.
+            let finishedFull = !partial || (rangeEnd >= fileSize - 1 && (rangeStart == 0 || totalBytesSent >= fileSize || sent >= fileSize / 2))
             let cb = onEvent
             conn.send(content: nil, contentContext: .finalMessage, isComplete: true,
                       completion: .contentProcessed { [weak self] _ in
@@ -223,7 +247,9 @@ final class LocalServer {
             return
         }
         let n = Int(min(remaining, 1 << 20))
-        let chunk = (try? handle.read(upToCount: n)) ?? Data()
+        let chunk: Data = autoreleasepool {
+            (try? handle.read(upToCount: n)) ?? Data()
+        }
         if chunk.isEmpty {
             try? handle.close()
             closeConn(conn)
@@ -243,6 +269,7 @@ final class LocalServer {
                 return
             }
             let s = sent + Int64(chunk.count)
+            self.totalBytesSent += Int64(chunk.count)
             let rem = remaining - Int64(chunk.count)
             let now = CFAbsoluteTimeGetCurrent()
             var nextReport = lastProgressReport
@@ -250,8 +277,17 @@ final class LocalServer {
                 nextReport = now
                 self.onEvent?(.progress(sent: s, total: total))
             }
-            self.pump(conn, gen: gen, handle: handle, remaining: rem, sent: s, total: total, rangeEnd: rangeEnd, lastProgressReport: nextReport)
+            self.pump(conn, gen: gen, handle: handle, remaining: rem, sent: s, total: total, rangeStart: rangeStart, rangeEnd: rangeEnd, partial: partial, lastProgressReport: nextReport)
         })
+    }
+
+    private func respondRangeNotSatisfiable(_ conn: NWConnection) {
+        let r = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(fileSize)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        conn.send(content: Data(r.utf8), contentContext: .finalMessage, isComplete: true,
+                  completion: .contentProcessed { [weak self] _ in
+                      self?.closeConn(conn)
+                      if self == nil { conn.cancel() }
+                  })
     }
 
     private func respond(_ conn: NWConnection, status: String) {

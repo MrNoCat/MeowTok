@@ -13,6 +13,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "CLDSettings.h"
+#import "CLDSafeKV.h"
 #import "CLDMorphLoader.h"
 
 static const void *kLoaderKey = &kLoaderKey;
@@ -48,6 +49,8 @@ static void CLDHideOriginal(UIView *host, BOOL hide, CLDMorphLoader *mine) {
     }
 }
 
+static const void *kLoadingKey = &kLoadingKey;
+
 static void CLDLoaderLayout(UIView *host, BOOL animating) {
     BOOL on = [CLDSettings.shared boolForKey:@"feature.loader"];
     CLDMorphLoader *l = CLDLoaderFor(host, on);
@@ -55,28 +58,39 @@ static void CLDLoaderLayout(UIView *host, BOOL animating) {
         if (l) { [l stopAnimating]; [l removeFromSuperview]; CLDHideOriginal(host, NO, l); }
         return;
     }
-    if (l.superview != host) [host addSubview:l];
+    BOOL want = animating || [objc_getAssociatedObject(host, kLoadingKey) boolValue];
+    CGFloat minDim = MIN(host.bounds.size.width, host.bounds.size.height);
+    if (minDim < 1.0) return;
+    if (l.superview != host) {
+        [host addSubview:l];
+        if (!want) [l stopAnimating];
+    }
     // Some hosts (search results) span the whole page; the shape keeps a loader's size,
     // centred, instead of growing with them.
-    CGFloat side = MIN(MIN(host.bounds.size.width, host.bounds.size.height), 44.0);
+    CGFloat side = MIN(minDim, 44.0);
     l.frame = CGRectMake((host.bounds.size.width - side) / 2.0, (host.bounds.size.height - side) / 2.0, side, side);
     CLDHideOriginal(host, YES, l);
-    if (animating) [l startAnimating];
+    if (want) [l startAnimating];
 }
 
 static void CLDLoaderStart(UIView *host) {
+    objc_setAssociatedObject(host, kLoadingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (![CLDSettings.shared boolForKey:@"feature.loader"]) return;
     CLDLoaderLayout(host, YES);
 }
 
 static void CLDLoaderStop(UIView *host) {
+    objc_setAssociatedObject(host, kLoadingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [CLDLoaderFor(host, NO) stopAnimating];
 }
 
 %hook TUXDualBallLoadingIndicator
 - (void)layoutSubviews {
     %orig;
-    @try { CLDLoaderLayout((UIView *)self, [[(id)self valueForKey:@"animating"] boolValue]); } @catch (__unused NSException *e) {}
+    @try {
+        id anim = CLDSafeKV(self, @"animating") ?: CLDSafeKV(self, @"isAnimating");
+        CLDLoaderLayout((UIView *)self, [anim respondsToSelector:@selector(boolValue)] && [anim boolValue]);
+    } @catch (__unused NSException *e) {}
 }
 - (void)startLoading {
     %orig;

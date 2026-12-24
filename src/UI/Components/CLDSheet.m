@@ -238,7 +238,7 @@ static UIButton *CLDSecondaryButton(NSString *title) {
         [self addSubview:_check];
         _tick = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark"
                     withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]]];
-        _tick.tintColor = t.bg;
+        _tick.tintColor = t.controlOnFg ?: t.bg;
         _tick.contentMode = UIViewContentModeCenter;
         _tick.translatesAutoresizingMaskIntoConstraints = NO;
         [_check addSubview:_tick];
@@ -276,12 +276,14 @@ static UIButton *CLDSecondaryButton(NSString *title) {
     CLDTheme *t = CLDTheme.shared;
     BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
     void (^apply)(void) = ^{
-        self->_check.backgroundColor = on ? t.accentBright : [UIColor colorWithWhite:0 alpha:0.28];
-        self->_check.layer.borderColor = (on ? t.accentBright : UIColor.whiteColor).CGColor;
+        UIColor *onBg = t.controlOn ?: t.accentBright;
+        self->_check.backgroundColor = on ? onBg : [UIColor colorWithWhite:0 alpha:0.28];
+        self->_check.layer.borderColor = (on ? onBg : UIColor.whiteColor).CGColor;
+        self->_tick.tintColor = t.controlOnFg ?: t.bg;
         self->_tick.alpha = on ? 1 : 0;
         self->_image.alpha = on ? 1 : 0.82;
         self.layer.borderWidth = on ? 3 : 0;
-        self.layer.borderColor = t.accentBright.CGColor;
+        self.layer.borderColor = onBg.CGColor;
         self.transform = (on && !reduce) ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
     };
     self.accessibilityTraits = UIAccessibilityTraitButton | (on ? UIAccessibilityTraitSelected : 0);
@@ -306,7 +308,8 @@ static void CLDLoadThumb(NSString *url, UIImageView *into) {
     if (!u) return;
     __weak UIImageView *w = into;
     [[NSURLSession.sharedSession dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        UIImage *img = d ? [UIImage imageWithData:d] : nil;
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 200;
+        UIImage *img = (d.length && code < 400) ? [UIImage imageWithData:d] : nil;
         if (img && (img.size.width > 360 || img.size.height > 360)) {
             CGFloat k = 360.0 / MAX(img.size.width, img.size.height);
             CGSize sz = CGSizeMake(round(img.size.width * k), round(img.size.height * k));
@@ -325,9 +328,10 @@ static void CLDLoadThumb(NSString *url, UIImageView *into) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIImageView *iv = w;
             if (!iv) return;
+            CGFloat targetAlpha = iv.alpha > 0.01 ? iv.alpha : 1.0;
             iv.alpha = 0;
             iv.image = img;
-            [UIView animateWithDuration:0.25 animations:^{ iv.alpha = 1; }];
+            [UIView animateWithDuration:0.25 animations:^{ iv.alpha = targetAlpha; }];
         });
     }] resume];
 }
@@ -354,6 +358,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     BOOL _closing, _shown;
     CLDSheetFill _fill;
     void (^_onAppear)(void);
+    void (^_onCancel)(void);
 }
 
 + (instancetype)sheetWithTitle:(NSString *)title subtitle:(NSString *)subtitle fill:(CLDSheetFill)fill {
@@ -380,19 +385,37 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     // Never stack an identical sheet (e.g. repeated network error alerts) on top of itself.
     if ([top isKindOfClass:CLDSheet.class] && !((CLDSheet *)top)->_closing &&
         _titleText.length && [((CLDSheet *)top)->_titleText isEqualToString:_titleText]) {
+        void (^cancel)(void) = _onCancel;
+        _onCancel = nil;
+        if (cancel) cancel();
         return;
     }
     BOOL busy = ([top isKindOfClass:CLDSheet.class] && ((CLDSheet *)top)->_closing) || top.isBeingDismissed || top.isBeingPresented || top.presentedViewController.isBeingDismissed;
     if (busy) {
-        if (n >= 25) return;
+        if (n >= 25) {
+            void (^cancel)(void) = _onCancel;
+            _onCancel = nil;
+            if (cancel) cancel();
+            return;
+        }
         __weak UIViewController *wh = host;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIViewController *h = wh;
             if (h) [self presentFrom:h attempt:n + 1];
+            else {
+                void (^cancel)(void) = self->_onCancel;
+                self->_onCancel = nil;
+                if (cancel) cancel();
+            }
         });
         return;
     }
-    if (top.presentedViewController && !top.presentedViewController.isBeingDismissed) return;
+    if (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+        void (^cancel)(void) = _onCancel;
+        _onCancel = nil;
+        if (cancel) cancel();
+        return;
+    }
     [top presentViewController:self animated:NO completion:nil];
 }
 
@@ -680,8 +703,11 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
 // colour picker): dismissing now would dismiss THAT. This sheet stops taking touches and goes once
 // the other one is closed.
 - (void)dismissWhenFree:(void (^)(void))then attempt:(int)n {
-    if (self.presentedViewController) {
-        if (n >= 600) return;
+    if (!self.presentingViewController) {
+        if (then) then();
+        return;
+    }
+    if (self.presentedViewController && n < 600) {
         self.view.userInteractionEnabled = NO;
         self.view.alpha = 0;
         __weak CLDSheet *ws = self;
@@ -693,9 +719,15 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
     [self dismissViewControllerAnimated:NO completion:then];
 }
 
-- (void)dimTapped { [self closeThen:nil]; }
+- (void)closeCancelled {
+    void (^cancel)(void) = _onCancel;
+    _onCancel = nil;
+    [self closeThen:cancel];
+}
 
-- (BOOL)accessibilityPerformEscape { [self closeThen:nil]; return YES; }
+- (void)dimTapped { [self closeCancelled]; }
+
+- (BOOL)accessibilityPerformEscape { [self closeCancelled]; return YES; }
 
 // ---- drag to dismiss ----
 
@@ -714,7 +746,7 @@ typedef void (^CLDSheetFill)(CLDSheet *sheet, UIStackView *body);
         case UIGestureRecognizerStateCancelled: {
             CGFloat vy = [g velocityInView:self.view].y;
             if (g.state == UIGestureRecognizerStateEnded && (raw > h * 0.3 || vy > 900)) {
-                [self closeThen:nil];
+                [self closeCancelled];
             } else {
                 [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0
                                     options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
@@ -1208,8 +1240,17 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
 + (void)showActionsFrom:(UIViewController *)host title:(NSString *)title subtitle:(NSString *)subtitle
                 actions:(NSArray<NSString *> *)actions symbols:(NSArray<NSString *> *)symbols
             destructive:(NSInteger)destructive onPick:(void (^)(NSInteger))onPick {
+    [self showActionsFrom:host title:title subtitle:subtitle actions:actions symbols:symbols
+              destructive:destructive onPick:onPick onCancel:nil];
+}
+
++ (void)showActionsFrom:(UIViewController *)host title:(NSString *)title subtitle:(NSString *)subtitle
+                actions:(NSArray<NSString *> *)actions symbols:(NSArray<NSString *> *)symbols
+            destructive:(NSInteger)destructive onPick:(void (^)(NSInteger))onPick
+               onCancel:(void (^)(void))onCancel {
     void (^pick)(NSInteger) = [onPick copy];
     CLDSheet *sheet = [self sheetWithTitle:title subtitle:subtitle fill:^(CLDSheet *s, UIStackView *body) {
+        s->_onCancel = [onCancel copy];
         CLDTheme *t = CLDTheme.shared;
         __weak CLDSheet *ws = s;
         UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
@@ -1250,6 +1291,7 @@ static void CLDMark(CLDSheetRow *row, BOOL on, BOOL animated) {
             CLDOn(row, UIControlEventTouchUpInside, ^(CLDSheetRow *sender) {
                 CLDSheet *sh = ws;
                 if (!sh || sh->_closing) return;
+                sh->_onCancel = nil;
                 [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
                 NSInteger idx = sender.tag;
                 [sh closeThen:^{ if (pick) pick(idx); }];

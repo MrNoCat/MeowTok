@@ -105,6 +105,12 @@ struct PromoteSheet: View {
 
                     whenPicker
 
+                    if let err = model.betaError {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .font(Font2.rounded(13)).foregroundColor(Palette.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                     Button { confirm = true } label: {
                         Label(when == .now ? T("Выложить") : T("Запланировать"),
                               systemImage: when == .now ? "paperplane.fill" : "calendar.badge.clock")
@@ -132,8 +138,9 @@ struct PromoteSheet: View {
                     notes: notesToSend)
                 let at = releaseDate
                 Task {
-                    if let at { await model.scheduleRelease(release, at: at, edit: edit) } else { await model.promote(release, edit: edit) }
-                    dismiss()
+                    let ok: Bool
+                    if let at { ok = await model.scheduleRelease(release, at: at, edit: edit) } else { ok = await model.promote(release, edit: edit) }
+                    if ok { dismiss() }
                 }
             }
         } message: {

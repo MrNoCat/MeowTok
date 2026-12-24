@@ -12,15 +12,19 @@
 // Off: TikTok's label gets its own text / visibility back, ours is removed.
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <stdatomic.h>
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 #import "CLDLoc.h"
 
 static const void *kWantKey = &kWantKey;     // on a label: the text it must show
-static const void *kOrigKey = &kOrigKey;     // on TikTok's label: @{text, hidden} before us
+static const void *kOrigKey = &kOrigKey;     // on TikTok's label: @{text, hidden, lb} before us
 static const void *kOursKey = &kOursKey;     // on the element: the label we added
-static NSHashTable<UILabel *> *gLabels;      // every label we drive (weak)
+static const void *kAskedKey = &kAskedKey;
+static NSHashTable<UILabel *> *gLabels;      // every label we drive (weak, main thread only)
+static NSHashTable<UIView *> *gFadeButtons;  // author buttons with gradient mask (weak, main thread only)
+static _Atomic int gLabelActive = 0;         // lock-free fast-path flag for global UILabel hooks
 
 static id CLDKV(id o, NSString *k) {
     if (!o) return nil;
@@ -127,12 +131,15 @@ static void CLDEnforce(UILabel *l) {
 
 static void CLDRelease(UILabel *l) {
     if (!objc_getAssociatedObject(l, kWantKey)) return;
+    NSString *asked = objc_getAssociatedObject(l, kAskedKey);
     objc_setAssociatedObject(l, kWantKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(l, kAskedKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     NSDictionary *orig = objc_getAssociatedObject(l, kOrigKey);
     if (orig) {
         id t = orig[@"text"];
-        l.text = [t isKindOfClass:NSString.class] ? t : nil;
+        l.text = asked ?: ([t isKindOfClass:NSString.class] ? t : nil);
         l.hidden = [orig[@"hidden"] boolValue];
+        if (orig[@"lb"]) l.lineBreakMode = (NSLineBreakMode)[orig[@"lb"] integerValue];
         objc_setAssociatedObject(l, kOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
         [l removeFromSuperview];   // one of ours
@@ -183,6 +190,8 @@ static void CLDNameFade(UIView *button) {
         m.colors = @[(id)UIColor.blackColor.CGColor, (id)UIColor.blackColor.CGColor, (id)UIColor.clearColor.CGColor];
         objc_setAssociatedObject(l, kFadeKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (!gFadeButtons) gFadeButtons = [NSHashTable weakObjectsHashTable];
+    [gFadeButtons addObject:button];
     if (l.lineBreakMode != NSLineBreakByClipping) l.lineBreakMode = NSLineBreakByClipping;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -213,7 +222,7 @@ static void CLDApplyMeta(id element) {
     if (target) {
         if (ours) { CLDRelease(ours); objc_setAssociatedObject(element, kOursKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         if (!objc_getAssociatedObject(target, kOrigKey))
-            objc_setAssociatedObject(target, kOrigKey, @{@"text": target.text ?: NSNull.null, @"hidden": @(target.hidden)}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(target, kOrigKey, @{@"text": target.text ?: NSNull.null, @"hidden": @(target.hidden), @"lb": @(target.lineBreakMode)}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
         target = CLDOurLabel(element, button);
         if (!target) return;
@@ -231,6 +240,7 @@ static void CLDApplyMeta(id element) {
     objc_setAssociatedObject(target, kWantKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (!gLabels) gLabels = [NSHashTable weakObjectsHashTable];
     [gLabels addObject:target];
+    atomic_store_explicit(&gLabelActive, 1, memory_order_release);
     CLDEnforce(target);
     static int logged;
     if (logged++ < 4) CLDLog(@"video meta: «%@» (%@)", text, target == tikTok ? @"TikTok's label" : @"our label");
@@ -264,21 +274,31 @@ void CLDPinLabelText(UILabel *l, NSString *text) {
     if (!gLabels) gLabels = [NSHashTable weakObjectsHashTable];
     if (!gDatePinned) gDatePinned = [NSHashTable weakObjectsHashTable];
     if (!objc_getAssociatedObject(l, kOrigKey))
-        objc_setAssociatedObject(l, kOrigKey, @{ @"text": l.text ?: @"", @"hidden": @(l.hidden) }, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(l, kOrigKey, @{ @"text": l.text ?: @"", @"hidden": @(l.hidden), @"lb": @(l.lineBreakMode) }, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!objc_getAssociatedObject(l, kAskedKey) && l.text.length)
+        objc_setAssociatedObject(l, kAskedKey, l.text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(l, kWantKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     [gLabels addObject:l];
     [gDatePinned addObject:l];
+    atomic_store_explicit(&gLabelActive, 1, memory_order_release);
     CLDEnforce(l);
+}
+void CLDUnpinLabel(UILabel *l) {
+    if (!l || ![gDatePinned containsObject:l]) return;
+    CLDRelease(l);
+    [gLabels removeObject:l];
+    [gDatePinned removeObject:l];
+    if (!gLabels.count) atomic_store_explicit(&gLabelActive, 0, memory_order_release);
 }
 void CLDUnpinAllDates(void) {
     for (UILabel *l in gDatePinned.allObjects) { CLDRelease(l); [gLabels removeObject:l]; }
     [gDatePinned removeAllObjects];
+    if (!gLabels.count) atomic_store_explicit(&gLabelActive, 0, memory_order_release);
 }
 BOOL CLDLabelPinned(UILabel *l) { return objc_getAssociatedObject(l, kWantKey) != nil; }
 // 2.1.6 (owner: «когда смотришь истории и переключаешься на другую, точная дата не меняется»): a pinned label keeps our
 // text, so TikTok's new relative time for the NEXT story was swallowed and the old date stayed. What TikTok asked the
 // label to show is kept beside it: the exact dates read that, not the pinned text.
-static const void *kAskedKey = &kAskedKey;
 NSString *CLDLabelAskedText(UILabel *l) {
     NSString *a = objc_getAssociatedObject(l, kAskedKey);
     return a ?: l.text;
@@ -286,12 +306,14 @@ NSString *CLDLabelAskedText(UILabel *l) {
 
 %hook UILabel
 - (void)setText:(NSString *)text {
-    NSString *want = gLabels.count ? objc_getAssociatedObject(self, kWantKey) : nil;
+    if (!atomic_load_explicit(&gLabelActive, memory_order_acquire) || !NSThread.isMainThread) { %orig; return; }
+    NSString *want = objc_getAssociatedObject(self, kWantKey);
     if (want && ![text isEqualToString:want]) objc_setAssociatedObject(self, kAskedKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     %orig(want ?: text);
 }
 - (void)setAttributedText:(NSAttributedString *)text {
-    NSString *want = gLabels.count ? objc_getAssociatedObject(self, kWantKey) : nil;
+    if (!atomic_load_explicit(&gLabelActive, memory_order_acquire) || !NSThread.isMainThread) { %orig; return; }
+    NSString *want = objc_getAssociatedObject(self, kWantKey);
     if (want && ![text.string isEqualToString:want]) {
         objc_setAssociatedObject(self, kAskedKey, text.string, OBJC_ASSOCIATION_COPY_NONATOMIC);
         NSDictionary *attrs = text.length ? [text attributesAtIndex:0 effectiveRange:NULL] : @{};
@@ -301,7 +323,8 @@ NSString *CLDLabelAskedText(UILabel *l) {
     %orig;
 }
 - (void)setHidden:(BOOL)hidden {
-    %orig(hidden && gLabels.count && objc_getAssociatedObject(self, kWantKey) ? NO : hidden);
+    if (!hidden || !atomic_load_explicit(&gLabelActive, memory_order_acquire) || !NSThread.isMainThread) { %orig; return; }
+    %orig(objc_getAssociatedObject(self, kWantKey) ? NO : hidden);
 }
 %end
 
@@ -310,7 +333,7 @@ NSString *CLDLabelAskedText(UILabel *l) {
 - (void)layoutSubviews {
     %orig;
     @try {
-        if (!gLabels.count) return;
+        if (!atomic_load_explicit(&gLabelActive, memory_order_acquire) || !gLabels.count) return;
         for (UILabel *l in gLabels.allObjects)
             if ([l isDescendantOfView:(UIView *)self]) CLDEnforce(l);
     } @catch (__unused NSException *e) {}
@@ -329,5 +352,8 @@ BOOL CLDModDisabled(void);
             CLDRelease(l);
             [gLabels removeObject:l];
         }
+        for (UIView *b in gFadeButtons.allObjects) CLDNameFade(b);
+        [gFadeButtons removeAllObjects];
+        if (!gLabels.count) atomic_store_explicit(&gLabelActive, 0, memory_order_release);
     }];
 }

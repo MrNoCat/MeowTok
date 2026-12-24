@@ -39,11 +39,12 @@ static const void *kSavedMaskKey = &kSavedMaskKey;
 // 2.1.9 (owner, video 3): deleted text turns to dust (typing.delete 1, the default) or plays the style backwards (0).
 + (BOOL)dust {
     id v = [CLDSettings.shared objectForKey:@"typing.delete"];
-    return v ? [v boolValue] : YES;
+    return v ? ([v respondsToSelector:@selector(boolValue)] && [v boolValue]) : YES;
 }
 + (double)speed {
-    double s = [[CLDSettings.shared objectForKey:@"typing.speed"] doubleValue];
-    return s > 0.2 ? s : 1.0;
+    id v = [CLDSettings.shared objectForKey:@"typing.speed"];
+    double s = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 1.0;
+    return isfinite(s) && s > 0.2 ? s : 1.0;
 }
 
 // The view whose layer draws the glyphs, under the input's textInputView (the view UIKit's
@@ -136,6 +137,12 @@ BOOL CLDInVideoEditor(UIView *v) {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class] || !input.window) return;
     if (CLDInVideoEditor(input)) return;
+    BOOL secure = [input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry];
+    if (secure) {
+        objc_setAssociatedObject(input, kPrevTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(input, kPrevAttrKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        return;
+    }
     NSInteger style = [self style];
     if (style <= 0) return;
     NSString *now = [self textOf:input];
@@ -144,15 +151,14 @@ BOOL CLDInVideoEditor(UIView *v) {
     objc_setAssociatedObject(input, kPrevTextKey, now, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
     id<UITextInput> ti = (id<UITextInput>)input;
-    BOOL secure = [input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry];
     NSUInteger gone = now.length < was.length ? was.length - now.length : 0;
-    if (!secure && !ti.markedTextRange && gone > 0 && (gone <= 4 || ([self dust] && gone <= 400))) {
+    if (!ti.markedTextRange && gone > 0 && (gone <= 4 || ([self dust] && gone <= 400))) {
         [self cancelAllOf:input];
         [self deleted:input was:was wasAttr:wasAttr now:now style:style];
         return;
     }
     NSUInteger added = now.length > was.length ? now.length - was.length : 0;
-    if (secure || ti.markedTextRange || added == 0 || added > 4) { [self cancelAllOf:input]; return; }
+    if (ti.markedTextRange || added == 0 || added > 4) { [self cancelAllOf:input]; return; }
     // Where it went in: after the common prefix; the rest must be the old tail.
     NSUInteger p = 0, max = was.length;
     while (p < max && [now characterAtIndex:p] == [was characterAtIndex:p]) p++;
@@ -411,12 +417,21 @@ BOOL CLDInVideoEditor(UIView *v) {
 + (void)began:(NSNotification *)n {
     UIView *input = n.object;
     if (![input isKindOfClass:UIView.class]) return;
+    if ([input respondsToSelector:@selector(isSecureTextEntry)] && [(id)input isSecureTextEntry]) {
+        objc_setAssociatedObject(input, kPrevTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(input, kPrevAttrKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        return;
+    }
     objc_setAssociatedObject(input, kPrevTextKey, [self textOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(input, kPrevAttrKey, [self attributedOf:input], OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
 + (void)ended:(NSNotification *)n {
-    if ([n.object isKindOfClass:UIView.class]) [self cancelAllOf:n.object];
+    if ([n.object isKindOfClass:UIView.class]) {
+        [self cancelAllOf:n.object];
+        objc_setAssociatedObject(n.object, kPrevTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(n.object, kPrevAttrKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
 }
 
 + (void)load {

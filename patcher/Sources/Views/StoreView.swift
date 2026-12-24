@@ -58,19 +58,21 @@ struct Pushed<Content: View>: View {
 private struct InteractivePopEnabler: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ vc: Controller, context: Context) { vc.attachIfNeeded() }
+    static func dismantleUIViewController(_ vc: Controller, coordinator: ()) { vc.detach() }
 
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
         private weak var attachedNav: UINavigationController?
 
-        deinit {
+        func detach() {
             if attachedNav?.interactivePopGestureRecognizer?.delegate === self {
                 attachedNav?.interactivePopGestureRecognizer?.delegate = nil
             }
+            attachedNav = nil
         }
 
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
-            attachIfNeeded()
+            if parent == nil { detach() } else { attachIfNeeded() }
         }
 
         override func viewDidAppear(_ animated: Bool) {
@@ -140,8 +142,19 @@ struct StoreView: View {
         .background(InteractivePopEnabler().frame(width: 0, height: 0))
         .navigationBarHidden(true)
         .onChange(of: route) { r in
-            // «Обновить» from a notification, a beta build picked: MeowTok's page.
-            if r == .patch { product = "meowtok"; route = nil }
+            if r == .patch {
+                // «Обновить» from a notification, a beta build picked: clear search & pop previous route first.
+                query = ""
+                searching = false
+                route = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { product = "meowtok" }
+            } else if r != nil && product != nil {
+                // Prevent two active root NavigationLinks simultaneously on iOS 15-18 stack NavigationView.
+                let target = r
+                product = nil
+                route = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { route = target }
+            }
         }
     }
 

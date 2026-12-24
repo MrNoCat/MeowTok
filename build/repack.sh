@@ -25,6 +25,35 @@ OUT="$HERE/out"; mkdir -p "$OUT"
 
 [ -f "$DYLIB" ] || { echo "build the tweak first: bash build/build.sh"; exit 1; }
 
+# Pre-validate input IPA archive against symlinks, Zip Slip, and Zip Bomb before invoking cyan/unzip.
+python3 - "$IPA" <<'PY'
+import stat, sys, zipfile
+ipa = sys.argv[1]
+max_files, max_total = 65536, 4 * 1024 * 1024 * 1024
+total, comp_total = 0, 0
+with zipfile.ZipFile(ipa, "r") as zf:
+    infos = zf.infolist()
+    if len(infos) > max_files:
+        sys.exit("ERROR: IPA has too many entries")
+    for info in infos:
+        mode = (info.external_attr >> 16) & 0xFFFF
+        if stat.S_ISLNK(mode):
+            sys.exit(f"ERROR: IPA contains symlink entry: {info.filename}")
+        fn = info.filename
+        if not fn or "\x00" in fn or "\\" in fn or fn.startswith("/"):
+            sys.exit(f"ERROR: Unsafe IPA path: {fn!r}")
+        parts = [p for p in fn.split("/") if p]
+        if any(p in (".", "..") or ":" in p for p in parts):
+            sys.exit(f"ERROR: Unsafe IPA path: {fn!r}")
+        total += info.file_size
+        eff_comp = max(1, info.compress_size) if info.compress_type != zipfile.ZIP_STORED else info.compress_size
+        comp_total += max(1, info.compress_size)
+        if total > max_total or (eff_comp > 0 and info.file_size > 16 * 1024 * 1024 and info.file_size / eff_comp > 100):
+            sys.exit(f"ERROR: Suspicious uncompressed size/ratio in IPA: {fn}")
+    if total > 64 * 1024 * 1024 and total / max(1, comp_total) > 100:
+        sys.exit("ERROR: Suspicious aggregate compression ratio in IPA")
+PY
+
 ARGS=( -i "$IPA" -o "$OUT/MeowTok.ipa" -f "$DYLIB"
        -b com.zhiliaoapp.musically -n meowtok -m 15.0 -e -q -c 9
        -l "$HERE/info-additions.plist" --overwrite )

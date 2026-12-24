@@ -14,7 +14,7 @@
 #import "CLDSettings.h"
 #import "CLDTheme.h"
 
-static BOOL gPress, gFollow, gLists;
+static BOOL gPress, gLists;
 static NSInteger gStrength = 1;
 
 // 2.1.1 (owner: «удали раздел «Анимации» и все функции в нём; верни анимации кнопок одним переключателем «желейные
@@ -24,7 +24,6 @@ static NSInteger gStrength = 1;
 static void CLDFXRead(void) {
     CLDSettings *s = CLDSettings.shared;
     gPress = [s boolForKey:@"fx.press"];
-    gFollow = NO;
     gLists = NO;
     gStrength = 1;
 }
@@ -69,11 +68,15 @@ static void CLDFXPressIn(CALayer *l) {
     a.fillMode = kCAFillModeForwards;
     a.removedOnCompletion = NO;
     [l addAnimation:a forKey:@"cld.fx.in"];
+    static const void *kFXPressGenKey = &kFXPressGenKey;
+    uint64_t gen = [objc_getAssociatedObject(l, kFXPressGenKey) unsignedLongLongValue] + 1;
+    objc_setAssociatedObject(l, kFXPressGenKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // Failsafe: if touchesCancelled/touchesEnded is missed (gesture cancel / modal), unstick the 0.87x scale.
     __weak CALayer *wl = l;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CALayer *sl = wl;
-        if (!sl || ![sl animationForKey:@"cld.fx.in"]) return;
+        if (!sl || [objc_getAssociatedObject(sl, kFXPressGenKey) unsignedLongLongValue] != gen) return;
+        if (![sl animationForKey:@"cld.fx.in"]) return;
         UIView *v = [sl.delegate isKindOfClass:UIView.class] ? (UIView *)sl.delegate : nil;
         if ([v isKindOfClass:UIControl.class] && ((UIControl *)v).isTracking) return;
         [sl removeAnimationForKey:@"cld.fx.in"];

@@ -16,7 +16,9 @@
 #import <CoreText/CoreText.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #import "CLDFiles.h"
+#import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
 
@@ -138,8 +140,8 @@ static void CLDEmojiLoad(void) {
     UIFont *probe = gEmojiDesc ? [UIFont fontWithDescriptor:gEmojiDesc size:17] : nil;
     CLDLog(@"emoji font: %@ → %@ (file %@, %llu B, registered %d%@)", name, probe.fontName ?: @"NOT LOADED", url.lastPathComponent,
            (unsigned long long)d.length, reg, regErr ? [@" — " stringByAppendingString:regErr] : @"");
-    if (probe && ![probe.fontName isEqualToString:gEmojiDesc.postscriptName ?: probe.fontName]) {
-        CLDLog(@"emoji font: made %@ instead of %@ — not used", probe.fontName, gEmojiDesc.postscriptName);
+    if (gEmojiDesc && (!probe || ![probe.fontName isEqualToString:gEmojiDesc.postscriptName ?: probe.fontName])) {
+        CLDLog(@"emoji font: made %@ instead of %@ — not used", probe.fontName ?: @"nil", gEmojiDesc.postscriptName);
         gEmojiDesc = nil;
         gEmojiPS = nil;
     }
@@ -164,7 +166,12 @@ BOOL CLDEmojiChosenButNotLoaded(void) {
     return [name isKindOfClass:NSString.class] && name.length && !CLDEmojiActive();
 }
 
-static NSCache<NSString *, UIFont *> *gEmojiCache;
+static NSCache<NSString *, UIFont *> *CLDEmojiCache(void) {
+    static NSCache<NSString *, UIFont *> *c;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ c = [NSCache new]; });
+    return c;
+}
 
 // Every font the app makes passes here (see the top). Returns the input when nothing changes.
 // 2.1.39: the answer is kept on the font itself (an associated object; the fonts made here answer for themselves), so the
@@ -176,10 +183,14 @@ UIFont *CLDEmojiApply(UIFont *f) {
     if (known) return known;
     NSString *name = f.fontName;
     if ([name isEqualToString:gEmojiDesc.postscriptName]) return f;
-    NSString *key = [NSString stringWithFormat:@"%@|%.3f", name, f.pointSize];
-    UIFont *hit = [gEmojiCache objectForKey:key];
+    // Variable fonts share one PostScript name across all weights: bypass shared name|size cache so bold/semibold
+    // faces are never flattened to regular (per-instance kEmojiAppliedKey still caches on the UIFont itself).
+    BOOL isVarFont = ([name rangeOfString:@"VF"].location != NSNotFound || [name.lowercaseString containsString:@"variable"]);
+    NSString *key = isVarFont ? nil : [NSString stringWithFormat:@"%@|%.3f", name, f.pointSize];
+    NSCache<NSString *, UIFont *> *cache = key ? CLDEmojiCache() : nil;
+    UIFont *hit = key ? [cache objectForKey:key] : nil;
     if (hit) {
-        objc_setAssociatedObject(f, kEmojiAppliedKey, hit, OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(f, kEmojiAppliedKey, hit, hit != f ? OBJC_ASSOCIATION_RETAIN : OBJC_ASSOCIATION_ASSIGN);
         return hit;
     }
     NSArray *cascade = f.fontDescriptor.fontAttributes[UIFontDescriptorCascadeListAttribute] ?: @[];
@@ -197,10 +208,13 @@ UIFont *CLDEmojiApply(UIFont *f) {
     } @catch (__unused NSException *e) { out = nil; }
     gInEmoji = NO;
     out = out ?: f;
-    [gEmojiCache setObject:out forKey:key];
     if (out != f) {
+        // Mark `out` before publishing to cache so concurrent threads reading `cache[key]` never self-retain `out`.
+        objc_setAssociatedObject(out, kEmojiAppliedKey, out, OBJC_ASSOCIATION_ASSIGN);
         objc_setAssociatedObject(f, kEmojiAppliedKey, out, OBJC_ASSOCIATION_RETAIN);
-        objc_setAssociatedObject(out, kEmojiAppliedKey, out, OBJC_ASSOCIATION_ASSIGN);   // lives exactly as long as `out`
+        if (key) [cache setObject:out forKey:key];
+    } else {
+        objc_setAssociatedObject(f, kEmojiAppliedKey, f, OBJC_ASSOCIATION_ASSIGN);
     }
     return out;
 }
@@ -354,7 +368,13 @@ static NSString *CLDEmojiFromURLName(NSURL *u) {
     NSString *name = [u.path.lastPathComponent stringByRemovingPercentEncoding] ?: u.path.lastPathComponent;
     if (!name.length) return nil;
     if (CLDSeqIsEmoji(name.stringByDeletingPathExtension)) return name.stringByDeletingPathExtension;
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"(?<![0-9a-fA-F])(1f[0-9a-fA-F]{3}|2[0-9a-fA-F]{3}|fe0f|200d)(?![0-9a-fA-F])" options:0 error:nil];
+    static NSRegularExpression *re;
+    static dispatch_once_t reOnce;
+    dispatch_once(&reOnce, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"(?<![0-9a-fA-F])(1f[0-9a-fA-F]{3}|2[0-9a-fA-F]{3}|fe0f|200d)(?![0-9a-fA-F])"
+                                                       options:NSRegularExpressionCaseInsensitive
+                                                         error:nil];
+    });
     NSMutableString *out = [NSMutableString string];
     BOOL pictograph = NO;
     for (NSTextCheckingResult *mm in [re matchesInString:name options:0 range:NSMakeRange(0, name.length)]) {
@@ -394,6 +414,7 @@ static NSString *CLDLookupEmojiURL(NSURL *u) {
 
 static BOOL CLDPlainLabel(UILabel *l) {
     static CFMutableDictionaryRef cache;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static dispatch_once_t once;
     static IMP baseText, baseAttr;
     dispatch_once(&once, ^{
@@ -402,11 +423,15 @@ static BOOL CLDPlainLabel(UILabel *l) {
         baseAttr = class_getMethodImplementation(UILabel.class, @selector(setAttributedText:));
     });
     Class c = object_getClass(l);
+    os_unfair_lock_lock(&lock);
     const void *v = CFDictionaryGetValue(cache, (__bridge const void *)c);
+    os_unfair_lock_unlock(&lock);
     if (v) return v == (const void *)2;
     BOOL plain = class_getMethodImplementation(c, @selector(setText:)) == baseText &&
                  class_getMethodImplementation(c, @selector(setAttributedText:)) == baseAttr;
+    os_unfair_lock_lock(&lock);
     CFDictionarySetValue(cache, (__bridge const void *)c, plain ? (const void *)2 : (const void *)1);
+    os_unfair_lock_unlock(&lock);
     return plain;
 }
 
@@ -414,16 +439,18 @@ static BOOL CLDPlainLabel(UILabel *l) {
 static const void *kSingleDoneKey = &kSingleDoneKey;
 static void CLDRefreshSingleEmoji(UIView *v) {
     @try {
-        NSObject *me = (NSObject *)v;
-        NSString *e = [me valueForKey:@"emoji"];
+        id eRaw = CLDSafeKV(v, @"emoji");
+        NSString *e = [eRaw isKindOfClass:NSString.class] ? eRaw : nil;
         if (!CLDSeqIsEmoji(e)) return;
-        UIImageView *iv = [me valueForKey:@"imageView"];
-        NSString *sig = [NSString stringWithFormat:@"%@|%.0f", e, iv.bounds.size.width];
+        id ivRaw = CLDSafeKV(v, @"imageView");
+        UIImageView *iv = [ivRaw isKindOfClass:UIImageView.class] ? ivRaw : nil;
+        NSString *sig = [NSString stringWithFormat:@"%@|%.0f", e, iv ? iv.bounds.size.width : 0.0];
         if ([objc_getAssociatedObject(v, kSingleDoneKey) isEqualToString:sig] && (!iv || iv.image == objc_getAssociatedObject(iv, kSingleDoneKey))) return;
         objc_setAssociatedObject(v, kSingleDoneKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        UILabel *l = [me valueForKey:@"emojiLabel"];
-        if ([l isKindOfClass:UILabel.class]) { UIFont *ef = CLDEmojiFontAt(l.font.pointSize > 4 ? l.font.pointSize : 28); if (ef && l.font != ef) l.font = ef; }
-        if ([iv isKindOfClass:UIImageView.class]) {
+        id lRaw = CLDSafeKV(v, @"emojiLabel");
+        UILabel *l = [lRaw isKindOfClass:UILabel.class] ? lRaw : nil;
+        if (l) { UIFont *ef = CLDEmojiFontAt(l.font.pointSize > 4 ? l.font.pointSize : 28); if (ef && l.font != ef) l.font = ef; }
+        if (iv) {
             CGSize sz = iv.bounds.size.width > 4 ? iv.bounds.size : CGSizeMake(64, 64);
             UIImage *mine = CLDEmojiPicture(e, sz);
             if (mine) { iv.image = mine; objc_setAssociatedObject(iv, kSingleDoneKey, mine, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -646,9 +673,10 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
 - (void)configureWithStaticURL:(NSURL *)url {
     NSString *e = CLDLookupEmojiURL(url);
     if (!e.length) e = CLDEmojiFromURLName(url);
-    if (e.length) {
+    SEL cfg = @selector(configureWithSystemEmoji:font:officialEmojiEnabled:);
+    if (e.length && [self respondsToSelector:cfg]) {
         CGFloat h = ((UIView *)self).bounds.size.height;
-        ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(self, @selector(configureWithSystemEmoji:font:officialEmojiEnabled:), e,
+        ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(self, cfg, e,
                                                        [UIFont systemFontOfSize:h > 4 ? h * 0.8 : 17], NO);
         return;
     }
@@ -657,9 +685,10 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
 - (void)configureWithAnimatedURL:(NSURL *)url onAnimationStart:(id)start {
     NSString *e = CLDLookupEmojiURL(url);
     if (!e.length) e = CLDEmojiFromURLName(url);
-    if (e.length) {
+    SEL cfg = @selector(configureWithSystemEmoji:font:officialEmojiEnabled:);
+    if (e.length && [self respondsToSelector:cfg]) {
         CGFloat h = ((UIView *)self).bounds.size.height;
-        ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(self, @selector(configureWithSystemEmoji:font:officialEmojiEnabled:), e,
+        ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(self, cfg, e,
                                                        [UIFont systemFontOfSize:h > 4 ? h * 0.8 : 17], NO);
         return;
     }
@@ -689,9 +718,10 @@ static UIFont *CLDLabelBase(id label, UIFont *f) {
 - (void)configWithCellModel:(id)model {
     %orig;
     @try {
-        NSString *e = [model respondsToSelector:@selector(emoji)] ? [model valueForKey:@"emoji"] : nil;
-        id v = [(NSObject *)self valueForKey:@"emojiView"];
-        if (CLDSeqIsEmoji(e) && [v respondsToSelector:@selector(configureWithSystemEmoji:font:officialEmojiEnabled:)]) {
+        id eRaw = CLDSafeKV(model, @"emoji");
+        NSString *e = [eRaw isKindOfClass:NSString.class] ? eRaw : nil;
+        id v = CLDSafeKV(self, @"emojiView");
+        if (CLDSeqIsEmoji(e) && [v isKindOfClass:UIView.class] && [v respondsToSelector:@selector(configureWithSystemEmoji:font:officialEmojiEnabled:)]) {
             CGFloat h = ((UIView *)v).bounds.size.height;
             ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(v, @selector(configureWithSystemEmoji:font:officialEmojiEnabled:), e,
                                                            [UIFont systemFontOfSize:h > 4 ? h * 0.8 : 24], NO);
@@ -768,7 +798,7 @@ static void CLDRefontField(id fr) {
     // 0.106 (owner: «и чуток больше их сделай»): the row's emoji a quarter bigger (the view's own picture/label grows
     // about its centre; the row keeps its spacing).
     @try {
-        UIView *ev = [(id)self valueForKey:@"emojiView"];
+        UIView *ev = CLDSafeKV(self, @"emojiView");
         if ([ev isKindOfClass:UIView.class] && CGAffineTransformIsIdentity(ev.transform)) ev.transform = CGAffineTransformMakeScale(1.25, 1.25);
     } @catch (__unused NSException *e) {}
 }
@@ -777,9 +807,9 @@ static void CLDRefontField(id fr) {
 // and their taps put TikTok's official emoji PICTURE into the field. Any tap now types the emoji itself into the field
 // (as the keyboard does), so it is drawn in the emoji font; the little bounce stays.
 - (void)emojiViewTapped:(id)g {
-    NSString *t = nil;
-    @try { t = [(id)self valueForKey:@"emoji"]; } @catch (__unused NSException *e) {}
-    if (gEmojiDesc && [t isKindOfClass:NSString.class] && CLDSeqIsEmoji(t)) {
+    id tRaw = CLDSafeKV(self, @"emoji");
+    NSString *t = [tRaw isKindOfClass:NSString.class] ? tRaw : nil;
+    if (gEmojiDesc && CLDSeqIsEmoji(t)) {
         UIResponder<UITextInput> *fr = nil;
         @try { fr = CLDFocusedTextInput(); } @catch (__unused NSException *e) {}
         if (fr) {
@@ -818,31 +848,30 @@ static void CLDRefontField(id fr) {
 static NSString *CLDBarElementText(id el) {
     if ([el isKindOfClass:NSString.class]) return el;
     for (NSString *k in @[@"emoji", @"text", @"emojiText", @"content", @"systemEmoji"]) {
-        @try { id v = [el valueForKey:k]; if ([v isKindOfClass:NSString.class] && [v length]) return v; } @catch (__unused NSException *e) {}
+        id v = CLDSafeKV(el, k);
+        if ([v isKindOfClass:NSString.class] && [v length]) return v;
     }
     return nil;
 }
 static NSString *CLDBarEmojiAt(id bar, NSUInteger i) {
-    NSArray *els = nil;
-    @try { els = [bar valueForKey:@"elements"]; } @catch (__unused NSException *e) {}
-    if (![els isKindOfClass:NSArray.class] || i >= els.count) return nil;
-    NSString *t = CLDBarElementText(els[i]);
+    id els = CLDSafeKV(bar, @"elements");
+    if (![els isKindOfClass:NSArray.class] || i >= [(NSArray *)els count]) return nil;
+    NSString *t = CLDBarElementText(((NSArray *)els)[i]);
     return t && CLDSeqIsEmoji(t) ? t : nil;
 }
 static NSUInteger CLDBarIndexOf(id bar, UIView *v) {
-    NSArray *buttons = nil;
-    @try { buttons = [bar valueForKey:@"buttons"]; } @catch (__unused NSException *e) {}
+    id buttons = CLDSafeKV(bar, @"buttons");
     if (![buttons isKindOfClass:NSArray.class]) return NSNotFound;
     for (UIView *x = v; x && x != bar; x = x.superview) {
-        NSUInteger i = [buttons indexOfObjectIdenticalTo:x];
+        NSUInteger i = [(NSArray *)buttons indexOfObjectIdenticalTo:x];
         if (i != NSNotFound) return i;
     }
     return NSNotFound;
 }
 static void CLDBarRepaint(id bar) {
-    NSArray *buttons = nil;
-    @try { buttons = [bar valueForKey:@"buttons"]; } @catch (__unused NSException *e) {}
-    if (![buttons isKindOfClass:NSArray.class]) return;
+    id buttonsRaw = CLDSafeKV(bar, @"buttons");
+    NSArray *buttons = [buttonsRaw isKindOfClass:NSArray.class] ? buttonsRaw : nil;
+    if (!buttons) return;
     for (NSUInteger i = 0; i < buttons.count; i++) {
         NSString *t = CLDBarEmojiAt(bar, i);
         UIView *b = buttons[i];
@@ -871,8 +900,8 @@ static void CLDBarRepaint(id bar) {
     if (!fr) { %orig; return; }
     [fr insertText:t];
     @try { CLDRefontField(fr); } @catch (__unused NSException *e) {}
-    NSArray *buttons = nil;
-    @try { id raw = [(id)self valueForKey:@"buttons"]; if ([raw isKindOfClass:NSArray.class]) buttons = raw; } @catch (__unused NSException *e) {}
+    id raw = CLDSafeKV(self, @"buttons");
+    NSArray *buttons = [raw isKindOfClass:NSArray.class] ? raw : nil;
     UIView *b = (i < buttons.count && [buttons[i] isKindOfClass:UIView.class]) ? buttons[i] : v;
     [UIView animateWithDuration:0.1 animations:^{ b.transform = CGAffineTransformMakeScale(0.85, 0.85); } completion:^(__unused BOOL f) {
         [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction
@@ -889,8 +918,9 @@ static void CLDBarRepaint(id bar) {
 %hook AWEIMQuickEmojiReactionView
 - (UIView *)p_emojiViewWithText:(NSString *)text index:(NSInteger)i {
     UIView *v = %orig;
+    if (!v) return nil;
     @try {
-        NSMutableArray *q = [NSMutableArray arrayWithObject:v ?: [UIView new]];
+        NSMutableArray *q = [NSMutableArray arrayWithObject:v];
         for (int n = 0; q.count && n < 40; n++) {
             UIView *x = q.firstObject; [q removeObjectAtIndex:0];
             if ([x isKindOfClass:UILabel.class] && CLDHasEmoji(((UILabel *)x).text)) {
@@ -957,7 +987,6 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;   // 2.1.1 version gate: a revoked version installs nothing
     @autoreleasepool {
-        gEmojiCache = [NSCache new];
         CLDEmojiEnsure();
         if (gEmojiDesc) %init(EmojiFont, CLDIMEmojiView = CLDIMEmojiClass());
     }

@@ -101,8 +101,9 @@ static BOOL CLDPrankMenuOpen(void);
 
 // One session of lags: a still of the screen over it, on and off, and the alert now and then.
 static UIView *gLagCover;
-static UIAlertController *gLagAlert;
-static CFTimeInterval gLagNext, gLagAlertAt;
+static __weak UIAlertController *gLagAlert;
+static __weak UIView *gLagShiftedView;
+static CFTimeInterval gLagNext, gLagAlertAt, gLagIdleCheckAt;
 static BOOL gLagFrozen;
 
 static double CLDPrankBetween(double lo, double hi) { return lo + (hi - lo) * (arc4random_uniform(10000) / 10000.0); }
@@ -125,8 +126,13 @@ static void CLDLagKillScrollMomentum(UIView *root) {
 static void CLDLagThaw(void) {
     [gLagCover removeFromSuperview];
     gLagCover = nil;
+    UIView *sv = gLagShiftedView;
+    gLagShiftedView = nil;
+    if (sv && !CGAffineTransformIsIdentity(sv.transform)) {
+        sv.transform = CGAffineTransformIdentity;
+    }
     UIViewController *c = gFeedContainer;
-    if (c && c.isViewLoaded && !CGAffineTransformIsIdentity(c.view.transform)) {
+    if (c && c.isViewLoaded && c.view != sv && !CGAffineTransformIsIdentity(c.view.transform)) {
         c.view.transform = CGAffineTransformIdentity;
     }
     gLagFrozen = NO;
@@ -134,7 +140,8 @@ static void CLDLagThaw(void) {
 static void CLDLagStop(void) {
     CLDLagThaw();
     gLagNext = gLagAlertAt = 0;
-    if (gLagAlert.presentingViewController) [gLagAlert dismissViewControllerAnimated:NO completion:nil];
+    UIAlertController *al = gLagAlert;
+    if (al.presentingViewController) [al dismissViewControllerAnimated:NO completion:nil];
     gLagAlert = nil;
 }
 
@@ -176,12 +183,16 @@ static void CLDLagAsk(void) {
 
 static void CLDLagTick(void) {
     if (![CLDSettings.shared boolForKey:@"fun.lags"]) { if (gLagCover || gLagAlert || gLagNext) CLDLagStop(); return; }
-    if (gLagAlert) return;   // the question is up: the still stays under it
+    UIAlertController *activeAlert = gLagAlert;
+    if (activeAlert && activeAlert.presentingViewController) return;   // the question is up
+    if (activeAlert && !activeAlert.presentingViewController) gLagAlert = nil;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!gLagFrozen && !gLagNext && now - gLagIdleCheckAt < 1.0) return;
+    if (!gLagFrozen && !gLagNext) gLagIdleCheckAt = now;
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || gKeyboard || CLDPrankMenuOpen() || !CLDOnForYou()) {
         if (gLagCover || gLagNext) CLDLagStop();
         return;
     }
-    CFTimeInterval now = CACurrentMediaTime();
     if (!gLagNext) { gLagNext = now + 0.6; gLagAlertAt = now + CLDPrankBetween(4.5, 7.0); return; }
     if (now >= gLagAlertAt) { if (!gLagCover) gLagNext = now; else { CLDLagAsk(); return; } }
     if (now < gLagNext) return;
@@ -209,6 +220,7 @@ static void CLDLagTick(void) {
         CLDLagKillScrollMomentum(c.view);
         CGFloat dx = (arc4random_uniform(2) ? 1.5 : -1.5);
         c.view.transform = CGAffineTransformMakeTranslation(dx, 0);
+        gLagShiftedView = c.view;
     }
     gLagCover = still;
     gLagFrozen = YES;
@@ -252,7 +264,11 @@ static void CLDScreamClose(void) {
     UIWindow *w = gScreamWindow;
     if (!w) return;
     gScreamWindow = nil;
-    [UIView animateWithDuration:0.18 animations:^{ w.alpha = 0; } completion:^(__unused BOOL f) { w.hidden = YES; }];
+    [UIView animateWithDuration:0.18 animations:^{ w.alpha = 0; } completion:^(__unused BOOL f) {
+        w.hidden = YES;
+        w.rootViewController = nil;
+        w.windowScene = nil;
+    }];
     [gScreamPlayer stop];
     gScreamPlayer = nil;
 }
@@ -273,6 +289,7 @@ void CLDScreamerShowNow(void) {
     UIImage *img = iu ? [UIImage imageWithContentsOfFile:iu.path] : nil;
     if (!img) img = CLDKonataBuiltinImage();
     UIWindow *w = [[UIWindow alloc] initWithWindowScene:scene];
+    w.accessibilityIdentifier = @"cld.prank.win";
     w.windowLevel = UIWindowLevelAlert + 950;
     w.backgroundColor = UIColor.blackColor;
     UIViewController *vc = [UIViewController new];
@@ -359,14 +376,23 @@ static UIImage *CLDAlarmImage(BOOL dark) {
     return img;
 }
 
+static void CLDAlarmCloseNow(void) {
+    UIWindow *w = gAlarmWindow;
+    if (!w) return;
+    gAlarmWindow = nil;
+    [UIView animateWithDuration:0.2 animations:^{ w.alpha = 0; } completion:^(__unused BOOL f) {
+        w.hidden = YES;
+        w.rootViewController = nil;
+        w.windowScene = nil;
+    }];
+}
+
 @interface CLDAlarmTarget : NSObject
 @end
 @implementation CLDAlarmTarget
 + (void)close:(UIButton *)b {
-    UIWindow *w = gAlarmWindow;
-    if (!w || !b.enabled) return;
-    gAlarmWindow = nil;
-    [UIView animateWithDuration:0.2 animations:^{ w.alpha = 0; } completion:^(__unused BOOL f) { w.hidden = YES; }];
+    if (!b.enabled) return;
+    CLDAlarmCloseNow();
 }
 + (void)press {   // the card's own button: the joke too, it goes nowhere
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleRigid] impactOccurred];
@@ -387,17 +413,20 @@ void CLDAvariykaShowNow(void) {
     UIImage *img = CLDAlarmImage(dark) ?: CLDAlarmImage(!dark);
     if (!img.size.width) { CLDLog(@"avariyka: picture not in this build"); return; }
     UIWindow *w = [[UIWindow alloc] initWithWindowScene:scene];
+    w.accessibilityIdentifier = @"cld.prank.win";
     w.windowLevel = UIWindowLevelAlert + 940;
     w.backgroundColor = UIColor.clearColor;
     UIViewController *vc = [UIViewController new];
     vc.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+    UIEdgeInsets sa = key.safeAreaInsets;
     CGFloat W = MIN(360, key.bounds.size.width - 32);
-    CGFloat maxH = MAX(160, key.bounds.size.height - key.safeAreaInsets.top - key.safeAreaInsets.bottom - 64);
+    CGFloat maxH = MAX(160, key.bounds.size.height - sa.top - sa.bottom - 64);
     CGFloat H = MIN(maxH, W * img.size.height / MAX(1.0, img.size.width));
     if (img.size.height > 0 && H == maxH) W = MIN(W, H * img.size.width / img.size.height);
+    CGFloat safeMidY = sa.top + (key.bounds.size.height - sa.top - sa.bottom) * 0.5;
     UIImageView *card = [[UIImageView alloc] initWithImage:img];
     card.bounds = CGRectMake(0, 0, W, H);
-    card.center = CGPointMake(CGRectGetMidX(key.bounds), CGRectGetMidY(key.bounds));
+    card.center = CGPointMake(CGRectGetMidX(key.bounds), safeMidY);
     card.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
     card.layer.cornerRadius = 14;
     card.layer.cornerCurve = kCACornerCurveContinuous;
@@ -408,7 +437,7 @@ void CLDAvariykaShowNow(void) {
     // the cross: grey and counting down for five seconds, only then of any use
     UIButton *cross = [UIButton buttonWithType:UIButtonTypeCustom];
     cross.bounds = CGRectMake(0, 0, 34, 34);
-    cross.center = CGPointMake(CGRectGetMaxX(card.frame) - 4, CGRectGetMinY(card.frame) + 4);
+    cross.center = CGPointMake(CGRectGetMaxX(card.frame) - 4, MAX(sa.top + 19.0, CGRectGetMinY(card.frame) + 4));
     cross.autoresizingMask = card.autoresizingMask;
     cross.layer.cornerRadius = 17;
     cross.backgroundColor = [UIColor colorWithWhite:0.54 alpha:1];
@@ -520,14 +549,15 @@ static void CLDPranksSyncTimers(BOOL foreground) {
     BOOL wantScream = foreground && ([CLDSettings.shared boolForKey:@"fun.screamer"] || [CLDSettings.shared boolForKey:@"fun.avariyka"]);
 
     if (wantLag && !gLagTimer) {
-        gLagTimer = [NSTimer timerWithTimeInterval:0.05 target:CLDPrankClock.class selector:@selector(lag:) userInfo:nil repeats:YES];
-        gLagTimer.tolerance = 0.015;
+        gLagTimer = [NSTimer timerWithTimeInterval:0.12 target:CLDPrankClock.class selector:@selector(lag:) userInfo:nil repeats:YES];
+        gLagTimer.tolerance = 0.03;
         [NSRunLoop.mainRunLoop addTimer:gLagTimer forMode:NSRunLoopCommonModes];
     } else if (!wantLag && gLagTimer) {
         [gLagTimer invalidate];
         gLagTimer = nil;
         CLDLagStop();
     }
+    if (![CLDSettings.shared boolForKey:@"fun.avariyka"]) CLDAlarmCloseNow();
 
     if (wantScream && !gScreamTimer) {
         gScreamTimer = [NSTimer timerWithTimeInterval:5.0 target:CLDPrankClock.class selector:@selector(scream:) userInfo:nil repeats:YES];
@@ -552,9 +582,13 @@ static void CLDPranksSyncTimers(BOOL foreground) {
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             CLDPranksSyncTimers(YES);
         }];
+        [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            CLDLagThaw();
+        }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             CLDPranksSyncTimers(NO);
             CLDScreamClose();
+            CLDAlarmCloseNow();
         }];
         CLDPranksSyncTimers(UIApplication.sharedApplication.applicationState == UIApplicationStateActive);
     });

@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 #import "CLDRegistry.h"
+#import "CLDBadgeView.h"
 #import "CLDSettings.h"
 #import "CLDInfoCard.h"
 #import "CLDTheme.h"
@@ -25,9 +26,9 @@ static NSString *CLDRecState(NSDictionary *rec) {
 
 static CFTimeInterval gLaunchTime = 0;
 
-static void CLDTellUser(NSString *title, NSString *body, NSString *symbol, UIColor *tint) {
+static void CLDTellUser(NSString *title, NSString *body, UIImage *icon, UIColor *tint) {
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
-        [CLDInfoCard showWithIcon:[UIImage systemImageNamed:symbol] tint:tint title:title body:body details:nil];
+        [CLDInfoCard showWithIcon:icon tint:tint title:title body:body details:nil];
         return;
     }
     UNMutableNotificationContent *c = [UNMutableNotificationContent new];
@@ -47,39 +48,52 @@ static void CLDGrantCheck(void) {
     NSString *recNow = CLDRecState(rec);
     NSString *key = [@"notice.seen." stringByAppendingString:uid];
     NSDictionary *seen = [CLDSettings.shared objectForKey:key];
+    BOOL warmWindow = (CACurrentMediaTime() - gLaunchTime) < 40.0;
     if (![seen isKindOfClass:NSDictionary.class]) {
-        // the first look at this account: remember only (the lists may still be loading: wait for some data)
-        if (!now.count && !rec && (CACurrentMediaTime() - gLaunchTime) < 40.0) return;
-        [CLDSettings.shared setQuietObject:@{ @"badges": now, @"rec": recNow } forKey:key];
+        // Seed badges and rec independently so fast badges.json doesn't prematurely lock rec as "none".
+        if (!now.count && !rec && warmWindow) return;
+        BOOL bSeeded = now.count > 0 || !warmWindow;
+        BOOL rSeeded = rec != nil || !warmWindow;
+        [CLDSettings.shared setQuietObject:@{ @"badges": now, @"rec": recNow, @"bSeeded": @(bSeeded), @"rSeeded": @(rSeeded) } forKey:key];
         return;
     }
+    BOOL bSeeded = seen[@"bSeeded"] ? [seen[@"bSeeded"] boolValue] : YES;
+    BOOL rSeeded = seen[@"rSeeded"] ? [seen[@"rSeeded"] boolValue] : YES;
     NSArray *had = [seen[@"badges"] isKindOfClass:NSArray.class] ? seen[@"badges"] : @[];
     NSString *recHad = [seen[@"rec"] isKindOfClass:NSString.class] ? seen[@"rec"] : @"none";
     BOOL changed = NO;
-    for (NSString *bid in now) {
-        if ([had containsObject:bid]) continue;
-        changed = YES;
-        CLDBadgeDef *d = nil;
-        for (CLDBadgeDef *x in [reg badgeDefsForUID:uid]) if ([x.bid isEqualToString:bid]) { d = x; break; }
-        if (!d) d = [reg badgeForID:bid];
-        NSString *name = d.title.length ? d.title : bid;
-        CLDLog(@"grant notice: new badge %@", bid);
-        CLDTellUser([NSString stringWithFormat:CLDL(@"Тебе выдали бейдж «%@»"), name], d.desc,
-                    d.symbol.length ? d.symbol : @"star.circle.fill", CLDTheme.shared.accentBright);
+    if (!bSeeded) {
+        if (now.count > 0 || !warmWindow) { bSeeded = YES; changed = YES; }
+    } else {
+        for (NSString *bid in now) {
+            if ([had containsObject:bid]) continue;
+            changed = YES;
+            CLDBadgeDef *d = nil;
+            for (CLDBadgeDef *x in [reg badgeDefsForUID:uid]) if ([x.bid isEqualToString:bid]) { d = x; break; }
+            if (!d) d = [reg badgeForID:bid];
+            NSString *name = d.title.length ? d.title : bid;
+            CLDLog(@"grant notice: new badge %@", bid);
+            UIImage *icon = d ? CLDBadgeSymbol(d, 36) : nil;
+            if (!icon) icon = [UIImage systemImageNamed:@"star.circle.fill"];
+            CLDTellUser([NSString stringWithFormat:CLDL(@"Тебе выдали бейдж «%@»"), name], d.desc,
+                        icon, CLDTheme.shared.accentBright);
+        }
+        if (had.count != now.count) changed = YES;
     }
-    if (had.count != now.count) changed = YES;
-    if (![recNow isEqualToString:recHad]) {
+    if (!rSeeded) {
+        if (rec != nil || !warmWindow) { rSeeded = YES; changed = YES; }
+    } else if (![recNow isEqualToString:recHad]) {
         changed = YES;
         NSString *reason = [rec[@"reason"] isKindOfClass:NSString.class] ? rec[@"reason"] : @"";
         if ([recNow isEqualToString:@"good"])
             CLDTellUser(CLDL(@"Тебе дали «Рекомендовано»"), reason.length ? [NSString stringWithFormat:CLDL(@"Причина: %@"), reason] : CLDL(@"Администрация MeowTok отметила этот аккаунт как хороший."),
-                        @"checkmark.seal.fill", CLDTheme.shared.accentBright);
+                        [UIImage systemImageNamed:@"checkmark.seal.fill"], CLDTheme.shared.accentBright);
         else if ([recNow isEqualToString:@"bad"])
             CLDTellUser(CLDL(@"Тебе поставили «Не рекомендовано»"), reason.length ? [NSString stringWithFormat:CLDL(@"Причина: %@"), reason] : CLDL(@"Администрация MeowTok отметила этот аккаунт как плохой."),
-                        @"minus.circle.fill", UIColor.systemRedColor);
+                        [UIImage systemImageNamed:@"minus.circle.fill"], UIColor.systemRedColor);
         CLDLog(@"grant notice: rec %@ → %@", recHad, recNow);
     }
-    if (changed) [CLDSettings.shared setQuietObject:@{ @"badges": now, @"rec": recNow } forKey:key];
+    if (changed) [CLDSettings.shared setQuietObject:@{ @"badges": now, @"rec": recNow, @"bSeeded": @(bSeeded), @"rSeeded": @(rSeeded) } forKey:key];
 }
 
 @interface CLDGrantClock : NSObject

@@ -57,9 +57,9 @@ final class SafeHTTP: NSObject, URLSessionDataDelegate {
                 worker.continuation = c
                 let t = session.dataTask(with: request)
                 worker.task = t
-                worker.lock.unlock()
                 t.resume()
                 session.finishTasksAndInvalidate()
+                worker.lock.unlock()
             }
         } onCancel: {
             worker.lock.lock()
@@ -67,7 +67,6 @@ final class SafeHTTP: NSObject, URLSessionDataDelegate {
             let t = worker.task
             worker.lock.unlock()
             t?.cancel()
-            session.invalidateAndCancel()
         }
     }
 
@@ -138,7 +137,7 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
 
     override init() {
         super.init()
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 1800
         cfg.waitsForConnectivity = false
@@ -208,30 +207,43 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesWritten > maxBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > maxBytes) {
+        lock.lock()
+        let cap = maxBytes
+        let now = CFAbsoluteTimeGetCurrent()
+        let shouldReport = (now - lastReport >= 0.1) || (totalBytesWritten == totalBytesExpectedToWrite)
+        let cb = shouldReport ? onProgress : nil
+        if shouldReport { lastReport = now }
+        lock.unlock()
+        if totalBytesWritten > cap || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > cap) {
             downloadTask.cancel()
             finish(.failure(DownloadError.http(413)))
             return
         }
-        // ~10 UI updates per second is plenty; URLSession calls this every few dozen KB.
-        let now = CFAbsoluteTimeGetCurrent()
-        guard now - lastReport >= 0.1 || totalBytesWritten == totalBytesExpectedToWrite else { return }
-        lastReport = now
-        onProgress?(totalBytesWritten, totalBytesExpectedToWrite)
+        cb?(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         lock.lock()
         let dest = destination
+        let cap = maxBytes
         lock.unlock()
         guard let dest else { return }
         if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
             finish(.failure(DownloadError.http(http.statusCode)))
             return
         }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: location.path),
+           let sz = attrs[.size] as? Int64, sz > cap {
+            finish(.failure(DownloadError.http(413)))
+            return
+        }
         do {
-            try? FileManager.default.removeItem(at: dest)
-            try FileManager.default.moveItem(at: location, to: dest)
+            let fm = FileManager.default
+            if fm.fileExists(atPath: dest.path) {
+                _ = try fm.replaceItemAt(dest, withItemAt: location)
+            } else {
+                try fm.moveItem(at: location, to: dest)
+            }
             finish(.success(dest))
         } catch {
             finish(.failure(error))
@@ -245,6 +257,9 @@ final class Downloader: NSObject, URLSessionDownloadDelegate {
             } else {
                 finish(.failure(error))
             }
+        } else {
+            // Safety net: if the task finished without triggering didFinishDownloadingTo, resume cleanly.
+            finish(.failure(DownloadError.http(0)))
         }
     }
 

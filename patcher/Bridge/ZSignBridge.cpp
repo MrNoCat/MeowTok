@@ -57,6 +57,10 @@ int Fail(const std::string &what, char *errBuf, int errBufLen) {
 
 bool Has(const char *s) { return s && *s; }
 
+bool IsCancelled(const int *flag) {
+    return flag && __atomic_load_n(flag, __ATOMIC_ACQUIRE) != 0;
+}
+
 void CopyOut(char *dst, size_t cap, const std::string &s) { snprintf(dst, cap, "%s", s.c_str()); }
 
 // FairPlay-encrypted (App Store) binaries can't run after re-signing; detect them up front.
@@ -153,7 +157,7 @@ bool Incompressible(const std::string &path) {
 // folder precedes its contents, "made by Unix" with real permission bits (strict unzippers such as
 // AltStore's use them; zsign wrote 0, i.e. MS-DOS without an executable bit).
 bool PackFolder(const std::string &folder, const std::string &out, int level, CTProgressCallback onProgress,
-                void *ctx) {
+                void *ctx, const int *cancelFlag) {
     struct Item {
         std::string rel;
         std::string path;
@@ -189,6 +193,10 @@ bool PackFolder(const std::string &folder, const std::string &out, int level, CT
     report(true);
     bool ok = true;
     for (auto &it : items) {
+        if (IsCancelled(cancelFlag)) {
+            ok = false;
+            break;
+        }
         zip_fileinfo zi;
         memset(&zi, 0, sizeof(zi));
         struct tm tm;
@@ -233,6 +241,10 @@ bool PackFolder(const std::string &folder, const std::string &out, int level, CT
         if (fp) {
             size_t n;
             while ((n = fread(buf.data(), 1, buf.size(), fp)) > 0) {
+                if (IsCancelled(cancelFlag)) {
+                    ok = false;
+                    break;
+                }
                 if (zipWriteInFileInZip(zf, buf.data(), (unsigned)n) < 0) {
                     ok = false;
                     break;
@@ -372,9 +384,9 @@ extern "C" int ct_ipa_info(const char *ipaPath, char *bundleID, int bundleLen, c
         if (unzOpenCurrentFile(uf) != UNZ_OK) break;
         std::string data((size_t)fi.uncompressed_size, '\0');
         int got = unzReadCurrentFile(uf, &data[0], (unsigned)data.size());
-        unzCloseCurrentFile(uf);
+        int closeRc = unzCloseCurrentFile(uf);
         jvalue info;
-        if (got != (int)data.size() || !info.read_plist(data.data(), data.size())) {
+        if (got != (int)data.size() || closeRc != UNZ_OK || !info.read_plist(data.data(), data.size())) {
             rc = -3;
             break;
         }
@@ -385,6 +397,10 @@ extern "C" int ct_ipa_info(const char *ipaPath, char *bundleID, int bundleLen, c
     }
     unzClose(uf);
     return rc;
+}
+
+extern "C" void ct_set_cancel(int *flag) {
+    if (flag) __atomic_store_n(flag, 1, __ATOMIC_RELEASE);
 }
 
 extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, void *ctx,
@@ -444,9 +460,11 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     } cleanup{folder};
 
     if (onStage) onStage(CTStageUnzip, ctx);
+    if (IsCancelled(cfg->cancelFlag)) return -2;
     if (!Zip::Extract(cfg->tiktokIPA, folder.c_str())) {
         return Fail("Не удалось распаковать IPA TikTok — файл повреждён или это не .ipa", errBuf, errBufLen);
     }
+    if (IsCancelled(cfg->cancelFlag)) return -2;
 
     if (onStage) onStage(CTStagePatch, ctx);
     std::string app;
@@ -560,7 +578,9 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
             ZFile::RemoveFolder((app + "/Launch Screen I18N.storyboardc").c_str());
             ZFile::RemoveFolder((app + "/LaunchScreen.storyboardc").c_str());
         }
-        info.style_write_plist_to_file("%s/Info.plist", app.c_str());
+        if (!info.style_write_plist_to_file("%s/Info.plist", app.c_str())) {
+            return Fail("Не удалось сохранить Info.plist", errBuf, errBufLen);
+        }
     }
     // Keys merged one level deep (alternate app icons go INTO TikTok's CFBundleIcons, whose
     // primary icon must stay).
@@ -578,7 +598,9 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
                 info[k] = merge[k];
             }
         }
-        info.style_write_plist_to_file("%s/Info.plist", app.c_str());
+        if (!info.style_write_plist_to_file("%s/Info.plist", app.c_str())) {
+            return Fail("Не удалось сохранить Info.plist", errBuf, errBufLen);
+        }
     }
 
     // 1.2.3 (owner: «ссылки на тт не работают… без отдельного билда функция эта должна быть, у всех, всегда»): the
@@ -596,6 +618,8 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
     // and wildcard profiles keep it.
     const std::string &appId = zsa.m_strApplicationId;
     bool extOK = adhoc || appId.empty() || (appId.size() >= 2 && appId.compare(appId.size() - 2, 2, ".*") == 0);
+    const std::string targetBundle = Has(cfg->bundleID) ? std::string(cfg->bundleID) : inBundle;
+    const std::string hostBuildVer = info["CFBundleVersion"].as_cstr();
     jvalue &plugins = mod["plugins"];
     // 1.3.2 (owner: «убери предупреждение о том что ссылки в сафари не будут вести в скайток»): left out silently.
     for (size_t i = 0; extOK && plugins.is_array() && i < plugins.size(); i++) {
@@ -610,6 +634,23 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         ZFile::CreateFolder(dst.c_str());
         int c = 0, sk = 0;
         if (!CopyTree(src, dst, false, c, sk)) return Fail("Не удалось скопировать расширение мода", errBuf, errBufLen);
+        // Ensure plugin CFBundleIdentifier matches <baseBundle>.<suffix> and sync host versions for iOS/Safari.
+        // Use inBundle as base when changing bundle ID so ZBundle::ModifyPluginsBundleId performs a single rewrite.
+        jvalue pinfo;
+        if (pinfo.read_plist_from_file("%s/Info.plist", dst.c_str())) {
+            std::string curId = pinfo["CFBundleIdentifier"].as_cstr();
+            size_t lastDot = curId.rfind('.');
+            std::string suffix = (lastDot != std::string::npos && lastDot + 1 < curId.size())
+                ? curId.substr(lastDot + 1)
+                : rel.substr(8, rel.size() - 14);
+            const std::string &pluginBase = !inBundle.empty() ? inBundle : targetBundle;
+            if (!pluginBase.empty()) pinfo["CFBundleIdentifier"] = (pluginBase + "." + suffix).c_str();
+            if (!inVersion.empty()) pinfo["CFBundleShortVersionString"] = inVersion.c_str();
+            if (!hostBuildVer.empty()) pinfo["CFBundleVersion"] = hostBuildVer.c_str();
+            if (!pinfo.style_write_plist_to_file("%s/Info.plist", dst.c_str())) {
+                return Fail("Не удалось обновить Info.plist расширения мода", errBuf, errBufLen);
+            }
+        }
     }
     jvalue &schemes = mod["urlSchemes"];
     if (schemes.is_array() && schemes.size() > 0) {
@@ -631,7 +672,9 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
             entry["CFBundleURLSchemes"].push_back(sc);
             types.push_back(entry);
         }
-        info.style_write_plist_to_file("%s/Info.plist", app.c_str());
+        if (!info.style_write_plist_to_file("%s/Info.plist", app.c_str())) {
+            return Fail("Не удалось сохранить Info.plist", errBuf, errBufLen);
+        }
     }
 
     // 1.2.0: the version and name the owner gave the release when he made it public. The strings compiled into the
@@ -641,24 +684,30 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         if (Has(cfg->displayVersion)) info["MeowTokDisplayVersion"] = cfg->displayVersion;
         if (Has(cfg->updateName)) info["MeowTokUpdateName"] = cfg->updateName;
         if (Has(cfg->betaTicket)) info["MeowTokBetaTicket"] = cfg->betaTicket;
-        info.style_write_plist_to_file("%s/Info.plist", app.c_str());
+        if (!info.style_write_plist_to_file("%s/Info.plist", app.c_str())) {
+            return Fail("Не удалось сохранить Info.plist", errBuf, errBufLen);
+        }
     }
 
     if (cfg->preSigned) {
         info.read_plist_from_file("%s/Info.plist", app.c_str());
         info["TSBundlePreSigned"] = true;
-        info.style_write_plist_to_file("%s/Info.plist", app.c_str());
+        if (!info.style_write_plist_to_file("%s/Info.plist", app.c_str())) {
+            return Fail("Не удалось сохранить Info.plist", errBuf, errBufLen);
+        }
     }
 
     // Weak load command, same as the desktop pipeline (cyan): @rpath resolves to <app>/Frameworks.
     {
         ZMachO macho;
         if (!macho.Init(exePath.c_str())) return Fail("Не удалось открыть Mach-O приложения", errBuf, errBufLen);
-        bool ok = macho.InjectDylib(true, ("@rpath/" + dylibName).c_str());
+        bool rpathOk = macho.EnsureRPath("@executable_path/Frameworks");
+        bool ok = rpathOk && macho.InjectDylib(true, ("@rpath/" + dylibName).c_str());
         macho.Free();
         if (!ok) return Fail("Не удалось добавить загрузку dylib в бинарник", errBuf, errBufLen);
     }
 
+    if (IsCancelled(cfg->cancelFlag)) return -2;
     if (onStage) onStage(CTStageSign, ctx);
     ZBundle bundle;
     bundle.m_bEnableDocuments = false;
@@ -675,11 +724,13 @@ extern "C" int ct_patch_ipa(const CTPatchConfig *cfg, CTStageCallback onStage, v
         return Fail("Ошибка подписи", errBuf, errBufLen);
     }
 
+    if (IsCancelled(cfg->cancelFlag)) return -2;
     if (onStage) onStage(CTStageZip, ctx);
     ZFile::RemoveFile(cfg->outputIPA);
     int level = cfg->zipLevel < 0 ? 0 : (cfg->zipLevel > 9 ? 9 : cfg->zipLevel);
-    if (!PackFolder(folder, cfg->outputIPA, level, cfg->onProgress, ctx)) {
+    if (!PackFolder(folder, cfg->outputIPA, level, cfg->onProgress, ctx, cfg->cancelFlag)) {
         ZFile::RemoveFile(cfg->outputIPA);
+        if (IsCancelled(cfg->cancelFlag)) return -2;
         return Fail("Не удалось упаковать готовый IPA", errBuf, errBufLen);
     }
     if (report) CopyOut(report->warnings, sizeof(report->warnings), gWarnings);

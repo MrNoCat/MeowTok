@@ -23,11 +23,19 @@
     ];
     var SKIP = /^\/(login|signup|logout|legal|privacy|terms|business|creators?|about|support|safety|embed|developers?|ads|link|transparency|coin|wallet|setting)/i;
 
+    var ALLOWED_HOSTS = {
+        "tiktok.com": true,
+        "www.tiktok.com": true,
+        "m.tiktok.com": true,
+        "vm.tiktok.com": true,
+        "vt.tiktok.com": true
+    };
+
     function wanted(u) {
+        if (!u || u.protocol !== "https:") return false;
         var host = u.hostname.toLowerCase();
+        if (!ALLOWED_HOSTS[host]) return false;
         if (host === "vm.tiktok.com" || host === "vt.tiktok.com") return u.pathname.length > 1;
-        if (host !== "tiktok.com" && host.slice(-11) !== ".tiktok.com") return false;
-        if (/^(ads|business|developers|seller|shop|support|newsroom|careers|effecthouse)\./.test(host)) return false;
         var p = u.pathname || "/";
         if (SKIP.test(p)) return false;
         if (p === "/" || p === "") return true;   // tiktok.com itself → the app's feed
@@ -35,19 +43,28 @@
         return false;
     }
 
+    function canonicalKey(u) {
+        return u.origin + (u.pathname || "/");
+    }
+
     function handed() {
         try { return JSON.parse(sessionStorage.getItem(SEEN_KEY) || "{}"); } catch (e) { return {}; }
     }
-    function remember(href) {
+    function remember(key) {
         try {
             var m = handed();
-            m[href] = Date.now();
+            m[key] = Date.now();
+            var keys = Object.keys(m);
+            if (keys.length > 50) {
+                keys.sort(function (a, b) { return (m[a] || 0) - (m[b] || 0); });
+                for (var i = 0; i < keys.length - 50; i++) delete m[keys[i]];
+            }
             sessionStorage.setItem(SEEN_KEY, JSON.stringify(m));
         } catch (e) {}
     }
 
-    function open(href) {
-        remember(href);
+    function open(href, key) {
+        if (key) remember(key);
         window.location.href = "meowtok://open?url=" + encodeURIComponent(href);
     }
 
@@ -55,9 +72,14 @@
         try { return browser.i18n.getMessage("open") || "Open in MeowTok"; } catch (e) { return "Open in MeowTok"; }
     }
 
+    function removeButton() {
+        var existing = document.getElementById("meowtok-open");
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    }
+
     // The button for coming back to the page: bottom centre, above the page, one tap hands the address over again.
     function showButton(href) {
-        if (!document.body && !document.documentElement) {
+        if (!document.body) {
             document.addEventListener("DOMContentLoaded", function () { showButton(href); }, { once: true });
             return;
         }
@@ -72,8 +94,18 @@
             "background:#6f5bff", "color:#fff", "font:600 16px -apple-system,system-ui,sans-serif",
             "box-shadow:0 6px 20px rgba(0,0,0,.28)", "-webkit-tap-highlight-color:transparent"
         ].join(";"));
-        b.addEventListener("click", function (e) { e.preventDefault(); open(window.location.href.split("#")[0] || href); });
-        (document.body || document.documentElement).appendChild(b);
+        b.addEventListener("click", function (e) {
+            e.preventDefault();
+            var cur = window.location.href.split("#")[0] || href;
+            try {
+                var cu = new URL(cur);
+                if (!wanted(cu)) { removeButton(); return; }
+                open(cur, canonicalKey(cu));
+            } catch (err) {
+                removeButton();
+            }
+        });
+        document.body.appendChild(b);
     }
 
     var last = "";
@@ -82,15 +114,16 @@
         if (href === last) return;
         last = href;
         var u;
-        try { u = new URL(href); } catch (e) { return; }
-        if (!wanted(u)) return;
-        var t = handed()[href];
+        try { u = new URL(href); } catch (e) { removeButton(); return; }
+        if (!wanted(u)) { removeButton(); return; }
+        var key = canonicalKey(u);
+        var t = handed()[key];
         if (t) {   // already handed over in this tab: only the button
             if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { showButton(href); }, { once: true });
             else showButton(href);
             return;
         }
-        open(href);
+        open(href, key);
         // Back in Safari later (the app opened, or MeowTok is not installed): the button stays for another try.
         function onVis() {
             if (document.visibilityState === "visible") {

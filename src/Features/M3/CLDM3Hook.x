@@ -1251,6 +1251,13 @@ static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
 
 - (void)startTrip {
     if (CLDBarDesign() != 1 || isnan(_mx) || _mHeld || !self.window) return;
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        CLDM3Item *sel = [self selectedItem];
+        if (sel) _mx = CGRectGetMidX(sel.frame);
+        _tActive = NO;
+        [self styleLayout];
+        return;
+    }
     _tActive = YES;
     _tStart = CACurrentMediaTime();
     _tFrom = _mx;
@@ -1630,18 +1637,20 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         UIColor *ink = light ? [UIColor colorWithWhite:0.06 alpha:1] : UIColor.whiteColor;
         iconC = [ink colorWithAlphaComponent:0.86];
         labelC = iconC;
-        // 2.1.10 (owner's description): the open tab's icon and title in the accent blue, lying on the drop.
-        // 2.1.11 (owner's video): the open tab takes the mod's accent, kept bright enough to read on the glass.
+        // 2.1.10/2.1.11: the open tab takes the mod's accent blended toward ink for crisp legibility on glass
+        // (grey accents stay pure ink).
         {
             CGFloat ah = 0, as = 0, ab = 0, aa = 1;
             [CLDTheme.shared.accentBright getHue:&ah saturation:&as brightness:&ab alpha:&aa];
-            selIconC = as < 0.08 ? ink : [UIColor colorWithHue:ah saturation:MIN(1, MAX(0.45, as)) brightness:light ? MIN(0.75, MAX(0.45, ab)) : MAX(0.78, ab) alpha:1];
-        }
-        {   // the lit glyph: the accent taken 40 % towards the ink (the reference), so it reads on the glass
-            CGFloat ar = 0, ag = 0, ab2 = 0, aa2 = 1, ir = 0, ig = 0, ib = 0, ia = 1;
-            [CLDTheme.shared.accentBright getRed:&ar green:&ag blue:&ab2 alpha:&aa2];
-            [ink getRed:&ir green:&ig blue:&ib alpha:&ia];
-            selIconC = [UIColor colorWithRed:ar + (ir - ar) * 0.4 green:ag + (ig - ag) * 0.4 blue:ab2 + (ib - ab2) * 0.4 alpha:1];
+            if (as < 0.08) {
+                selIconC = ink;
+            } else {
+                UIColor *adj = [UIColor colorWithHue:ah saturation:MIN(1, MAX(0.45, as)) brightness:light ? MIN(0.75, MAX(0.45, ab)) : MAX(0.78, ab) alpha:1];
+                CGFloat ar = 0, ag = 0, ab2 = 0, aa2 = 1, ir = 0, ig = 0, ib = 0, ia = 1;
+                [adj getRed:&ar green:&ag blue:&ab2 alpha:&aa2];
+                [ink getRed:&ir green:&ig blue:&ib alpha:&ia];
+                selIconC = [UIColor colorWithRed:ar + (ir - ar) * 0.4 green:ag + (ig - ag) * 0.4 blue:ab2 + (ib - ab2) * 0.4 alpha:1];
+            }
         }
         _quietC = iconC;
         _litC = selIconC;
@@ -1651,6 +1660,8 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
         self.backgroundColor = light ? [UIColor colorWithWhite:0.98 alpha:0.97] : [UIColor colorWithWhite:0.02 alpha:0.94];
         self.layer.borderWidth = 1;
         self.layer.borderColor = th.hairline.CGColor;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.0;
         UIColor *ink = th.textPrimary;
         iconC = [ink colorWithAlphaComponent:0.55]; labelC = th.bg; selIconC = th.bg; pillC = ink;
     } else if (design == CLDDesignNewYear) {   // New Year: deep festive evergreen/midnight capsule with balanced golden-frost rim + snow cap
@@ -1874,7 +1885,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
     }
     CGFloat bw = MAX(16, [it.badge sizeThatFits:CGSizeMake(60, 16)].width + 8);
     if (!it.badge.text) bw = 9;
-    it.badge.frame = CGRectMake(CGRectGetMaxX(it.icon.frame) - bw / 2.0 - 2, CGRectGetMinY(it.icon.frame) - 4, bw, it.badge.text ? 16 : 9);
+    it.badge.frame = CGRectMake(CGRectGetMaxX(it.icon.frame) - bw / 2.0 - 2, MAX(0.0, CGRectGetMinY(it.icon.frame) - 4), bw, it.badge.text ? 16 : 9);
     it.badge.layer.cornerRadius = it.badge.bounds.size.height / 2.0;
 }
 
@@ -2072,6 +2083,7 @@ static UIImage *CLDSymbol(NSString *name, CGFloat size, UIImageSymbolWeight w) {
 // "+" and Inbox). After TikTok places it, the bubble is moved so the triangle points at
 // our Inbox tab; what the screen edge does not allow, the triangle takes inside the bubble.
 static __weak CLDM3TabBar *gCapsule;
+static NSHashTable<CLDM3TabBar *> *gAllCapsules;
 static BOOL gBarSeeThrough = NO;   // TikTok's own bar is see-through (Friends): content runs under it
 static void CLDRelayoutLifted(void);
 static BOOL gBubbleMoving;
@@ -2276,7 +2288,11 @@ static void CLDStepAside(UIView *bar) {
             objc_setAssociatedObject(bar, kBarKey, cap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             CLDLog(@"m3 tabbar: capsule added (%lu tabs)", (unsigned long)CLDTabButtons(bar).count);
         }
-        if (bar.window) gCapsule = cap;
+        if (bar.window) {
+            gCapsule = cap;
+            if (!gAllCapsules) gAllCapsules = [NSHashTable weakObjectsHashTable];
+            [gAllCapsules addObject:cap];
+        }
         if (cap.superview != bar) [bar addSubview:cap];
         [bar bringSubviewToFront:cap];
         UIView *lens = [cap lensView];   // the glass drop stays over the capsule
@@ -2870,16 +2886,19 @@ static void CLDBannerFade(UIView *banner, UIImageView *pic) {
         g.name = @"cld.bannerFade";
         objc_setAssociatedObject(banner, kBannerFadeKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // the fade and the fill are left out of the sample (their own colour must not count)
+    // the fade and the fill are left out of the sample (their own colour must not count); disable implicit CA fade
     BOOL was = g.hidden, fillWas = fill.hidden;
-    g.hidden = YES;
-    fill.hidden = YES;
-    CGFloat strip = 0;
-    UIColor *ground = CLDBannerGround(banner, pic, &strip);
-    g.hidden = was;
-    fill.hidden = fillWas;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    g.hidden = YES;
+    fill.hidden = YES;
+    [CATransaction commit];
+    CGFloat strip = 0;
+    UIColor *ground = CLDBannerGround(banner, pic, &strip);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g.hidden = was;
+    fill.hidden = fillWas;
     CGRect b = [banner convertRect:pic.bounds fromView:pic];
     // Smooth eased fade over the picture's lower 62% into the profile background (crisp text contrast, zero hard cut).
     CGFloat top = CGRectGetMaxY(b) - b.size.height * 0.62, low = MAX(CGRectGetMaxY(b), MIN(CGRectGetMaxY(banner.bounds), CGRectGetMaxY(b) + 80));
@@ -3170,9 +3189,15 @@ BOOL CLDModDisabled(void);
         }];
         [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
             gotThrough();
+            for (CLDM3TabBar *cap in gAllCapsules.allObjects) {
+                @try { [cap pauseForBackground]; } @catch (__unused NSException *e) {}
+            }
             @try { [gCapsule pauseForBackground]; } @catch (__unused NSException *e) {}
         }];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+            for (CLDM3TabBar *cap in gAllCapsules.allObjects) {
+                @try { [cap resumeFromBackground]; } @catch (__unused NSException *e) {}
+            }
             @try { [gCapsule resumeFromBackground]; } @catch (__unused NSException *e) {}
         }];
         // 2.1.1 (owner: «надолго вышел и вернулся — таббар на «Входящих», а TikTok в рекомендациях»): after a long

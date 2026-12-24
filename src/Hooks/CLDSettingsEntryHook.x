@@ -224,8 +224,10 @@ static char kCLDFallbackKey;  // on the list: the list ignored the room, the row
 }
 %end
 
+static BOOL gInAttachSettingsRow = NO;
 static void CLDAttachSettingsRow(UIViewController *vc, BOOL forceLook) {
-    if (!vc || ![vc respondsToSelector:@selector(collectionView)]) return;
+    if (gInAttachSettingsRow || !vc || ![vc respondsToSelector:@selector(collectionView)]) return;
+    gInAttachSettingsRow = YES;
     @try {
         UICollectionView *cv = [(id)vc collectionView];
         if (![cv isKindOfClass:UICollectionView.class] || cv.bounds.size.width < 10) return;
@@ -265,10 +267,10 @@ static void CLDAttachSettingsRow(UIViewController *vc, BOOL forceLook) {
             if (!had || had.integerValue != firstIP.section) {
                 objc_setAssociatedObject(cv, &kCLDSectionKey, @(firstIP.section), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [cv.collectionViewLayout invalidateLayout];
-                [cv layoutIfNeeded];
                 CLDLog(@"settings row: room above section %ld", (long)firstIP.section);
-                firstAttr = [cv layoutAttributesForItemAtIndexPath:firstIP];
-                if (!firstAttr || CGRectIsEmpty(firstAttr.frame)) return;
+                __weak UIViewController *wvc = vc;
+                dispatch_async(dispatch_get_main_queue(), ^{ CLDAttachSettingsRow(wvc, NO); });
+                return;
             }
             CGFloat firstY = CGRectGetMinY(firstAttr.frame);
             CGFloat top = firstY - kCLDRowGap - kCLDRowH;
@@ -306,17 +308,23 @@ static void CLDAttachSettingsRow(UIViewController *vc, BOOL forceLook) {
         }
         CGFloat need = base + kCLDRowH + kCLDRowGap * 2 - top;
         if (!applied || fabs(applied.doubleValue - need) > 0.5) {
+            CGFloat prevOffsetY = cv.contentOffset.y;
+            CGFloat prevTop = cv.adjustedContentInset.top;
             inset.top = need;
             cv.contentInset = inset;
             objc_setAssociatedObject(cv, &kCLDInsetKey, @(need), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(cv, &kCLDBaseInsetKey, @(base), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (fresh) cv.contentOffset = CGPointMake(0, -cv.adjustedContentInset.top);
+            if (!applied && prevOffsetY <= -prevTop + 8) {
+                cv.contentOffset = CGPointMake(0, -cv.adjustedContentInset.top);
+            }
         }
         CGRect target = CGRectMake(0, top - kCLDRowH - kCLDRowGap, cv.bounds.size.width, kCLDRowH);
         if (!CGRectEqualToRect(row.frame, target)) row.frame = target;
         if (cv.subviews.lastObject != row) [cv bringSubviewToFront:row];
     } @catch (NSException *e) {
         CLDLog(@"settings row failed: %@", e.reason);
+    } @finally {
+        gInAttachSettingsRow = NO;
     }
 }
 
@@ -370,6 +378,7 @@ static void CLDAttachSettingsRow(UIViewController *vc, BOOL forceLook) {
 // "works now and then". The fingers are now counted over the whole gesture.
 static NSTimeInterval gTapDownAt, gLastTapAt;
 static NSMapTable<UITouch *, NSValue *> *gTapStarts;   // finger → where it went down
+static __weak UIWindow *gTapWindow;
 static NSInteger gTapFingers;
 static BOOL gTapActive, gTapValid;
 
@@ -380,24 +389,33 @@ static void CLDWatchKeyboard(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n) { gKeyboardUp = YES; }];
+        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n) {
+            gKeyboardUp = YES; gTapActive = NO; gTapWindow = nil; [gTapStarts removeAllObjects];
+        }];
         [nc addObserverForName:UIKeyboardDidHideNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n) { gKeyboardUp = NO; }];
+        [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n) {
+            gTapActive = NO; gTapWindow = nil; gLastTapAt = 0; [gTapStarts removeAllObjects];
+        }];
     });
 }
 
 static void CLDTrackTwoFinger(UIEvent *event, UIWindow *w) {
     if (event.type != UIEventTypeTouches) return;
     CLDWatchKeyboard();
-    if (gKeyboardUp) { gTapActive = NO; gLastTapAt = 0; return; }
+    if (gKeyboardUp) { gTapActive = NO; gTapWindow = nil; gLastTapAt = 0; [gTapStarts removeAllObjects]; return; }
     static Class kbWin1, kbWin2;
     static dispatch_once_t kbOnce;
     dispatch_once(&kbOnce, ^{
         kbWin1 = NSClassFromString(@"UIRemoteKeyboardWindow");
         kbWin2 = NSClassFromString(@"UITextEffectsWindow");
     });
-    if ((kbWin1 && [w isKindOfClass:kbWin1]) || (kbWin2 && [w isKindOfClass:kbWin2])) { gTapActive = NO; gLastTapAt = 0; return; }
+    if ((kbWin1 && [w isKindOfClass:kbWin1]) || (kbWin2 && [w isKindOfClass:kbWin2])) { gTapActive = NO; gTapWindow = nil; gLastTapAt = 0; return; }
     NSSet<UITouch *> *all = [event touchesForWindow:w];
     if (!all.count) return;
+    NSTimeInterval now = event.timestamp;
+    if (gTapActive && (w != gTapWindow || now - gTapDownAt > 1.5)) {
+        gTapActive = NO; gTapWindow = nil; [gTapStarts removeAllObjects];
+    }
     // 0.68 (owner: «убери всё, что может мешать проводнику»): while Files / share is on screen the
     // touches are not looked at at all (checked once, when a gesture starts).
     if (!gTapActive) {
@@ -408,12 +426,11 @@ static void CLDTrackTwoFinger(UIEvent *event, UIWindow *w) {
         if (CLDSystemSheetUp()) { gLastTapAt = 0; return; }
     }
     if (!gTapStarts) gTapStarts = [NSMapTable weakToStrongObjectsMapTable];
-    NSTimeInterval now = event.timestamp;
     NSInteger down = 0;
     for (UITouch *x in all) {
         if (x.phase == UITouchPhaseBegan) {
             if (!gTapActive) {
-                gTapActive = YES; gTapValid = YES; gTapDownAt = now; gTapFingers = 0;
+                gTapActive = YES; gTapValid = YES; gTapWindow = w; gTapDownAt = now; gTapFingers = 0;
                 [gTapStarts removeAllObjects];
             } else if (now - gTapDownAt > 0.2) {
                 gTapValid = NO;   // the second finger came too late: not a two-finger tap

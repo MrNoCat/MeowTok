@@ -1,8 +1,9 @@
 # MeowTok — © 2026 m3owmeres (@m3owmeres). GNU GPL v3. Использует код SkyTok — © @nebeesny (небесный).
 # Core/loc.tsv (ru<TAB>en<TAB>uk<TAB>be, one string per line, \n for new lines) →
 # Core/CLDLocTable.h. Run: python3 Core/gen-loc.py (from src/), before building.
-import io, os
+import io, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
+check_only = '--check' in sys.argv[1:]
 rows = []
 for line in io.open(os.path.join(here, 'loc.tsv'), encoding='utf-8'):
     line = line.rstrip('\n')
@@ -23,5 +24,13 @@ for r in rows:
 if not rows:
     out.append('    {"", "", "", ""},')
 out.append('};')
-io.open(os.path.join(here, 'CLDLocTable.h'), 'w', encoding='utf-8', newline='\n').write('\n'.join(out) + '\n')
-print(len(rows), 'rows')
+rendered = '\n'.join(out) + '\n'
+table_path = os.path.join(here, 'CLDLocTable.h')
+if check_only:
+    existing = io.open(table_path, encoding='utf-8').read() if os.path.exists(table_path) else ''
+    if existing != rendered:
+        raise SystemExit('CLDLocTable.h is out of date — run python3 src/Core/gen-loc.py')
+    print(len(rows), 'rows (up to date)')
+else:
+    io.open(table_path, 'w', encoding='utf-8', newline='\n').write(rendered)
+    print(len(rows), 'rows')

@@ -29,8 +29,9 @@ void CLDBundleIdentityBypass(BOOL on) {
     if (on) {
         atomic_fetch_add_explicit(&gBypassIdentityCount, 1, memory_order_relaxed);
     } else {
-        int prev = atomic_fetch_sub_explicit(&gBypassIdentityCount, 1, memory_order_relaxed);
-        if (prev <= 0) atomic_store_explicit(&gBypassIdentityCount, 0, memory_order_relaxed);
+        int cur = atomic_load_explicit(&gBypassIdentityCount, memory_order_relaxed);
+        while (cur > 0 && !atomic_compare_exchange_weak_explicit(&gBypassIdentityCount, &cur, cur - 1,
+                                                                 memory_order_relaxed, memory_order_relaxed)) {}
     }
 }
 

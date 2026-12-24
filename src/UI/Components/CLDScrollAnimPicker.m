@@ -23,6 +23,7 @@
     UILabel *_titleLbl, *_hintLbl, *_caption;
     UIButton *_doneBtn;
     CGFloat _lastPageH;
+    BOOL _closing;
 }
 
 + (void)showFrom:(UIViewController *)host selected:(NSInteger)mode onPick:(void (^)(NSInteger))onPick {
@@ -143,7 +144,12 @@ static NSArray<NSString *> *CLDModeHints(void) {
         _chips[i].layer.cornerRadius = 20;
     }
     CGFloat avail = chipsY - 16 - (top + 64);
-    CGFloat ph = MAX(60, MIN(avail, 360)), pw = round(ph * 0.5);
+    if (avail < 60) {
+        _phone.hidden = YES;
+        return;
+    }
+    _phone.hidden = NO;
+    CGFloat ph = MIN(avail, 360), pw = round(ph * 0.5);
     _phone.frame = CGRectMake(round((W - pw) / 2), top + 64 + MAX(0, (avail - ph) / 2), pw, ph);
     _feed.frame = _phone.bounds;
     CGSize ps = _phone.bounds.size;
@@ -227,8 +233,15 @@ static NSArray<NSString *> *CLDModeHints(void) {
 }
 
 - (void)done {
-    if (_onPick) _onPick(_mode);
-    [self dismissViewControllerAnimated:YES completion:nil];
+    if (_closing) return;
+    _closing = YES;
+    _doneBtn.enabled = NO;
+    NSInteger picked = _mode;
+    void (^cb)(NSInteger) = _onPick;
+    _onPick = nil;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (cb) cb(picked);
+    }];
 }
 @end
 

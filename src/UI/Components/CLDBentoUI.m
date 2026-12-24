@@ -481,7 +481,7 @@ static UIImage *CLDBentoCachedKonata(void) {
         [self addSubview:_subLbl];
 
         NSMutableArray<NSLayoutConstraint *> *cs = [NSMutableArray arrayWithObjects:
-            [self.heightAnchor constraintEqualToConstant:124],
+            [self.heightAnchor constraintGreaterThanOrEqualToConstant:124],
             [_toggle.topAnchor constraintEqualToAnchor:self.topAnchor constant:12],
             [_toggle.widthAnchor constraintEqualToConstant:54],
             [_toggle.heightAnchor constraintEqualToConstant:34],
@@ -813,7 +813,7 @@ static UIImage *CLDBentoCachedKonata(void) {
 }
 
 - (void)updateRing {
-    _ring.strokeColor = _chosen ? UIColor.whiteColor.CGColor : UIColor.clearColor.CGColor;
+    _ring.strokeColor = _chosen ? CLDTheme.shared.textPrimary.CGColor : UIColor.clearColor.CGColor;
 }
 
 - (void)layoutSubviews {
@@ -888,6 +888,8 @@ static UIImage *CLDBentoCachedKonata(void) {
         titleLbl.text = CLDL(@"Оформление");
         titleLbl.font = [t displayFontOfSize:21 weight:UIFontWeightBold];
         titleLbl.textColor = t.textPrimary;
+        titleLbl.adjustsFontSizeToFitWidth = YES;
+        titleLbl.minimumScaleFactor = 0.80;
         titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:titleLbl];
 
@@ -1128,8 +1130,8 @@ static UIImage *CLDBentoCachedKonata(void) {
     if (picked == _currentDesign) return;
     [[UISelectionFeedbackGenerator new] selectionChanged];
     _currentDesign = picked;
-    [self styleDesignButtons];
     if (self.onPickDesign) self.onPickDesign(picked);
+    [self styleDesignButtons];
 }
 @end
 
@@ -1345,7 +1347,7 @@ static UIImage *CLDBentoCachedKonata(void) {
             [self addSubview:chev];
 
             [NSLayoutConstraint activateConstraints:@[
-                [self.heightAnchor constraintEqualToConstant:70],
+                [self.heightAnchor constraintGreaterThanOrEqualToConstant:70],
                 [badge.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
                 [badge.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
                 [badge.widthAnchor constraintEqualToConstant:44],
@@ -1386,7 +1388,7 @@ static UIImage *CLDBentoCachedKonata(void) {
             [self addSubview:sLbl];
 
             [NSLayoutConstraint activateConstraints:@[
-                [self.heightAnchor constraintEqualToConstant:108],
+                [self.heightAnchor constraintGreaterThanOrEqualToConstant:108],
                 [kWave.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-4],
                 [kWave.topAnchor constraintEqualToAnchor:self.topAnchor],
                 [kWave.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
@@ -1532,7 +1534,7 @@ static UIImage *CLDBentoCachedKonata(void) {
             [self addSubview:sLbl];
 
             NSMutableArray<NSLayoutConstraint *> *txtCs = [NSMutableArray arrayWithObjects:
-                [self.heightAnchor constraintEqualToConstant:cardH],
+                [self.heightAnchor constraintGreaterThanOrEqualToConstant:cardH],
                 [tLbl.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
                 [tLbl.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
                 [sLbl.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16],
@@ -1661,27 +1663,28 @@ static UIImage *CLDBentoCachedKonata(void) {
         [self addSubview:_phoneBg];
 
         // Mini chat & share glyphs on right of mini screen
+        UIColor *miniTint = nothing ? t.textPrimary : (t.accentPillBg ?: UIColor.whiteColor);
         UIImageSymbolConfiguration *mCfg = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightBold];
         UIImageView *chatIc = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"bubble.left.fill" withConfiguration:mCfg]];
-        chatIc.tintColor = [t.accentPillBg ?: UIColor.whiteColor colorWithAlphaComponent:0.88];
+        chatIc.tintColor = [miniTint colorWithAlphaComponent:0.88];
         chatIc.translatesAutoresizingMaskIntoConstraints = NO;
         [_phoneBg addSubview:chatIc];
 
         UIImageView *shareIc = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrowshape.turn.up.right.fill" withConfiguration:mCfg]];
-        shareIc.tintColor = [t.accentPillBg ?: UIColor.whiteColor colorWithAlphaComponent:0.88];
+        shareIc.tintColor = [miniTint colorWithAlphaComponent:0.88];
         shareIc.translatesAutoresizingMaskIntoConstraints = NO;
         [_phoneBg addSubview:shareIc];
 
         // Mini bottom caption bars
         UIView *bar1 = [UIView new];
         bar1.translatesAutoresizingMaskIntoConstraints = NO;
-        bar1.backgroundColor = [t.accentPillBg ?: UIColor.whiteColor colorWithAlphaComponent:0.65];
+        bar1.backgroundColor = [miniTint colorWithAlphaComponent:0.65];
         bar1.layer.cornerRadius = 3;
         [_phoneBg addSubview:bar1];
 
         UIView *bar2 = [UIView new];
         bar2.translatesAutoresizingMaskIntoConstraints = NO;
-        bar2.backgroundColor = [t.accentPillBg ?: UIColor.whiteColor colorWithAlphaComponent:0.92];
+        bar2.backgroundColor = [miniTint colorWithAlphaComponent:0.92];
         bar2.layer.cornerRadius = 4;
         [_phoneBg addSubview:bar2];
 
@@ -1893,6 +1896,7 @@ static UIImage *CLDBentoCachedKonata(void) {
     UILabel *_titleLbl;
     UILabel *_subLbl;
     CLDSealToggle *_toggle;
+    CFTimeInterval _lastTap;
 }
 
 - (instancetype)initWithTitleOn:(NSString *)titleOn
@@ -2062,6 +2066,9 @@ static UIImage *CLDBentoCachedKonata(void) {
 }
 
 - (void)cardTapped {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - _lastTap < 0.24) return;
+    _lastTap = now;
     [[UISelectionFeedbackGenerator new] selectionChanged];
     [self setOn:!_on animated:YES];
     if (self.onToggle) self.onToggle(_on);

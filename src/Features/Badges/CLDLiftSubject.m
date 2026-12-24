@@ -15,10 +15,16 @@
 UIImage *CLDLiftSubject(UIImage *img) {
     Class req = NSClassFromString(@"VNGenerateForegroundInstanceMaskRequest");
     if (!req || !img) return nil;
+    CVPixelBufferRef pb = NULL;
+    CGImageRef cg = NULL;
     @try {
-        // Upright pixels first (photos carry an orientation flag).
+        // Upright pixels first (photos carry an orientation flag), preserving Retina scale up to 2048 px max dimension.
+        CGFloat pxW = img.size.width * img.scale;
+        CGFloat pxH = img.size.height * img.scale;
+        CGFloat maxDim = MAX(pxW, pxH);
+        CGFloat scale = (maxDim > 2048.0) ? (2048.0 / maxDim) * img.scale : img.scale;
         UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat defaultFormat];
-        f.scale = 1;
+        f.scale = MAX(1.0, scale);
         f.opaque = NO;
         UIImage *up = [[[UIGraphicsImageRenderer alloc] initWithSize:img.size format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *c) {
             [img drawInRect:CGRectMake(0, 0, img.size.width, img.size.height)];
@@ -34,19 +40,20 @@ UIImage *CLDLiftSubject(UIImage *img) {
         if (!obs || ![obs respondsToSelector:allSel] || ![obs respondsToSelector:gen]) { CLDLog(@"lift: no subject"); return nil; }
         NSIndexSet *all = ((NSIndexSet *(*)(id, SEL))objc_msgSend)(obs, allSel);
         if (!all.count) return nil;
-        CVPixelBufferRef pb = ((CVPixelBufferRef (*)(id, SEL, id, id, BOOL, NSError **))objc_msgSend)(obs, gen, all, h, YES, &e);
+        pb = ((CVPixelBufferRef (*)(id, SEL, id, id, BOOL, NSError **))objc_msgSend)(obs, gen, all, h, YES, &e);
         if (!pb) { CLDLog(@"lift: mask failed — %@", e.localizedDescription); return nil; }
         CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
         CIContext *ctx = [CIContext contextWithOptions:nil];
-        CGImageRef cg = [ctx createCGImage:ci fromRect:ci.extent];
-        CVPixelBufferRelease(pb);
+        cg = [ctx createCGImage:ci fromRect:ci.extent];
         if (!cg) return nil;
         UIImage *out = [UIImage imageWithCGImage:cg];
-        CGImageRelease(cg);
         CLDLog(@"lift: subject %.0fx%.0f from %.0fx%.0f", out.size.width, out.size.height, img.size.width, img.size.height);
         return out;
     } @catch (NSException *x) {
         CLDLog(@"lift: %@", x.reason);
         return nil;
+    } @finally {
+        if (cg) CGImageRelease(cg);
+        if (pb) CVPixelBufferRelease(pb);
     }
 }

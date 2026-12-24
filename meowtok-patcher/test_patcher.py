@@ -159,6 +159,20 @@ def run_tests() -> None:
             assert "@rpath/MeowTok.dylib" in out_macho.loaded_dylibs
             assert "@executable_path/Frameworks" in out_macho.rpaths
 
+        # 4. Icon regex must strip both @2x/@3x.png and plain .png
+        from meowtok_patcher import _apply_icons
+        icons_tmp = tmp / "icons_test"
+        app_tmp = tmp / "app_test"
+        icons_tmp.mkdir()
+        app_tmp.mkdir()
+        (icons_tmp / "cld_icon_cat@2x.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (icons_tmp / "cld_icon_plain.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        pdict = {}
+        applied = _apply_icons(app_tmp, pdict, icons_tmp)
+        assert "cat" in applied and "plain" in applied
+        assert "plain.png" not in applied
+        assert pdict["CFBundleIcons"]["CFBundleAlternateIcons"]["plain"]["CFBundleIconFiles"] == ["cld_icon_plain"]
+
         print("ALL MEOWTOK PATCHER TESTS PASSED!")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

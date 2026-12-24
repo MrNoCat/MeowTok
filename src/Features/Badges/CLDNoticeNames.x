@@ -274,9 +274,20 @@ static void CLDKeepNoticeNick(UILabel *l) {
     %orig;
     @try { CLDStyleNoticeLabel((UIView *)self); } @catch (__unused NSException *e) {}
 }
+- (void)setText:(NSString *)t {
+    %orig;
+    if (gInNotice) return;
+    objc_setAssociatedObject(self, kNoticeNickKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, kNoticeDoneKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (!((UIView *)self).window || t.length < 2) return;
+    @try { CLDStyleNoticeLabel((UIView *)self); } @catch (__unused NSException *e) {}
+}
 - (void)setAttributedText:(NSAttributedString *)t {
     %orig;
-    if (gInNotice || !((UIView *)self).window) return;
+    if (gInNotice) return;
+    objc_setAssociatedObject(self, kNoticeNickKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, kNoticeDoneKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    if (!((UIView *)self).window) return;
     @try { CLDStyleNoticeLabel((UIView *)self); } @catch (__unused NSException *e) {}
 }
 %end
@@ -328,14 +339,18 @@ static void CLDFlagsLoad(void) {
 }
 static void CLDFlagsSave(void) {
     os_unfair_lock_lock(&gFlagsLock);
-    NSMutableDictionary *out = [NSMutableDictionary dictionary];
-    for (NSString *k in gFlagsSeen) {
-        id v = gFlagsSeen[k];
-        // Only what a property list can hold (numbers, strings, plain arrays / dictionaries); NSNull → empty string.
-        if (v == NSNull.null) v = @"";
-        if ([NSPropertyListSerialization propertyList:v isValidForFormat:NSPropertyListBinaryFormat_v1_0]) out[k] = v;
-    }
+    NSDictionary *snap = [gFlagsSeen copy];
     os_unfair_lock_unlock(&gFlagsLock);
+    if (!snap.count) return;
+    NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:snap.count];
+    @try {
+        for (NSString *k in snap) {
+            id v = snap[k];
+            // Only what a property list can hold (numbers, strings, plain arrays / dictionaries); NSNull → empty string.
+            if (v == NSNull.null) v = @"";
+            if (v && [NSPropertyListSerialization propertyList:v isValidForFormat:NSPropertyListBinaryFormat_v1_0]) out[k] = v;
+        }
+    } @catch (__unused NSException *e) {}
     [out writeToFile:CLDFlagsFile() atomically:YES];
 }
 NSDictionary<NSString *, id> *CLDFlagsSeen(void) {

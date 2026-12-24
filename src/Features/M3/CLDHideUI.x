@@ -13,6 +13,7 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <objc/message.h>
+#import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDTheme.h"
 #import "CLDLogger.h"
@@ -63,8 +64,7 @@ NSArray<NSString *> *CLDTopTabsKnown(void) {
 }
 
 static NSArray<UIView *> *CLDTabItems(UIView *control) {
-    id list = nil;
-    @try { list = [control valueForKey:@"itemList"]; } @catch (__unused NSException *e) {}
+    id list = CLDSafeKV(control, @"itemList");
     NSMutableArray<UIView *> *items = [NSMutableArray array];
     if ([list isKindOfClass:NSArray.class])
         for (id v in list) if ([v isKindOfClass:UIView.class]) [items addObject:v];
@@ -92,15 +92,14 @@ static NSString * const kTabKeys = @"hide.topTabs.keys";   // { lowercased title
 @end
 
 static NSHashTable *gManagers;      // weak: every live channel manager
+static os_unfair_lock gManagersLock = OS_UNFAIR_LOCK_INIT;
 static __thread int gBypass;        // >0: the hooks return TikTok's list untouched (used for the cross-check)
 
 static NSString *CLDTabKey(id e) {
     if ([e isKindOfClass:NSString.class]) return e;
     if ([e isKindOfClass:NSNumber.class]) return [e stringValue];
     for (NSString *sel in @[@"topTabKey", @"itemKey", @"identifier", @"tabID", @"channelID"]) {
-        if (![e respondsToSelector:NSSelectorFromString(sel)]) continue;
-        id v = nil;
-        @try { v = [e valueForKey:sel]; } @catch (__unused NSException *x) {}
+        id v = CLDSafeKV(e, sel);
         if ([v isKindOfClass:NSString.class] && [v length]) return v;
         if ([v isKindOfClass:NSNumber.class]) return [v stringValue];
     }
@@ -145,13 +144,11 @@ static void CLDLogOnce(NSString *what) {
 
 // The tab item's own title / key (TikTokFeedTabItemControl.title / .tabKey), falling back to its label.
 static NSString *CLDItemKey(UIView *item) {
-    id k = nil;
-    @try { k = [item valueForKey:@"tabKey"]; } @catch (__unused NSException *e) {}
+    id k = CLDSafeKV(item, @"tabKey");
     return [k isKindOfClass:NSString.class] && [k length] ? k : nil;
 }
 static NSString *CLDItemName(UIView *item) {
-    id t = nil;
-    @try { t = [item valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+    id t = CLDSafeKV(item, @"title");
     return [t isKindOfClass:NSString.class] && [t length] ? t : CLDItemTitle(item);
 }
 static BOOL CLDItemIsHidden(UIView *item, NSSet *hidden) {
@@ -220,8 +217,10 @@ static const void *kCollapsedKey = &kCollapsedKey;
 - (id)p_finalTabsArrayAfterTabEnable {
     id ids = %orig;
     @try {
+        os_unfair_lock_lock(&gManagersLock);
         if (!gManagers) gManagers = [NSHashTable weakObjectsHashTable];
         [gManagers addObject:self];
+        os_unfair_lock_unlock(&gManagersLock);
         if (gBypass || ![ids isKindOfClass:NSArray.class]) return ids;
         if ([ids count]) CLDLogOnce([NSString stringWithFormat:@"final tabs: %@ entries, first %@ → key %@", @([ids count]),
                                      NSStringFromClass([[ids firstObject] class]), CLDTabKey([ids firstObject]) ?: @"?"]);
@@ -312,7 +311,17 @@ static const void *kCollapsedKey = &kCollapsedKey;
     %orig;
     @try {
         UIView *me = (UIView *)self;
-        if (CLDItemIsHidden(me, CLDHiddenTabs())) { if (me.alpha != 0) me.alpha = 0; me.userInteractionEnabled = NO; }
+        BOOL hide = CLDItemIsHidden(me, CLDHiddenTabs());
+        BOOL was = [objc_getAssociatedObject(me, kCollapsedKey) boolValue];
+        if (hide) {
+            if (me.alpha != 0) me.alpha = 0;
+            me.userInteractionEnabled = NO;
+            if (!was) objc_setAssociatedObject(me, kCollapsedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (was) {
+            me.alpha = 1;
+            me.userInteractionEnabled = YES;
+            objc_setAssociatedObject(me, kCollapsedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     } @catch (__unused NSException *e) {}
 }
 %end
@@ -348,8 +357,10 @@ static const void *kCornerHiddenKey = &kCornerHiddenKey;
             [q addObjectsFromArray:s.subviews];
         }
         if (!tako) {
-            NSString *ax = me.accessibilityLabel ?: me.accessibilityIdentifier;
-            if (ax && [ax rangeOfString:@"tako" options:NSCaseInsensitiveSearch].location != NSNotFound) tako = YES;
+            if ((me.accessibilityLabel && [me.accessibilityLabel rangeOfString:@"tako" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                (me.accessibilityIdentifier && [me.accessibilityIdentifier rangeOfString:@"tako" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                tako = YES;
+            }
         }
         BOOL hide = (live && [h containsObject:@"live"]) || (search && [h containsObject:@"search"]) || (tako && CLDHideTakoOn());
         BOOL was = [objc_getAssociatedObject(me, kCornerHiddenKey) boolValue];
@@ -384,6 +395,8 @@ static BOOL CLDIsTakoClass(Class cls) {
     return tako;
 }
 
+static const void *kTakoHiddenKey = &kTakoHiddenKey;
+
 // Tako's guide pop-ups and tips over the feed («спроси Tako») go with it.
 %group HideTakoTips
 %hook UIView
@@ -398,36 +411,43 @@ static BOOL CLDIsTakoClass(Class cls) {
         c = objc_getClass("_TtC14TikTokTakoImpl21TakoShortcutGuideView");
     });
     if ((a && [self isKindOfClass:a]) || (b && [self isKindOfClass:b]) || (c && [self isKindOfClass:c]) || CLDIsTakoClass(object_getClass(self))) {
-        ((UIView *)self).hidden = YES;
-        ((UIView *)self).userInteractionEnabled = NO;
+        UIView *me = (UIView *)self;
+        objc_setAssociatedObject(me, kTakoHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        me.hidden = YES;
+        me.userInteractionEnabled = NO;
     }
 }
 // TikTok shows its entry points again on its own (setHidden:NO): a Tako view stays hidden while the switch is on.
 - (void)setHidden:(BOOL)h {
-    if (!h && CLDHideTakoOn() && CLDIsTakoClass(object_getClass(self))) h = YES;
+    if (!h && CLDHideTakoOn() && CLDIsTakoClass(object_getClass(self))) {
+        objc_setAssociatedObject(self, kTakoHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        h = YES;
+    }
     %orig(h);
 }
 %end
 %end
 
-// 0.107 / 2.0 (owner: «чтобы скрытие тако также скрывало чат с ним в разделе входящие»): Tako's chat is a bot chat
-// (AWEIMChatModel.isBotChat) named Tako. It is left out of the inbox lists TikTok draws (the page lists of
-// AWEIMInboxDataManager); getAllChatModels — what the streak reads — stays untouched. A cell that still shows it
-// (served from elsewhere) is emptied.
 static BOOL CLDIsTakoChat(id chat) {
     if (!chat) return NO;
-    BOOL bot = NO;
-    @try { bot = [[chat valueForKey:@"isBotChat"] boolValue]; } @catch (__unused NSException *e) {}
-    NSString *name = nil;
-    @try { id n = [chat valueForKey:@"name"]; if ([n isKindOfClass:NSString.class]) name = n; } @catch (__unused NSException *e) {}
-    if (!name) @try { id u = [chat valueForKey:@"peerUser"]; id n = [u valueForKey:@"nickname"]; if ([n isKindOfClass:NSString.class]) name = n; } @catch (__unused NSException *e) {}
+    id botV = CLDSafeKV(chat, @"isBotChat");
+    BOOL bot = [botV respondsToSelector:@selector(boolValue)] && [botV boolValue];
+    id n = CLDSafeKV(chat, @"name");
+    NSString *name = [n isKindOfClass:NSString.class] ? n : nil;
+    if (!name) {
+        id u = CLDSafeKV(chat, @"peerUser");
+        id nn = CLDSafeKV(u, @"nickname");
+        if ([nn isKindOfClass:NSString.class]) name = nn;
+    }
     return bot && name && [name rangeOfString:@"tako" options:NSCaseInsensitiveSearch].location != NSNotFound;
 }
 // 2.1.4 (owner: «фильтры Входящих»): group chats can be left out of the inbox too (inbox.hideGroups).
 static BOOL CLDIsGroupChat(id chat) {
-    @try {
-        for (NSString *k in @[@"isGroupChat", @"isGroup"]) if ([chat respondsToSelector:NSSelectorFromString(k)] && [[chat valueForKey:k] boolValue]) return YES;
-    } @catch (__unused NSException *e) {}
+    if (!chat) return NO;
+    for (NSString *k in @[@"isGroupChat", @"isGroup"]) {
+        id v = CLDSafeKV(chat, k);
+        if ([v respondsToSelector:@selector(boolValue)] && [v boolValue]) return YES;
+    }
     return NO;
 }
 static id CLDWithoutTako(id list) {
@@ -455,7 +475,7 @@ static id CLDWithoutTako(id list) {
     @try {
         UIView *me = (UIView *)self;
         static const void *kCLDTakoHiddenKey = &kCLDTakoHiddenKey;
-        BOOL tako = CLDHideTakoOn() && CLDIsTakoChat([(id)self valueForKey:@"chat"]);
+        BOOL tako = CLDHideTakoOn() && CLDIsTakoChat(CLDSafeKV(self, @"chat"));
         if (tako) {
             objc_setAssociatedObject(me, kCLDTakoHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!me.hidden) me.hidden = YES;
@@ -563,7 +583,18 @@ static void CLDHideRefresh(UIView *v, int depth, BOOL tabsChanged) {
         [v setNeedsLayout];
     }
     if ([n isEqualToString:@"TTKFeedTabCornerItemView"]) [v setNeedsLayout];   // LIVE / search / Tako corners
-    if ([n isEqualToString:@"TTKFeedTakoEntranceButton"] && CLDHideTakoOn()) v.hidden = YES;
+    BOOL hideTako = CLDHideTakoOn();
+    if ([n isEqualToString:@"TTKFeedTakoEntranceButton"] || CLDIsTakoClass(v.class)) {
+        if (hideTako) {
+            objc_setAssociatedObject(v, kTakoHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            v.hidden = YES;
+            v.userInteractionEnabled = NO;
+        } else if (objc_getAssociatedObject(v, kTakoHiddenKey)) {
+            objc_setAssociatedObject(v, kTakoHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            v.hidden = NO;
+            v.userInteractionEnabled = YES;
+        }
+    }
     if (depth > 0) for (UIView *s in v.subviews) CLDHideRefresh(s, depth - 1, tabsChanged);
 }
 
@@ -575,7 +606,10 @@ static BOOL CLDRefreshTabsIfChanged(void) {
     if (!last) { last = now; return NO; }
     if ([now isEqualToSet:last]) return NO;
     last = now;
-    for (TTKMultiTabChannelManager *m in gManagers.allObjects) {
+    os_unfair_lock_lock(&gManagersLock);
+    NSArray *mgrs = gManagers.allObjects;
+    os_unfair_lock_unlock(&gManagersLock);
+    for (TTKMultiTabChannelManager *m in mgrs) {
         @try {
             if ([m respondsToSelector:@selector(refreshFinalTabs)]) {
                 BOOL changed = [m refreshFinalTabs];

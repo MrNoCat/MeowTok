@@ -49,17 +49,17 @@ public:
 	static string _DER(const jvalue& data);
 	static void _DERLength(string& strBlob, uint64_t uLength);
 
-	static bool ParseCodeSignature(uint8_t* pCSBase);
+	static bool ParseCodeSignature(uint8_t* pCSBase, size_t uMaxLength = 0);
 	// SkyTok: pull the raw CSSLOT_ENTITLEMENTS plist out of an existing signature (empty if none).
 	// Used by the on-device TrollStore export to preserve each binary's own entitlements, the way the
 	// owner's ldid re-sign script does, instead of wiping them in ad-hoc mode.
 	static bool ExtractEntitlements(uint8_t* pCSBase, string& strOut, size_t uMaxLength = 0);
-	static bool SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi);
-	static bool SlotParseDerEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi);
-	static bool SlotParseCodeDirectory(uint8_t* pSlotBase, CS_BlobIndex* pbi);
-	static bool SlotParseCMSSignature(uint8_t* pSlotBase, CS_BlobIndex* pbi);
-	static bool SlotParseRequirements(uint8_t* pSlotBase, CS_BlobIndex* pbi);
+	static bool SlotParseEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength = 0);
+	static bool SlotParseDerEntitlements(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength = 0);
+	static bool SlotParseCodeDirectory(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength = 0);
+	static bool SlotParseCMSSignature(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength = 0);
+	static bool SlotParseRequirements(uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength = 0);
 	static void SlotParseGeneralTailer(uint8_t* pSlotBase, uint32_t uSlotLength);
-	static uint32_t SlotParseGeneralHeader(const char* szSlotName, uint8_t* pSlotBase, CS_BlobIndex* pbi);
+	static uint32_t SlotParseGeneralHeader(const char* szSlotName, uint8_t* pSlotBase, CS_BlobIndex* pbi, size_t uMaxLength = 0);
 };
 

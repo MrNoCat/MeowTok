@@ -1286,29 +1286,43 @@ static os_unfair_lock gTTNetFilterLock = OS_UNFAIR_LOCK_INIT;
 static BOOL gTTNetFilterInstalled = NO;
 static void CLDInstallTTNetRequestFilter(void) {
     os_unfair_lock_lock(&gTTNetFilterLock);
-    if (gTTNetFilterInstalled) { os_unfair_lock_unlock(&gTTNetFilterLock); return; }
+    BOOL already = gTTNetFilterInstalled;
+    os_unfair_lock_unlock(&gTTNetFilterLock);
+    if (already) return;
+
     SEL sAdd = NSSelectorFromString(@"addRequestFilterBlock:");
     id nm = nil;
-    for (NSString *cn in @[@"TTNetworkManager", @"TTNetworkManagerChromium"]) {
-        Class c = NSClassFromString(cn);
-        if (!c) continue;
-        for (NSString *sh in @[@"shareInstance", @"sharedInstance"]) {
-            SEL sShare = NSSelectorFromString(sh);
-            if ([c respondsToSelector:sShare]) {
-                id cand = ((id (*)(id, SEL))objc_msgSend)(c, sShare);
-                if ([cand respondsToSelector:sAdd]) { nm = cand; break; }
+    @try {
+        for (NSString *cn in @[@"TTNetworkManager", @"TTNetworkManagerChromium"]) {
+            Class c = NSClassFromString(cn);
+            if (!c) continue;
+            for (NSString *sh in @[@"shareInstance", @"sharedInstance"]) {
+                SEL sShare = NSSelectorFromString(sh);
+                if ([c respondsToSelector:sShare]) {
+                    id cand = ((id (*)(id, SEL))objc_msgSend)(c, sShare);
+                    if ([cand respondsToSelector:sAdd]) { nm = cand; break; }
+                }
             }
+            if (nm) break;
         }
-        if (nm) break;
-    }
-    if (!nm) { os_unfair_lock_unlock(&gTTNetFilterLock); return; }
+    } @catch (__unused NSException *e) { nm = nil; }
+    if (!nm) return;
+
+    os_unfair_lock_lock(&gTTNetFilterLock);
+    if (gTTNetFilterInstalled) { os_unfair_lock_unlock(&gTTNetFilterLock); return; }
     gTTNetFilterInstalled = YES;
     os_unfair_lock_unlock(&gTTNetFilterLock);
     void (^filter)(id) = ^(id req) {
         @try { CLDPatchRequestObject(req); } @catch (__unused NSException *e) {}
     };
-    ((void (*)(id, SEL, id))objc_msgSend)(nm, sAdd, filter);
-    CLDLog(@"region: TTNet wire-level request filter установлен (%@)", NSStringFromClass([nm class]));
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(nm, sAdd, filter);
+        CLDLog(@"region: TTNet wire-level request filter установлен (%@)", NSStringFromClass([nm class]));
+    } @catch (__unused NSException *e) {
+        os_unfair_lock_lock(&gTTNetFilterLock);
+        gTTNetFilterInstalled = NO;
+        os_unfair_lock_unlock(&gTTNetFilterLock);
+    }
 }
 
 static void CLDInstallNetworkHooks(void) {

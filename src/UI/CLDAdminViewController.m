@@ -443,7 +443,7 @@ UIViewController *CLDMakePersonalFrameEditor(NSDictionary *existing, void (^onSa
         } else if (i == off + 1) {
             [CLDSheet showTextFieldFrom:ws title:CLDL(@"UID аккаунта TikTok") placeholder:@"6912345678901234567" text:nil onDone:^(NSString *tx) {
                 NSString *u = [CLDRegistry normalizeUID:tx];
-                if (u) apply(u, [CLDRegistry.shared nameForUID:u]);
+                if (u.length >= 5) apply(u, [CLDRegistry.shared nameForUID:u]);
                 else [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
             }];
         } else if (i == off + 2) {
@@ -822,6 +822,13 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
                                 onToggle:^(NSInteger i, BOOL on) {
                 if (!ws || i < 0 || i >= (NSInteger)frames.count) return;
                 NSString *fid = frames[(NSUInteger)i][@"id"];
+                if (!on && [fid isEqualToString:@"rays"] && [[CLDRegistry.shared badgesForUID:ws.uid] containsObject:@"supporter"]) {
+                    [CLDSheet showActionsFrom:ws title:CLDL(@"Ангельское свечение")
+                                     subtitle:CLDL(@"Эта рамка выдаётся автоматически вместе со значком Supporter. Сначала сними значок Supporter, чтобы убрать её.")
+                                      actions:@[CLDL(@"Понятно")] symbols:@[@"info.circle"] destructive:-1 onPick:^(__unused NSInteger k) {}];
+                    [ws notify];
+                    return;
+                }
                 [CLDRegistry.shared setFrame:fid granted:on forUID:ws.uid name:ws.name];
                 [ws notify];
             }];
@@ -902,11 +909,12 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         if (!s || s->_busy || (field == 0 && !t.length)) return;
         s->_busy = YES;
         NSString *title = field == 0 ? t : d.title, *desc = field == 1 ? t : (d.desc ?: @"");
-        [CLDRegistry.shared setCustomBadge:d.bid title:title desc:desc forUID:s.uid];
-        // The holder's own words (me.json) win on screen, so they are rewritten too.
+        // Validate & persist to me.json on the server first so badges.json and me.json never desync on 400 rejection.
         CLDSocialAdminEditCustom(s.uid, d.bid, title, desc, nil, ^(BOOL ok, NSString *msg) {
             CLDAdminUserViewController *s2 = ws;
-            if (s2) s2->_busy = NO;
+            if (!s2) return;
+            s2->_busy = NO;
+            if (ok) [CLDRegistry.shared setCustomBadge:d.bid title:title desc:desc forUID:s2.uid];
             [s2 report:ok msg:msg];
         });
     }];
@@ -948,29 +956,39 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         CLDAdminUserViewController *s = ws;
         if (!img || !s || s->_busy) return;
         s->_busy = YES;
-        [CLDRegistry.shared setImage:img forCustomBadge:cid uid:s.uid done:^(BOOL ok, NSString *msg) {
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.scale = 1.0;
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(96, 96) format:fmt];
+        CGFloat iw = MAX(1, img.size.width), ih = MAX(1, img.size.height);
+        CGFloat sc = 96.0 / MIN(iw, ih);
+        CGRect dr = CGRectMake((96.0 - iw * sc) / 2.0, (96.0 - ih * sc) / 2.0, iw * sc, ih * sc);
+        NSData *png = [r PNGDataWithActions:^(__unused UIGraphicsImageRendererContext *x) { [img drawInRect:dr]; }];
+        // Publish badges.json first so the server recognises newly created custom badge IDs before PUT /me/<uid>,
+        // and upload the 96x96 PNG once (avoiding duplicate orphaned KV uploads).
+        void (^sendSocial)(void) = ^{
             CLDAdminUserViewController *s2 = ws;
             if (!s2) return;
-            if (ok) {
-                CLDBadgeDef *d = nil;
-                for (CLDBadgeDef *x in [CLDRegistry.shared customDefsForUID:s2.uid]) if ([x.bid isEqualToString:cid]) d = x;
-                UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-                fmt.scale = 1.0;
-                UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(96, 96) format:fmt];
-                CGFloat iw = MAX(1, img.size.width), ih = MAX(1, img.size.height);
-                CGFloat sc = 96.0 / MIN(iw, ih);
-                CGRect dr = CGRectMake((96.0 - iw * sc) / 2.0, (96.0 - ih * sc) / 2.0, iw * sc, ih * sc);
-                NSData *png = [r PNGDataWithActions:^(__unused UIGraphicsImageRendererContext *x) { [img drawInRect:dr]; }];
-                CLDSocialAdminEditCustom(s2.uid, cid, d.title ?: CLDL(@"Свой бейдж"), d.desc ?: @"", png, ^(BOOL ok2, NSString *msg2) {
-                    CLDAdminUserViewController *s3 = ws;
-                    if (s3) s3->_busy = NO;
-                    [s3 report:ok2 msg:msg2];
-                });
-                return;
-            }
-            s2->_busy = NO;
-            [s2 report:NO msg:msg];
-        }];
+            CLDBadgeDef *d = nil;
+            for (CLDBadgeDef *x in [CLDRegistry.shared customDefsForUID:s2.uid]) if ([x.bid isEqualToString:cid]) d = x;
+            CLDSocialAdminEditCustom(s2.uid, cid, d.title ?: CLDL(@"Свой бейдж"), d.desc ?: @"", png, ^(BOOL ok2, NSString *msg2) {
+                CLDAdminUserViewController *s3 = ws;
+                if (!s3) return;
+                s3->_busy = NO;
+                [s3 report:ok2 msg:msg2];
+            });
+        };
+        if (CLDRegistry.shared.hasPublishToken) {
+            [CLDRegistry.shared publishNowWithCompletion:^(__unused BOOL pubOK, __unused NSString *pubStatus) {
+                sendSocial();
+            }];
+        } else {
+            [CLDRegistry.shared setImage:img forCustomBadge:cid uid:s.uid done:^(BOOL ok, NSString *msg) {
+                CLDAdminUserViewController *s2 = ws;
+                if (!s2) return;
+                s2->_busy = NO;
+                [s2 report:ok msg:msg];
+            }];
+        }
     });
 }
 
@@ -997,6 +1015,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     NSDictionary<NSString *, NSDictionary *> *_snapFrames;
     NSDictionary<NSString *, NSDictionary *> *_snapRecs;
     NSDictionary<NSString *, NSString *> *_snapHay;
+    NSDictionary<NSString *, NSString *> *_snapGranters;
+    NSDictionary<NSString *, NSDate *> *_snapLastGrants;
 }
 
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
@@ -1028,6 +1048,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     self.refreshControl = [UIRefreshControl new];
     [self.refreshControl addTarget:self action:@selector(pullRefresh) forControlEvents:UIControlEventValueChanged];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onRemoteChanged) name:@"CLDSocialChanged" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onRemoteChanged) name:CLDRegistryNamesChangedNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onRemoteChanged) name:CLDSettingsDidChangeNotification object:nil];
     [self reload];
 }
 - (void)onRemoteChanged {
@@ -1049,6 +1071,7 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
 
 - (void)pullRefresh {
     [CLDRegistry.shared refreshShared];
+    CLDSocialRefresh();
     __weak typeof(self) ws = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [ws.refreshControl endRefreshing];
@@ -1111,6 +1134,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     NSMutableDictionary *frames = [NSMutableDictionary dictionaryWithCapacity:all.count];
     NSMutableDictionary *recs = [NSMutableDictionary dictionary];
     NSMutableDictionary *hay = [NSMutableDictionary dictionaryWithCapacity:all.count];
+    NSMutableDictionary *granters = [NSMutableDictionary dictionaryWithCapacity:all.count];
+    NSMutableDictionary *lastGrants = [NSMutableDictionary dictionaryWithCapacity:all.count];
     NSInteger framed = 0, goodRecs = 0;
     for (NSString *u in _all) {
         NSArray<NSString *> *bids = [r badgesForUID:u] ?: @[];
@@ -1118,11 +1143,20 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
         NSString *nm = [r nameForUID:u];
         NSString *nk = [r nickForUID:u];
         NSDictionary *fi = [r frameInfoForUID:u];
+        if (!fi) {
+            NSArray<NSString *> *gids = [r grantedFrameIDsForUID:u];
+            if (gids.count) fi = [r frameDefForID:gids.firstObject];
+            else fi = [r ownFrameForUID:u];
+        }
         NSDictionary *rec = CLDSocialRec(u);
+        NSString *by = [r granterSummaryForUID:u];
+        NSDate *at = [r lastGrantForUID:u];
         badgeIDs[u] = bids;
         badgeDefs[u] = defs;
         if (nm) names[u] = nm;
         if (nk) nicks[u] = nk;
+        if (by) granters[u] = by;
+        if (at) lastGrants[u] = at;
         if (fi) { frames[u] = fi; framed++; }
         if (rec) {
             recs[u] = rec;
@@ -1145,6 +1179,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     _snapFrames = frames;
     _snapRecs = recs;
     _snapHay = hay;
+    _snapGranters = granters;
+    _snapLastGrants = lastGrants;
     [self applyFilter];
 }
 
@@ -1356,8 +1392,8 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
     c.textLabel.text = name ? [@"@" stringByAppendingString:name] : u;
     NSMutableArray *parts = [NSMutableArray array];
     if (nick.length && ![nick.lowercaseString isEqualToString:name.lowercaseString]) [parts addObject:nick];
-    NSString *by = [r granterSummaryForUID:u];
-    NSDate *at = [r lastGrantForUID:u];
+    NSString *by = _snapGranters[u];
+    NSDate *at = _snapLastGrants[u];
     if (by) [parts addObject:at ? [NSString stringWithFormat:@"%@ · %@", by, CLDAgo(at)] : by];
         NSDictionary *fi = _snapFrames[u];
         if (fi) {
@@ -1478,9 +1514,10 @@ void CLDSocialSetRecKind(NSString *uid, BOOL on, NSString *reason, BOOL bad, voi
             [ws reload];
         }];
     } else if (row == 2) {
-        [r publishNow];
-        [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws reload]; });
+        [r publishNowWithCompletion:^(BOOL ok, __unused NSString *status) {
+            [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+            [ws reload];
+        }];
     } else if (row == 3) {
         [self pullRefresh];
     } else {

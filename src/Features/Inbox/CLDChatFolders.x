@@ -34,7 +34,26 @@ static __weak UIView *gBar;                                       // the filter 
 
 static NSArray<NSDictionary *> *CLDFolders(void) {
     id v = [CLDSettings.shared objectForKey:kFoldersKey];
-    return [v isKindOfClass:NSArray.class] ? v : @[];
+    if (![v isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<NSDictionary *> *out = nil;
+    for (id item in (NSArray *)v) {
+        BOOL ok = [item isKindOfClass:NSDictionary.class] &&
+                  [((NSDictionary *)item)[@"id"] isKindOfClass:NSString.class] &&
+                  [((NSString *)((NSDictionary *)item)[@"id"]) length] > 0 &&
+                  [((NSDictionary *)item)[@"name"] isKindOfClass:NSString.class];
+        if (!ok) {
+            if (!out) {
+                out = [NSMutableArray arrayWithCapacity:[(NSArray *)v count]];
+                for (id prev in (NSArray *)v) {
+                    if (prev == item) break;
+                    [out addObject:prev];
+                }
+            }
+        } else if (out) {
+            [out addObject:item];
+        }
+    }
+    return out ?: (NSArray<NSDictionary *> *)v;
 }
 static void CLDSaveFolders(NSArray *f) { [CLDSettings.shared setObject:f forKey:kFoldersKey]; }
 static NSDictionary *CLDFolder(NSString *fid) {
@@ -53,7 +72,15 @@ static void CLDUpdateFolder(NSString *fid, NSDictionary *(^change)(NSDictionary 
 }
 static NSArray<NSString *> *CLDMembers(NSString *fid) {
     id m = CLDFolder(fid)[@"members"];
-    return [m isKindOfClass:NSArray.class] ? m : @[];
+    if (![m isKindOfClass:NSArray.class]) return @[];
+    for (id item in (NSArray *)m) {
+        if (![item isKindOfClass:NSString.class]) {
+            NSMutableArray<NSString *> *clean = [NSMutableArray array];
+            for (id x in (NSArray *)m) if ([x isKindOfClass:NSString.class]) [clean addObject:x];
+            return clean;
+        }
+    }
+    return (NSArray<NSString *> *)m;
 }
 
 // A chat's keys: the other person's id (a one-to-one chat), and the conversation's id. 2.1.45 (owner: «люди просто не
@@ -77,9 +104,27 @@ static NSArray<NSString *> *CLDChatKeys(id model) {
     }
     return out;
 }
+static NSMutableDictionary<NSString *, NSString *> *gKeyAliases;
+
+static void CLDRecordKeyAliases(NSArray<NSString *> *keys) {
+    if (keys.count < 2) return;
+    if (!gKeyAliases) gKeyAliases = [NSMutableDictionary dictionary];
+    NSString *primary = keys.firstObject;
+    for (NSString *k in keys) {
+        if (k.length) gKeyAliases[k] = primary;
+    }
+}
 static BOOL CLDFolderHolds(NSString *fid, NSArray<NSString *> *keys) {
     NSArray *m = CLDMembers(fid);
-    for (NSString *k in keys) if ([m containsObject:k]) return YES;
+    for (NSString *k in keys) {
+        if ([m containsObject:k]) return YES;
+        NSString *alias = gKeyAliases[k];
+        if (alias && [m containsObject:alias]) return YES;
+    }
+    for (NSString *mk in m) {
+        NSString *ma = gKeyAliases[mk];
+        if (ma && [keys containsObject:ma]) return YES;
+    }
     return NO;
 }
 static void CLDNoteChat(id model, NSString *key) {
@@ -127,6 +172,7 @@ static void CLDRefreshInbox(void) {
     @try {
         gDMSection = self;
         NSArray<NSString *> *keys = CLDChatKeys(model);
+        CLDRecordKeyAliases(keys);
         CLDNoteChat(model, keys.firstObject);
         if (gOpenFolder && !CLDFolderHolds(gOpenFolder, keys)) r.height = 0.01;   // not in the open folder
     } @catch (__unused NSException *e) {}
@@ -209,6 +255,7 @@ static UIViewController *CLDTopVC(void) {
 static void CLDFolderPick(NSArray<NSString *> *keys, NSString *name) {
     NSString *primaryKey = keys.firstObject;
     if (!primaryKey.length) return;
+    CLDRecordKeyAliases(keys);
     NSArray<NSDictionary *> *all = CLDFolders();
     CLDPanel *panel = [CLDPanel withTitle:CLDL(@"Добавить в папку")];
     if (name.length) [panel subtitle:name];
@@ -346,7 +393,7 @@ static void CLDLayoutChips(UIView *bar) {
     for (UICollectionViewCell *cell in theirs) {
         UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
         NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
-        UIColor *ink = saved ? saved[1] : t.textColor;
+        UIColor *ink = saved ? (saved[1] == NSNull.null ? nil : saved[1]) : t.textColor;
         [inks addObject:ink ?: UIColor.clearColor];
         if (t && !font) font = t.font;
         if (box && !radius) radius = box.layer.cornerRadius;
@@ -400,7 +447,8 @@ static void CLDLayoutChips(UIView *bar) {
     for (UICollectionViewCell *cell in theirs) {
         UILabel *t = nil; UIView *box = CLDChipBox(cell, &t);
         NSArray *saved = objc_getAssociatedObject(cell, kPaintSavedKey);
-        BOOL chosen = chosenLook.fg && [(saved ? saved[1] : t.textColor) isEqual:chosenLook.fg];
+        UIColor *savedInk = saved ? (saved[1] == NSNull.null ? nil : saved[1]) : t.textColor;
+        BOOL chosen = chosenLook.fg && [savedInk isEqual:chosenLook.fg];
         if (gOpenFolder && chosen && plainLook.fg) {
             if (!saved) objc_setAssociatedObject(cell, kPaintSavedKey, @[box.backgroundColor ?: (id)NSNull.null, t.textColor ?: (id)NSNull.null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             box.backgroundColor = plainLook.bg;
@@ -475,10 +523,11 @@ static void CLDLayoutChips(UIView *bar) {
         [cv bringSubviewToFront:c];
     }
     CGFloat had = [objc_getAssociatedObject(cv, kInsetKey) doubleValue];
-    if (fabs(had - room) > 0.5) {
+    if (fabs(had - room) > 0.5 || (room > 0 && cv.contentInset.left < room - 0.5)) {
         UIEdgeInsets in = cv.contentInset;
         BOOL atStart = cv.contentOffset.x <= -in.left + 1;
-        in.left += room - had;
+        CGFloat base = (in.left >= had) ? (in.left - had) : 0;
+        in.left = MAX(0, base + room);
         cv.contentInset = in;
         objc_setAssociatedObject(cv, kInsetKey, @(room), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (atStart || room > had) cv.contentOffset = CGPointMake(-in.left, cv.contentOffset.y);
@@ -562,7 +611,9 @@ static void CLDMembersPanel(NSString *fid) {
     CLDPanel *panel = [CLDPanel withTitle:f[@"name"]];
     if (!members.count) [panel text:CLDL(@"В папке нет чатов. Удерживайте диалог в списке и выберите «Добавить в папку».")];
     for (NSString *k in members) {
-        NSString *shown = gChats[k][@"name"] ?: names[k];
+        id rawName = names[k];
+        NSString *savedName = [rawName isKindOfClass:NSString.class] ? rawName : nil;
+        NSString *shown = gChats[k][@"name"] ?: savedName;
         if (!shown.length) shown = k;
         [panel option:shown chosen:YES stay:NO tap:^{
             CLDUpdateFolder(fid, ^NSDictionary *(NSDictionary *o) {
@@ -594,7 +645,9 @@ static void CLDComposeAll(NSString *fid, UIView *from) {
     NSArray *members = CLDMembers(fid);
     for (NSString *k in keys) {
         NSDictionary *c = gChats[k];
-        [items addObject:c[@"name"] ?: names[k] ?: CLDL(@"Чат")];
+        id rawName = names[k];
+        NSString *savedName = [rawName isKindOfClass:NSString.class] ? rawName : nil;
+        [items addObject:c[@"name"] ?: savedName ?: CLDL(@"Чат")];
         [states addObject:@([members containsObject:k])];
         UIImageView *av = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 32, 32)];
         av.layer.cornerRadius = 16;

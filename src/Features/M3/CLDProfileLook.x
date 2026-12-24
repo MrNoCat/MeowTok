@@ -50,12 +50,21 @@ id CLDProfileHeaderComponent(UIView *header) {
     return p.comp;
 }
 
+static const void *kSideSwappedKey = &kSideSwappedKey;
+static NSHashTable<UIView *> *gProfileHeaders;
+
 static void CLDApplySide(id comp) {
     UIView *side = CLDSafeKV(comp, @"sideView"), *main = CLDSafeKV(comp, @"mainView");
     if (![side isKindOfClass:UIView.class] || ![main isKindOfClass:UIView.class]) return;
     if (!side.superview || side.superview != main.superview || side.hidden) return;
     NSInteger want = CLDLookOn() ? CLDAvatarSide() : 0;
-    if (want == 0) return;   // as TikTok laid it out (a mirrored header is laid out again by TikTok on its next update)
+    if (want == 0) {
+        if (objc_getAssociatedObject(side, kSideSwappedKey)) {
+            objc_setAssociatedObject(side, kSideSwappedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [side.superview setNeedsLayout];
+        }
+        return;
+    }
     CGRect s = side.frame, m = main.frame;
     if (s.size.width < 20 || m.size.width < 40) return;
     BOOL sideLeft = CGRectGetMinX(s) < CGRectGetMinX(m);
@@ -68,6 +77,7 @@ static void CLDApplySide(id comp) {
     if (CGRectGetMaxX(m) > R + 0.5) m.origin.x = R - m.size.width;
     side.frame = s;
     main.frame = m;
+    objc_setAssociatedObject(side, kSideSwappedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     static int logged;
     if (logged++ < 2) CLDLog(@"profile look: avatar moved to the %@", want == 1 ? @"left" : @"right");
 }
@@ -123,8 +133,10 @@ static void CLDStyleButtons(UIView *container) {
         NSDictionary *saved = objc_getAssociatedObject(b, kBtnBgKey);
         if (!on) {
             if (saved) {
-                fill.backgroundColor = saved[@"c"] == NSNull.null ? nil : saved[@"c"];
+                UIView *savedFill = [saved[@"f"] isKindOfClass:UIView.class] ? saved[@"f"] : fill;
+                savedFill.backgroundColor = saved[@"c"] == NSNull.null ? nil : saved[@"c"];
                 b.layer.cornerRadius = [saved[@"r"] doubleValue];
+                if (savedFill != b && saved[@"fr"]) savedFill.layer.cornerRadius = [saved[@"fr"] doubleValue];
                 objc_setAssociatedObject(b, kBtnBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             continue;
@@ -134,12 +146,14 @@ static void CLDStyleButtons(UIView *container) {
         UIColor *mine = first ? [acc colorWithAlphaComponent:0.34] : [acc colorWithAlphaComponent:0.16];
         if (!saved) {
             // Only TikTok's grey buttons are recoloured; a coloured one («Подписаться» in red) keeps its colour.
+            // Store NSNull when fill == b to avoid a strong retain cycle (b -> saved -> b).
             BOOL neutral = CLDNeutral(cur, NULL) || !cur;
-            saved = @{ @"c": cur ?: (id)NSNull.null, @"r": @(b.layer.cornerRadius), @"n": @(neutral), @"m": mine };
+            saved = @{ @"c": cur ?: (id)NSNull.null, @"r": @(b.layer.cornerRadius), @"fr": @(fill.layer.cornerRadius), @"f": (fill == b ? (id)NSNull.null : fill), @"n": @(neutral), @"m": mine };
             objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        } else if (cur && ![cur isEqual:mine] && ![cur isEqual:saved[@"m"]] && !CLDNeutral(cur, NULL)) {
-            // TikTok changed the button's own colour since (followed → «Подписан»): take that as its colour now.
-            saved = @{ @"c": cur, @"r": saved[@"r"], @"n": @NO, @"m": mine };
+        } else if (cur && ![cur isEqual:mine] && ![cur isEqual:saved[@"m"]]) {
+            // TikTok changed the button's own colour since (followed <-> unfollowed): update saved colour & neutrality.
+            BOOL neutral = CLDNeutral(cur, NULL);
+            saved = @{ @"c": cur, @"r": saved[@"r"], @"fr": saved[@"fr"] ?: @(fill.layer.cornerRadius), @"f": (fill == b ? (id)NSNull.null : fill), @"n": @(neutral), @"m": mine };
             objc_setAssociatedObject(b, kBtnBgKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         } else if ([saved[@"n"] boolValue] && ![mine isEqual:saved[@"m"]]) {
             NSMutableDictionary *upd = [saved mutableCopy];
@@ -235,6 +249,8 @@ static void CLDLookApply(id comp) {
         CLDApplySide(comp);
         UIView *header = CLDCompView(comp);
         if (!header) return;
+        if (!gProfileHeaders) gProfileHeaders = [NSHashTable weakObjectsHashTable];
+        [gProfileHeaders addObject:header];
         CLDHeaderParts *p = objc_getAssociatedObject(header, kPartsKey);
         if (!p) { p = [CLDHeaderParts new]; objc_setAssociatedObject(header, kPartsKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         p.comp = comp;
@@ -352,6 +368,16 @@ static void CLDGridGuard(UIViewController *vc) {
         return;
     }
     [st removeObjectForKey:@"before"];
+    if (diff < -12 && added > 0) {
+        // Header shrunk (e.g. feature toggled off or shorter bio): reclaim previously added top inset.
+        CGFloat sub = MIN(added, -diff);
+        UIEdgeInsets in = sv.contentInset;
+        in.top = MAX(0, in.top - sub);
+        sv.contentInset = in;
+        sv.contentOffset = CGPointMake(sv.contentOffset.x, -sv.adjustedContentInset.top);
+        st[@"added"] = @(MAX(0, added - sub));
+        return;
+    }
     if (diff <= 12 || diff > 420 || tries >= 4) return;
     UIEdgeInsets in = sv.contentInset;
     in.top += diff;
@@ -392,4 +418,11 @@ static void CLDGridGuardSoon(UIViewController *vc) {
         if (ok) %init(Look);
     }
     if (NSClassFromString(@"TTKProfileHomeViewController") && NSClassFromString(@"TTKProfileOtherViewController")) %init(Grid);
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        for (UIView *h in gProfileHeaders.allObjects) {
+            CLDHeaderParts *p = objc_getAssociatedObject(h, kPartsKey);
+            if (p.comp) CLDLookApply(p.comp);
+        }
+    }];
 }

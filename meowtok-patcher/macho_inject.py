@@ -68,6 +68,11 @@ def _find_arm64_slices(data: Union[bytes, bytearray]) -> Tuple[List[Tuple[int, i
                     raise ValueError("FAT arm64 slice out of bounds")
                 slices.append((foff, fsize))
         if slices:
+            # Verify no two FAT slices overlap each other.
+            ordered = sorted(slices, key=lambda s: s[0])
+            for i in range(len(ordered) - 1):
+                if ordered[i][0] + ordered[i][1] > ordered[i + 1][0]:
+                    raise ValueError("FAT Mach-O arm64 slices overlap")
             return slices, True
         raise ValueError("Fat Mach-O does not contain an arm64 slice")
     raise ValueError(f"Unsupported Mach-O magic: 0x{magic_le:08X}")
@@ -80,55 +85,58 @@ def _find_arm64_slice(data: Union[bytes, bytearray]) -> Tuple[int, int, bool]:
 
 def inspect_macho(data: bytes) -> MachOInspection:
     try:
-        base, size, is_fat = _find_arm64_slice(data)
+        slices, is_fat = _find_arm64_slices(data)
     except ValueError:
         return MachOInspection(False, False, False, [], [], False)
-
-    if size < 32 or base + size > len(data):
-        return MachOInspection(False, is_fat, False, [], [], False)
-
-    magic, _cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<IIIIIIII", data, base)
-    if magic != MH_MAGIC_64:
-        return MachOInspection(False, is_fat, False, [], [], False)
-    if sizeofcmds > size - 32:
-        return MachOInspection(False, is_fat, False, [], [], False)
 
     encrypted = False
     dylibs: List[str] = []
     rpaths: List[str] = []
     has_cs = False
 
-    pos = base + 32
-    end_cmds = pos + sizeofcmds
-    for _ in range(ncmds):
-        if pos + 8 > end_cmds:
+    for idx, (base, size) in enumerate(slices):
+        if size < 32 or base + size > len(data):
             return MachOInspection(False, is_fat, False, [], [], False)
-        cmd, cmdsize = struct.unpack_from("<II", data, pos)
-        if cmdsize < 8 or pos + cmdsize > end_cmds:
+
+        magic, _cpu, _sub, _ft, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<IIIIIIII", data, base)
+        if magic != MH_MAGIC_64:
             return MachOInspection(False, is_fat, False, [], [], False)
-        if cmd in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
-            if cmdsize < 24:
+        if sizeofcmds > size - 32:
+            return MachOInspection(False, is_fat, False, [], [], False)
+
+        pos = base + 32
+        end_cmds = pos + sizeofcmds
+        for _ in range(ncmds):
+            if pos + 8 > end_cmds:
                 return MachOInspection(False, is_fat, False, [], [], False)
-            str_off = struct.unpack_from("<I", data, pos + 8)[0]
-            if str_off < 24 or str_off >= cmdsize:
+            cmd, cmdsize = struct.unpack_from("<II", data, pos)
+            if cmdsize < 8 or pos + cmdsize > end_cmds:
                 return MachOInspection(False, is_fat, False, [], [], False)
-            dylibs.append(_read_cstr(data, pos + str_off, pos + cmdsize))
-        elif cmd == LC_RPATH:
-            if cmdsize < 12:
-                return MachOInspection(False, is_fat, False, [], [], False)
-            str_off = struct.unpack_from("<I", data, pos + 8)[0]
-            if str_off < 12 or str_off >= cmdsize:
-                return MachOInspection(False, is_fat, False, [], [], False)
-            rpaths.append(_read_cstr(data, pos + str_off, pos + cmdsize))
-        elif cmd in (LC_ENCRYPTION_INFO, LC_ENCRYPTION_INFO_64):
-            if cmdsize < 20:
-                return MachOInspection(False, is_fat, False, [], [], False)
-            cryptid = struct.unpack_from("<I", data, pos + 16)[0]
-            if cryptid != 0:
-                encrypted = True
-        elif cmd == LC_CODE_SIGNATURE:
-            has_cs = True
-        pos += cmdsize
+            if cmd in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
+                if cmdsize < 24:
+                    return MachOInspection(False, is_fat, False, [], [], False)
+                str_off = struct.unpack_from("<I", data, pos + 8)[0]
+                if str_off < 24 or str_off >= cmdsize:
+                    return MachOInspection(False, is_fat, False, [], [], False)
+                if idx == 0:
+                    dylibs.append(_read_cstr(data, pos + str_off, pos + cmdsize))
+            elif cmd == LC_RPATH:
+                if cmdsize < 12:
+                    return MachOInspection(False, is_fat, False, [], [], False)
+                str_off = struct.unpack_from("<I", data, pos + 8)[0]
+                if str_off < 12 or str_off >= cmdsize:
+                    return MachOInspection(False, is_fat, False, [], [], False)
+                if idx == 0:
+                    rpaths.append(_read_cstr(data, pos + str_off, pos + cmdsize))
+            elif cmd in (LC_ENCRYPTION_INFO, LC_ENCRYPTION_INFO_64):
+                if cmdsize < 20:
+                    return MachOInspection(False, is_fat, False, [], [], False)
+                cryptid = struct.unpack_from("<I", data, pos + 16)[0]
+                if cryptid != 0:
+                    encrypted = True
+            elif cmd == LC_CODE_SIGNATURE:
+                has_cs = True
+            pos += cmdsize
 
     return MachOInspection(True, is_fat, encrypted, dylibs, rpaths, has_cs)
 

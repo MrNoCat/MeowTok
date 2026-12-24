@@ -246,13 +246,14 @@ static void CLDStyleTopTabs(UIView *host) {
         [(UIView *)objc_getAssociatedObject(draw, kTopGlassKey) removeFromSuperview];
         UIView *prevU = gLastUnderline;
         if (prevU) { prevU.layer.opacity = 1.0f; objc_setAssociatedObject(prevU, kTopUnderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); gLastUnderline = nil; }
+        if (gCapsuleHost && gCapsuleHost != draw) CLDDropCapsule(gCapsuleHost);
         if (gCapsuleHost == draw) gCapsuleHost = nil;
         return;
     }
     if (seen.count < 2) return;   // mid-rebuild: keep what is drawn, never blank the bar
     // The chosen tab: nearest to TikTok's underline; else the brightest title.
     NSUInteger selIdx = NSNotFound;
-    UIView *under = CLDFindUnderline(row, all, draw, 0) ?: (row.superview ? CLDFindUnderline(row.superview, [draw convertRect:all toView:row.superview], draw, 0) : nil);
+    UIView *under = CLDFindUnderline(row, all, draw, 0) ?: (row.superview ? CLDFindUnderline(row.superview, all, draw, 0) : nil);
     if (under) {
         UIView *prevU = gLastUnderline;
         if (prevU && prevU != under) { prevU.layer.opacity = 1.0f; objc_setAssociatedObject(prevU, kTopUnderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -379,6 +380,7 @@ static void CLDStyleTopTabs(UIView *host) {
     objc_setAssociatedObject(pill, kTopSelKey, selKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (first || [prevSel isEqualToString:selKey] || CGRectEqualToRect(pill.frame, target)) {
         [pill removeAnimationForKey:@"cld.flow"];
+        [pill removeAnimationForKey:@"cld.flow.size"];
         pill.frame = target;
         [CATransaction commit];
         return;
@@ -525,7 +527,7 @@ BOOL CLDModDisabled(void);
         gTopOn = [CLDSettings.shared boolForKey:@"feature.feedTopTabs"] && [CLDSettings.shared boolForKey:@"topTabs.new"];
         CLDTopTabsInstall();
         UIView *h = gLabelHost;
-        if (was != gTopOn && h) {   // switched off: the capsule and the pill go at once (TikTok's own tabs stay)
+        if (h && (was != gTopOn || gTopOn)) {   // switched off or theme/accent changed: update capsule and pill at once
             gInTopTabs = YES;
             @try { CLDStyleTopTabs(h); } @catch (__unused NSException *e) {}
             gInTopTabs = NO;

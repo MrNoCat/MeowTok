@@ -55,7 +55,7 @@ static BOOL CLDGhostFor(NSString *kind) {
         return NO;
     }
     id v = [CLDSettings.shared objectForKey:[@"ghost." stringByAppendingString:kind]];
-    return !v || [v boolValue];
+    return !v || ([v respondsToSelector:@selector(boolValue)] && [v boolValue]);
 }
 
 // The IM SDK's read operator, as last seen at work (weak) — CLDReadAll asks it to mark every
@@ -737,34 +737,61 @@ static BOOL CLDGhostShouldDropPath(NSString *lp, NSString **kindOut) {
     return NO;
 }
 
+static os_unfair_lock gGhostFilterLock = OS_UNFAIR_LOCK_INIT;
 static BOOL gGhostFilterInstalled = NO;
 static void CLDInstallGhostNetworkFilter(void) {
-    if (gGhostFilterInstalled) return;
-    SEL sShare = @selector(shareInstance);
+    os_unfair_lock_lock(&gGhostFilterLock);
+    BOOL already = gGhostFilterInstalled;
+    os_unfair_lock_unlock(&gGhostFilterLock);
+    if (already) return;
     SEL sAdd = NSSelectorFromString(@"addRequestFilterBlock:");
     id nm = nil;
     for (NSString *cn in @[@"TTNetworkManager", @"TTNetworkManagerChromium"]) {
         Class c = NSClassFromString(cn);
-        if (c && [c respondsToSelector:sShare]) {
-            id cand = ((id (*)(id, SEL))objc_msgSend)(c, sShare);
-            if ([cand respondsToSelector:sAdd]) { nm = cand; break; }
+        if (!c) continue;
+        for (NSString *sn in @[@"shareInstance", @"sharedInstance"]) {
+            SEL sShare = NSSelectorFromString(sn);
+            if ([c respondsToSelector:sShare]) {
+                id cand = ((id (*)(id, SEL))objc_msgSend)(c, sShare);
+                if ([cand respondsToSelector:sAdd]) { nm = cand; break; }
+            }
         }
+        if (nm) break;
     }
     if (!nm) return;
+    os_unfair_lock_lock(&gGhostFilterLock);
+    if (gGhostFilterInstalled) { os_unfair_lock_unlock(&gGhostFilterLock); return; }
     gGhostFilterInstalled = YES;
+    os_unfair_lock_unlock(&gGhostFilterLock);
+    SEL sGetCap = @selector(URL);
+    SEL sSetCap = @selector(setURL:);
+    SEL sGetLow = NSSelectorFromString(@"url");
+    SEL sSetLow = NSSelectorFromString(@"setUrl:");
     void (^filter)(id) = ^(id req) {
         @try {
-            if (!CLDGhostOn() || !req || ![req respondsToSelector:@selector(URL)]) return;
-            NSURL *u = [req URL];
-            if (![u isKindOfClass:NSURL.class] || !u.path.length) return;
+            if (!CLDGhostOn() || !req) return;
+            id rawURL = nil;
+            SEL setSel = NULL;
+            if ([req respondsToSelector:sGetCap]) {
+                rawURL = ((id (*)(id, SEL))objc_msgSend)(req, sGetCap);
+                if ([req respondsToSelector:sSetCap]) setSel = sSetCap;
+            }
+            if (!rawURL && [req respondsToSelector:sGetLow]) {
+                rawURL = ((id (*)(id, SEL))objc_msgSend)(req, sGetLow);
+                if ([req respondsToSelector:sSetLow]) setSel = sSetLow;
+            }
+            BOOL isString = [rawURL isKindOfClass:NSString.class];
+            NSURL *u = [rawURL isKindOfClass:NSURL.class] ? (NSURL *)rawURL : (isString ? [NSURL URLWithString:(NSString *)rawURL] : nil);
+            if (!u || !u.path.length) return;
             NSString *lp = u.path.lowercaseString;
             NSString *kind = nil;
             if (!CLDGhostShouldDropPath(lp, &kind)) return;
             // Sinkhole dropped requests to non-routable loopback with scrubbed query/body/headers
             // so zero telemetry, identifiers, or mod path fingerprints ever leave the device.
             NSURL *sink = [NSURL URLWithString:@"https://127.0.0.1:1/"];
-            if (sink && [req respondsToSelector:@selector(setURL:)]) {
-                [req setURL:sink];
+            if (sink && setSel) {
+                id sinkVal = isString ? (id)sink.absoluteString : (id)sink;
+                ((void (*)(id, SEL, id))objc_msgSend)(req, setSel, sinkVal);
                 if ([req respondsToSelector:@selector(setHTTPBody:)]) {
                     @try { [req setHTTPBody:nil]; } @catch (__unused NSException *e) {}
                 }

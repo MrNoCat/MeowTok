@@ -14,7 +14,12 @@
 // `staticURL ?: animateURL` took that empty string, so nothing was loaded; TikTok's picture links also stop working
 // after a while (they are signed). Now every non-empty link is tried in turn and a picture that loaded once is kept on
 // disk under the sticker's id, so it shows even after its link has expired.
-static NSCache<NSString *, UIImage *> *gStickerThumbs;
+static NSCache<NSString *, UIImage *> *CLDStickerThumbCache(void) {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 120; });
+    return cache;
+}
 static NSString *CLDStickerDir(void) {
     static NSString *dir;
     static dispatch_once_t once;
@@ -47,22 +52,22 @@ static void CLDLoadFrom(NSArray<NSString *> *urls, NSUInteger i, void (^done)(UI
     }] resume];
 }
 static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, void (^done)(UIImage *img)) {
-    if (!gStickerThumbs) { gStickerThumbs = [NSCache new]; gStickerThumbs.countLimit = 120; }
+    NSCache<NSString *, UIImage *> *thumbs = CLDStickerThumbCache();
     NSString *key = c.stickerID.length ? c.stickerID : (c.staticURL.length ? c.staticURL : c.animateURL);
     if (!key.length) { done(nil); return; }
-    UIImage *hit = [gStickerThumbs objectForKey:key];
+    UIImage *hit = [thumbs objectForKey:key];
     if (hit) { done(hit); return; }
     NSString *file = CLDThumbFile(c.stickerID);
     NSArray *urls = CLDStickerURLs(c, animatedFirst);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         UIImage *disk = file ? [UIImage imageWithContentsOfFile:file] : nil;
         if (disk) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [gStickerThumbs setObject:disk forKey:key]; done(disk); });
+            dispatch_async(dispatch_get_main_queue(), ^{ [thumbs setObject:disk forKey:key]; done(disk); });
             return;
         }
         CLDLoadFrom(urls, 0, ^(UIImage *img) {
             if (img) {
-                [gStickerThumbs setObject:img forKey:key];
+                [thumbs setObject:img forKey:key];
                 if (file) {
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                         static dispatch_once_t dirOnce;
@@ -209,10 +214,14 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
         [_grid.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_grid.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_grid.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [_hint.topAnchor constraintEqualToAnchor:stage.bottomAnchor constant:120],
+        [_hint.topAnchor constraintGreaterThanOrEqualToAnchor:stage.bottomAnchor constant:20],
+        [_hint.bottomAnchor constraintLessThanOrEqualToAnchor:g.bottomAnchor constant:-12],
         [_hint.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:32],
         [_hint.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-32],
     ]];
+    NSLayoutConstraint *hintPreferredTop = [_hint.topAnchor constraintEqualToAnchor:stage.bottomAnchor constant:110];
+    hintPreferredTop.priority = UILayoutPriorityDefaultHigh;
+    hintPreferredTop.active = YES;
     [self showChoice];
     __weak typeof(self) ws = self;
     [CLDStreak.shared loadFavoritesWithCompletion:^{
@@ -240,12 +249,18 @@ static void CLDLoadSticker(CLDStreakStickerCandidate *c, BOOL animatedFirst, voi
 // The stage: what will actually be sent.
 - (void)showChoice {
     _hint.hidden = self.items.count > 0;
-    CLDStreakStickerCandidate *c = [self chosen];
-    if (!c) {
+    if ([self textChosen]) {
         _big.image = nil;
         NSString *txt = CLDStreak.shared.customText.length ? CLDStreak.shared.customText : @"🔥";
         _bigText.text = [txt componentsSeparatedByString:@"|"].firstObject;
         _caption.text = CLDL(@"Будет отправлен текст");
+        return;
+    }
+    CLDStreakStickerCandidate *c = [self chosen];
+    if (!c) {
+        _big.image = nil;
+        _bigText.text = nil;
+        _caption.text = CLDL(@"Выбери стикер ниже");
         return;
     }
     _bigText.text = nil;

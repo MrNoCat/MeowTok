@@ -9,6 +9,7 @@
 
 static const void *kInfoBtnKey = &kInfoBtnKey;   // on the label: our button
 static const void *kShownKey = &kShownKey;       // on the label: the caption the user opened
+static NSHashTable<UIView *> *gDescLabels;       // weak set of tracked caption labels for live settings toggle
 
 static BOOL CLDDescInfoOn(void) { return [CLDSettings.shared boolForKey:@"feature.descInfo"]; }
 
@@ -28,12 +29,18 @@ static NSString *CLDCaptionOf(UIView *l) {
     if (!l) return;
     objc_setAssociatedObject(l, kShownKey, CLDCaptionOf(l), OBJC_ASSOCIATION_COPY_NONATOMIC);
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    [UIView animateWithDuration:0.25 animations:^{ l.alpha = 1; self.alpha = 0; } completion:^(__unused BOOL f) { self.hidden = YES; }];
+    [UIView animateWithDuration:0.25 animations:^{ l.alpha = 1; self.alpha = 0; } completion:^(BOOL f) {
+        if (f && self.alpha < 0.1) self.hidden = YES;
+    }];
 }
 @end
 
 static void CLDDescInfoApply(UIView *l) {
     CLDDescInfoButton *b = objc_getAssociatedObject(l, kInfoBtnKey);
+    if (!l.superview) {
+        [b removeFromSuperview];
+        return;
+    }
     NSString *text = CLDCaptionOf(l);
     NSString *shown = objc_getAssociatedObject(l, kShownKey);
     // Another video in the reused label — not the same caption opened with «…ещё» (owner 0.46:
@@ -46,7 +53,7 @@ static void CLDDescInfoApply(UIView *l) {
     }
     BOOL hide = CLDDescInfoOn() && text.length && l.superview && l.window && !shown;
     if (!hide) {
-        if (b && !b.hidden) { b.hidden = YES; if (l.alpha < 0.99) l.alpha = 1; }
+        if (b && !b.hidden) { [b.layer removeAllAnimations]; b.hidden = YES; if (l.alpha < 0.99) l.alpha = 1; }
         return;
     }
     if (!b) {
@@ -62,8 +69,11 @@ static void CLDDescInfoApply(UIView *l) {
         [b addTarget:b action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
         objc_setAssociatedObject(l, kInfoBtnKey, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (!gDescLabels) gDescLabels = [NSHashTable weakObjectsHashTable];
+    [gDescLabels addObject:l];
     if (b.superview != l.superview) [l.superview addSubview:b];
-    [l.superview bringSubviewToFront:b];
+    if (l.superview.subviews.lastObject != b) [l.superview bringSubviewToFront:b];
+    [b.layer removeAllAnimations];
     b.hidden = NO;
     b.alpha = 1;
     b.frame = CGRectMake(CGRectGetMinX(l.frame) - 4, CGRectGetMinY(l.frame) - 3, 26, 26);
@@ -96,4 +106,8 @@ BOOL CLDModDisabled(void);
 %ctor {
     if (CLDModDisabled()) return;
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:CLDSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *n) {
+        for (UIView *l in gDescLabels.allObjects) CLDDescInfoApply(l);
+    }];
 }

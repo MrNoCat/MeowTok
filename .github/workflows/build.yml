@@ -282,8 +282,9 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - name: Verify iOS Patcher l10n, Desktop Patcher & Security Fuzz Tests
+      - name: Verify Tweak & Patcher l10n, Desktop Patcher & Security Fuzz Tests
         run: |
+          python3 src/Core/gen-loc.py --check
           python3 patcher/scripts/check-l10n.py
           python3 meowtok-patcher/test_patcher.py
           python3 meowtok-patcher/test_security.py

@@ -25,10 +25,18 @@ enum AppPaths {
     static let buildLog = storage.appendingPathComponent("build-log.txt")
 
     /// Patcher 1.2.1 and older wrote into Documents (shown in «Файлы → На iPhone → MeowPatcher»).
+    /// Runs once and preserves `Documents/Inbox` so iOS cold-launch "Open in MeowPatcher" files are never wiped.
     static func migrateFromDocuments() {
+        let doneKey = "migrated.documents.v1"
+        guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
         let fm = FileManager.default
         guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        guard let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil), !items.isEmpty else { return }
+        let items = (try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil)) ?? []
+        let nonInbox = items.filter { $0.lastPathComponent != "Inbox" }
+        guard !nonInbox.isEmpty else {
+            UserDefaults.standard.set(true, forKey: doneKey)
+            return
+        }
         try? fm.createDirectory(at: inputDir, withIntermediateDirectories: true)
         let keep: [(String, URL)] = [
             ("Input/TikTok.ipa", inputDir.appendingPathComponent("TikTok.ipa")),
@@ -44,10 +52,12 @@ enum AppPaths {
         let trash = fm.temporaryDirectory.appendingPathComponent(".trash-docs-\(UUID().uuidString)", isDirectory: true)
         try? fm.createDirectory(at: trash, withIntermediateDirectories: true)
         for item in (try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil)) ?? [] {
+            if item.lastPathComponent == "Inbox" { continue }
             if (try? fm.moveItem(at: item, to: trash.appendingPathComponent(item.lastPathComponent))) == nil {
                 try? fm.removeItem(at: item)
             }
         }
+        UserDefaults.standard.set(true, forKey: doneKey)
         DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: trash) }
     }
 }

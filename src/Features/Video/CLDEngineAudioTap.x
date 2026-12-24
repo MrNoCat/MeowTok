@@ -13,44 +13,54 @@
 void *CLDSponsorEngineWrap(void *inner);
 BOOL CLDSponsorAudioWanted(void);
 static const void *kTapKey = &kTapKey;
+static const void *kForeignProcKey = &kForeignProcKey;
 
 static inline BOOL CLDShouldTapAudio(void) {
     if (CLDSponsorAudioWanted()) return YES;
     return [CLDSettings.shared boolForKey:@"sponsor.skip"] || [CLDSettings.shared boolForKey:@"vibe.beat"];
 }
 
-%hook TTVideoEngine
-- (void)setAudioProcessor:(void *)wrapper {
-    if (!wrapper) {
-        objc_setAssociatedObject(self, kTapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        %orig(NULL);
-        return;
-    }
-    if (!CLDShouldTapAudio()) { %orig; return; }
-    void *mine = CLDSponsorEngineWrap(wrapper);
-    objc_setAssociatedObject(self, kTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    static int n;
-    if (n++ < 3) CLDLog(@"sponsor sound: player audio processor %@", wrapper && mine != wrapper ? @"in front of TikTok's" : @"set");
-    %orig(mine);
-}
-- (void)prepareToPlay {
-    if (CLDShouldTapAudio() && !objc_getAssociatedObject(self, kTapKey)) {
+static void CLDEnsureTapInstalled(id engine) {
+    if (!CLDShouldTapAudio()) return;
+    @synchronized(engine) {
+        if (objc_getAssociatedObject(engine, kTapKey) || objc_getAssociatedObject(engine, kForeignProcKey)) return;
         void *mine = CLDSponsorEngineWrap(NULL);
         if (mine) {
-            objc_setAssociatedObject(self, kTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            ((void (*)(id, SEL, void *))objc_msgSend)(self, NSSelectorFromString(@"setAudioProcessor:"), mine);
+            objc_setAssociatedObject(engine, kTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ((void (*)(id, SEL, void *))objc_msgSend)(engine, NSSelectorFromString(@"setAudioProcessor:"), mine);
         }
     }
+}
+
+%hook TTVideoEngine
+- (void)setAudioProcessor:(void *)wrapper {
+    @synchronized(self) {
+        if (!wrapper) {
+            objc_setAssociatedObject(self, kTapKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, kForeignProcKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            %orig(NULL);
+            return;
+        }
+        if (!CLDShouldTapAudio()) {
+            // Remember TikTok installed its own processor so prepareToPlay/play never clobbers it with NULL-inner.
+            objc_setAssociatedObject(self, kForeignProcKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            %orig(wrapper);
+            return;
+        }
+        void *mine = CLDSponsorEngineWrap(wrapper);
+        objc_setAssociatedObject(self, kTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kForeignProcKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        static int n;
+        if (n++ < 3) CLDLog(@"sponsor sound: player audio processor %@", wrapper && mine != wrapper ? @"in front of TikTok's" : @"set");
+        %orig(mine);
+    }
+}
+- (void)prepareToPlay {
+    CLDEnsureTapInstalled(self);
     %orig;
 }
 - (void)play {
-    if (CLDShouldTapAudio() && !objc_getAssociatedObject(self, kTapKey)) {
-        void *mine = CLDSponsorEngineWrap(NULL);
-        if (mine) {
-            objc_setAssociatedObject(self, kTapKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            ((void (*)(id, SEL, void *))objc_msgSend)(self, NSSelectorFromString(@"setAudioProcessor:"), mine);
-        }
-    }
+    CLDEnsureTapInstalled(self);
     %orig;
 }
 %end

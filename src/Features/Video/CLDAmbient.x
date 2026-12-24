@@ -20,6 +20,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #import "CLDSafeKV.h"
 #import "CLDSettings.h"
 #import "CLDLogger.h"
@@ -29,8 +30,29 @@ static BOOL CLDAmbientOn(void) {
     return !v || [v boolValue];
 }
 
+static os_unfair_lock gEnginesLock = OS_UNFAIR_LOCK_INIT;
 static NSHashTable *gEngines;                  // TTVideoEngine instances that started playing (weak)
 static const void *kGlowKey = &kGlowKey;       // on the host view: our glow
+
+static void CLDAmbientAddEngine(id eng) {
+    if (!eng) return;
+    os_unfair_lock_lock(&gEnginesLock);
+    if (!gEngines) gEngines = [NSHashTable weakObjectsHashTable];
+    [gEngines addObject:eng];
+    os_unfair_lock_unlock(&gEnginesLock);
+}
+static NSArray *CLDAmbientEnginesSnapshot(void) {
+    os_unfair_lock_lock(&gEnginesLock);
+    NSArray *snap = gEngines ? gEngines.allObjects : @[];
+    os_unfair_lock_unlock(&gEnginesLock);
+    return snap;
+}
+static BOOL CLDAmbientHasEngines(void) {
+    os_unfair_lock_lock(&gEnginesLock);
+    BOOL any = gEngines.count > 0;
+    os_unfair_lock_unlock(&gEnginesLock);
+    return any;
+}
 
 // 2.1.9 (owner: «эмбиент не должен переливаться, один цвет под сцену на видео, только плавные густые переходы»): the bars
 // take ONE deep colour of the scene (no picture of the frame any more, which shimmered with every sample). Small changes
@@ -200,13 +222,15 @@ static void CLDAmbientWhy(NSString *why) {   // once a minute: why a playing vid
     CLDLog(@"ambient: no glow (%@)", why);
 }
 
-// The video view resting full-screen and visible (no sheet / page over it), playing.
-static id CLDRestingEngine(UIView **viewOut, UIView **hostOut) {
+// The video view resting full-screen and visible (no sheet / page over it), playing (or paused with existing glow).
+static id CLDRestingEngine(UIView **viewOut, UIView **hostOut, BOOL *pausedOut) {
     NSString *why = nil;
-    for (id e in gEngines.allObjects) {
+    UIView *pausedPV = nil, *pausedHost = nil;
+    for (id e in CLDAmbientEnginesSnapshot()) {
         UIView *pv = CLDSafeKV(e, @"playerView");
         if (![pv isKindOfClass:UIView.class] || !pv.window || pv.hidden || !pv.window.isKeyWindow) continue;
-        if (CLDNumberFrom(e, NSSelectorFromString(@"playbackState")) != 1) continue;   // 1 = playing
+        double st = CLDNumberFrom(e, NSSelectorFromString(@"playbackState"));
+        if (st != 1 && st != 2) continue;   // 1 = playing, 2 = paused
         UIView *host = CLDAmbientHost(pv);
         if (!host) { why = @"no full-screen block around the video"; continue; }
         // on the screen shown on top (a sheet or a page presented over it hides it)
@@ -222,9 +246,20 @@ static id CLDRestingEngine(UIView **viewOut, UIView **hostOut) {
         NSValue *last = objc_getAssociatedObject(host, kHostRectKey);
         objc_setAssociatedObject(host, kHostRectKey, [NSValue valueWithCGRect:where], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (moving || !last || !CGRectEqualToRect(last.CGRectValue, where)) { why = @"the video is moving"; continue; }
+        if (st == 2) {
+            if (!pausedHost && objc_getAssociatedObject(host, kGlowKey)) { pausedPV = pv; pausedHost = host; }
+            continue;
+        }
         *viewOut = pv;
         *hostOut = host;
+        if (pausedOut) *pausedOut = NO;
         return e;
+    }
+    if (pausedHost) {
+        *viewOut = pausedPV;
+        *hostOut = pausedHost;
+        if (pausedOut) *pausedOut = YES;
+        return nil;
     }
     if (why) CLDAmbientWhy(why);
     return nil;
@@ -353,9 +388,10 @@ static NSHashTable<UIView *> *gHosts;
 static void CLDAmbientTick(void) {
     BOOL active = CLDAmbientOn() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     UIView *pv = nil, *host = nil;
-    id e = active ? CLDRestingEngine(&pv, &host) : nil;
+    BOOL paused = NO;
+    id e = active ? CLDRestingEngine(&pv, &host, &paused) : nil;
     for (UIView *h in gHosts.allObjects) if (h != host) CLDAmbientOff(h);
-    if (!e || CLDInMotion(host)) return;
+    if (!e || paused || CLDInMotion(host)) return;
     // Fast-path before ANY GPU pixel readback: filled videos (scaleMode >= 2) have no bars at all!
     double mode = CLDNumberFrom(e, NSSelectorFromString(@"scaleMode"));
     if (mode >= 2) { CLDAmbientOff(host); return; }
@@ -416,7 +452,7 @@ static void CLDAmbientTick(void) {
 // The engine playing on screen right now (also used by «Пропуск спонсоров» for the time and the seek).
 id CLDPlayingEngine(void) {
     id best = nil;
-    for (id e in gEngines.allObjects) {
+    for (id e in CLDAmbientEnginesSnapshot()) {
         if (CLDNumberFrom(e, NSSelectorFromString(@"playbackState")) != 1) continue;
         UIView *pv = CLDSafeKV(e, @"playerView");
         if ([pv isKindOfClass:UIView.class] && pv.window && pv.window.isKeyWindow) return e;
@@ -428,8 +464,7 @@ id CLDPlayingEngine(void) {
 %hook TTVideoEngine
 - (void)play {
     %orig;
-    if (!gEngines) gEngines = [NSHashTable weakObjectsHashTable];
-    [gEngines addObject:self];
+    CLDAmbientAddEngine(self);
 }
 %end
 
@@ -438,7 +473,7 @@ static void CLDAmbientSyncTimer(BOOL foreground) {
     BOOL want = foreground && CLDAmbientOn();
     if (want && !gAmbientTimer) {
         gAmbientTimer = [NSTimer scheduledTimerWithTimeInterval:0.55 repeats:YES block:^(__unused NSTimer *t) {
-            if (!gEngines.count && !gHosts.count) return;
+            if (!CLDAmbientHasEngines() && !gHosts.count) return;
             @try { CLDAmbientTick(); } @catch (__unused NSException *e) {}
         }];
         gAmbientTimer.tolerance = 0.15;
