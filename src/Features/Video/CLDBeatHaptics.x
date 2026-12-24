@@ -264,8 +264,9 @@ static void CLDBeatFromSlider(UISlider *s) {
     %orig;
     if (!CLDBeatOn()) return;
     @try {
-        UIView *v = [self respondsToSelector:@selector(view)] ? CLDSafeKV(self, @"view") : ([self isKindOfClass:UIView.class] ? (UIView *)self : nil);
-        id model = CLDSafeKV(CLDSafeKV(self, @"viewModel"), @"model");
+        id s = self;
+        UIView *v = [s respondsToSelector:@selector(view)] ? CLDSafeKV(s, @"view") : ([s isKindOfClass:UIView.class] ? (UIView *)s : nil);
+        id model = CLDSafeKV(CLDSafeKV(s, @"viewModel"), @"model");
         if (!model) return;
         if ([v isKindOfClass:UIView.class]) {
             if (!v.window || !v.window.isKeyWindow) return;
