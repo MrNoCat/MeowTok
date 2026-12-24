@@ -37,6 +37,7 @@ static NSString * const kOwnFrame  = @"meow.badges.ownFrame";
 static NSString * const kNames     = @"meow.badges.displayNames";
 static NSString * const kLocalFormat = @"meow.badges.localFormat";
 static NSString * const kDeleted   = @"_deleted";            // local tombstone: the uid was removed here
+static void CLDAnnounceNames(void);
 
 @implementation CLDBadgeDef @end
 @implementation CLDUserStyle @end

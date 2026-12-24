@@ -8,6 +8,7 @@
 // task so iOS lets it finish. TikTok's own handler still runs; its completion is passed back when the round is over or
 // after 25 s, whichever comes first, so iOS never waits past its limit. A swiped-away TikTok is not woken by iOS at all.
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import "CLDStreak.h"
 #import "CLDLogger.h"
 

@@ -1227,6 +1227,14 @@ static void CLDCopyLabel(UILabel *to, UILabel *from) {
         [self sync:NO];
     }
 }
+static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
+    if (t <= 0) return a;
+    if (t >= 1) return b;
+    CGFloat r1 = 0, g1 = 0, b1 = 0, a1 = 1, r2 = 0, g2 = 0, b2 = 0, a2 = 1;
+    if (![a getRed:&r1 green:&g1 blue:&b1 alpha:&a1] || ![b getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) return t < 0.5 ? a : b;
+    return [UIColor colorWithRed:r1 + (r2 - r1) * t green:g1 + (g2 - g1) * t blue:b1 + (b2 - b1) * t alpha:a1 + (a2 - a1) * t];
+}
+
 // The tab under the drop is lit; the colour follows the drop as it slides (the reference's «lift»).
 - (void)paintGlyphs {
     if (!_quietC || !_litC) return;
@@ -1239,14 +1247,6 @@ static void CLDCopyLabel(UILabel *to, UILabel *from) {
         if (!it.avatar && ![it.icon.tintColor isEqual:c]) it.icon.tintColor = c;
         if (![it.label.textColor isEqual:c]) it.label.textColor = c;
     }
-}
-
-static UIColor *CLDBlendColor(UIColor *a, UIColor *b, CGFloat t) {
-    if (t <= 0) return a;
-    if (t >= 1) return b;
-    CGFloat r1 = 0, g1 = 0, b1 = 0, a1 = 1, r2 = 0, g2 = 0, b2 = 0, a2 = 1;
-    if (![a getRed:&r1 green:&g1 blue:&b1 alpha:&a1] || ![b getRed:&r2 green:&g2 blue:&b2 alpha:&a2]) return t < 0.5 ? a : b;
-    return [UIColor colorWithRed:r1 + (r2 - r1) * t green:g1 + (g2 - g1) * t blue:b1 + (b2 - b1) * t alpha:a1 + (a2 - a1) * t];
 }
 
 - (void)startTrip {

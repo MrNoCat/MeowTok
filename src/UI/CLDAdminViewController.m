@@ -10,6 +10,7 @@
 NSDictionary *CLDSocialRec(NSString *uid);
 NSArray<NSString *> *CLDSocialRecUIDs(void);
 void CLDSocialSetRec(NSString *uid, BOOL on, NSString *reason, void (^done)(BOOL ok, NSString *msg));
+void CLDSocialRefresh(void);
 void CLDPickPhoto(UIViewController *host, void (^done)(UIImage *img));
 
 static NSString * const kRecFilter = @"_rec";

@@ -91,8 +91,12 @@ NSString *CLDSocialTransferCode(void);                // CLDSocial.m (2.1.8)
 BOOL CLDSocialAdoptCode(NSString *code);              // CLDSocial.m (2.1.8)
 void CLDShowSafariGuide(UIViewController *from);      // CLDSafariLinks.x (2.1.8)
 BOOL CLDLockIsSet(void);                              // CLDPrivacy.x (2.1.4)
+BOOL CLDAppLockOn(void);
+void CLDLockCreateCode(void (^done)(NSString *code));
 void CLDLockSet(NSString *password, NSString *codeWord);
 void CLDLockPrompt(void (^unlocked)(void));
+extern UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size);
+extern UIViewController *CLDMakePersonalFrameEditor(NSDictionary *existing, void (^onSaved)(NSDictionary *def));
 NSString *CLDMoodName(NSInteger v);                 // CLDFeedButtons.x (0.98)
 void CLDMoodPick(UIViewController *from);
 void CLDMoodSearch(UIViewController *from);
@@ -5626,9 +5630,6 @@ NSString *CLDUIDump(void) {
     }];
 }
 
-extern UIImage *CLDCustomFramePreview(NSString *style, NSString *c1Hex, NSString *c2Hex, CGFloat size);
-extern UIViewController *CLDMakePersonalFrameEditor(NSDictionary *existing, void (^onSaved)(NSDictionary *def));
-
 - (void)pickMyFrame {
     NSString *me = [CLDRegistry.shared currentUID];
     NSArray<NSDictionary *> *avail = me ? [CLDRegistry.shared availableFramesForUID:me] : @[];
@@ -6762,8 +6763,6 @@ static BOOL CLDParseSponsorTimeToken(NSString *raw, double *outSec) {
 // «Пароль на TikTok»: set (password + code word), change, or switch off — the current password first.
 // 2.1.6: the code is made on the lock's own passcode screen (keypad and dots, or a letters password), then the code
 // word that can reset it.
-BOOL CLDAppLockOn(void);
-void CLDLockCreateCode(void (^done)(NSString *code));
 - (void)editAppLock {
     __weak typeof(self) ws = self;
     void (^setNew)(void) = ^{
