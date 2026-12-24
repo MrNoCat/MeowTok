@@ -2363,13 +2363,14 @@ static NSString *CLDConfiguredText(NSString *raw) {
     NSString *buildError = nil;
     id msg = (hasPrimary || hasAlt) ? [self buildConfiguredMessageWithError:&buildError] : nil;
 
-    NSDictionary *prevLedger = [self ledgerRecordForCID:cid windowKey:windowKey account:accountUID];
+    NSDictionary *prevLedger = [self ledgerRecordForCID:cid windowKey:windowKey endAt:entry.endAtTime days:entry.days account:accountUID];
     NSInteger prevAttempts = [prevLedger[@"attempts"] integerValue];
     NSString *clientMsgID = NSUUID.UUID.UUIDString;
     if (msg) [self setFirst:@[@"clientMessageID", @"identifier", @"localMessageID"] on:msg to:clientMsgID];
 
     NSDictionary *inFlightRecord = @{
         @"windowKey": windowKey,
+        @"endAt": @(entry.endAtTime),
         @"state": @"inflight",
         @"clientMsgID": clientMsgID,
         @"ts": @(NSDate.date.timeIntervalSince1970),
