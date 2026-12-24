@@ -1989,6 +1989,7 @@ static void CLDAngelWake(void) {
 }
 
 static const void *kAngelSentinelKey = &kAngelSentinelKey;
+static const void *kAngelUIDKey = &kAngelUIDKey;
 static const void *kCellFramedKey = &kCellFramedKey;
 static const void *kCellReuseGenKey = &kCellReuseGenKey;
 static const void *kAwaitingFreshImgKey = &kAwaitingFreshImgKey;
@@ -2120,7 +2121,6 @@ static void CLDAngelFollow(UIView *pic) {
     [CATransaction commit];
 }
 
-static const void *kAngelUIDKey = &kAngelUIDKey;
 static void CLDAngelSetFrame(UIView *pic, NSString *fid, NSString *uid) {
     BOOL on = fid.length > 0;
     CALayer *g = objc_getAssociatedObject(pic, kAngelKey);
